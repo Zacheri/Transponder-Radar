@@ -10,7 +10,7 @@ import { CraftStore } from "./store.js";
 import { OpenSkyPoller } from "./opensky.js";
 import { createTokenProvider } from "./opensky-auth.js";
 import { AisClient } from "./ais.js";
-import { boxesFor, boxEdges, clampCenter, composeTiles, type TileCenter } from "./ais-tiles.js";
+import { boxesFor, boxEdges, clampCenter, composeTiles, type BoundingBoxes, type TileCenter } from "./ais-tiles.js";
 import { Hub, parseClientMessage, TRAFFIC_REPORT_MAX_BYTES, type FeedId, type StatusPayload } from "./hub.js";
 import { HistoryRecorder } from "./history.js";
 import { PinStore } from "./pins.js";
@@ -158,12 +158,33 @@ export async function buildApp(deps: ServerDeps = {}) {
   };
   // `let`: the settings.update handler mutates it live.
   let settingsDoc: SettingsDoc = await loadSettingsDoc(settingsOpts);
-  // aiscast fill feed: one 20° tile parked at the settings home region, one
-  // following the viewport center (ais.tile frames). Boxes are recomposed
-  // with composeTiles and pushed on every change; the client debounces and
-  // rate-caps the outbound subscribe.
+  // aiscast fill feed: one 20° home tile — aimed at the largest drawn AIS
+  // section (ais.sections frames, spec 2026-11-28 §C), else parked at the
+  // settings home region — and one following the viewport center (ais.tile
+  // frames). Boxes are recomposed with composeTiles and pushed on every
+  // change; the client debounces and rate-caps the outbound subscribe.
   let aisFollow: TileCenter | null = null;
+  let aisSections: BoundingBoxes[] = [];
   const aisHome = (): TileCenter | null => validCenter(settingsDoc.homeRegion);
+  // Largest-area section wins the home slot; equal areas keep the earlier
+  // arrival (stable across frames). The center rides the same clampCenter
+  // path as a parked home (composeTiles clamps), so ±80° lat semantics hold.
+  const aisSectionsHome = (): TileCenter | null => {
+    let best: BoundingBoxes | null = null;
+    let bestArea = -1;
+    for (const b of aisSections) {
+      const [[minLat, minLon], [maxLat, maxLon]] = b;
+      const area = (maxLat - minLat) * (maxLon - minLon);
+      if (area > bestArea) {
+        best = b;
+        bestArea = area;
+      }
+    }
+    if (!best) return null;
+    const [[aLat, aLon], [bLat, bLon]] = best;
+    return { lat: (aLat + bLat) / 2, lon: (aLon + bLon) / 2 };
+  };
+  const aisAimedHome = (): TileCenter | null => aisSectionsHome() ?? aisHome();
   const aiscast =
     deps.aiscast ??
     new AisClient({
@@ -172,7 +193,7 @@ export async function buildApp(deps: ServerDeps = {}) {
       apiKey: config.AISCAST_API_KEY,
       store,
       trackAttribution: true,
-      boxesProvider: () => composeTiles(aisHome(), aisFollow).map(boxesFor),
+      boxesProvider: () => composeTiles(aisAimedHome(), aisFollow).map(boxesFor),
       log,
       traffic,
     });
@@ -186,7 +207,7 @@ export async function buildApp(deps: ServerDeps = {}) {
   // gate is testable. aisstream never reaches an empty set (frozen global).
   const pushAisTiles = (): void => {
     if (!aiscastEnabled) return;
-    const boxes = composeTiles(aisHome(), aisFollow).map(boxesFor);
+    const boxes = composeTiles(aisAimedHome(), aisFollow).map(boxesFor);
     aiscast.setBoxes(boxes);
     if (!aiscastStarted && boxes.length > 0) {
       aiscastStarted = true;
@@ -278,9 +299,9 @@ export async function buildApp(deps: ServerDeps = {}) {
             secondary: {
               enabled: Boolean(config.AISCAST_API_KEY),
               ...aiscast.secondaryStatus,
-              // Same inputs pushAisTiles subscribes with (home + follow),
+              // Same inputs pushAisTiles subscribes with (aimed home + follow),
               // recomputed at status time — single source of truth per ruling.
-              boxes: aiscastEnabled ? composeTiles(aisHome(), aisFollow).map(boxesFor).map(boxEdges) : [],
+              boxes: aiscastEnabled ? composeTiles(aisAimedHome(), aisFollow).map(boxesFor).map(boxEdges) : [],
             },
           },
         },
@@ -363,6 +384,13 @@ export async function buildApp(deps: ServerDeps = {}) {
           pushAisTiles();
           break;
         }
+        case "ais.sections":
+          // Drawn AIS sections (spec 2026-11-28 §C): full replace, stored
+          // verbatim (the hub validated the frame), memory-only,
+          // last-writer-wins, `b: []` clears; no reply frame (ais.tile posture).
+          aisSections = msg.b;
+          pushAisTiles();
+          break;
         case "zones.config":
           // Full replace, no reply frame (ais.tile posture); shape validation
           // is the hub's, clamping and per-section drops the poller's. v1

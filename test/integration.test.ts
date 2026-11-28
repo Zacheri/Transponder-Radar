@@ -1217,6 +1217,88 @@ describe("aiscast fill wiring", () => {
     expect(boxes).toEqual([boxesFor(home), boxesFor(follow)]);
     ws.close();
   });
+
+  it("ais.sections aim the home tile: largest wins, ties by arrival, cleared restores the parked home", async () => {
+    // Fresh app: persisted home only, no follow tile, so every push is the
+    // home slot alone and the precedence matrix is exact.
+    const dir2 = await mkdtemp(join(tmpdir(), "radar-aisaim-it-"));
+    writeFileSync(join(dir2, "settings.json"), JSON.stringify({ storageCapGb: 10, ramCacheGb: 1, homeRegion: { lat: 10, lon: 20 } }));
+    const fake2 = fakeAiscast({ connected: false, lastMessageAt: null, attributions: [] });
+    const app2 = await buildApp({
+      store: new CraftStore(),
+      opensky: noPoller,
+      ais: noAis,
+      aiscast: fake2.client,
+      recorder: null,
+      faa: null,
+      iconPack: null,
+      fetchImpl: offline,
+      settingsFile: join(dir2, "settings.json"),
+      pinFile: join(dir2, "pins.json"),
+      log: () => {},
+    });
+    await app2.app.listen({ port: 0, host: "127.0.0.1" });
+    const port2 = (app2.app.server.address() as { port: number }).port;
+    expect(fake2.calls).toEqual([[[[0, 10], [20, 30]]]]); // boot: the parked home
+    fake2.calls.length = 0;
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port2}/ws`);
+    const frames: any[] = [];
+    ws.on("message", (d) => frames.push(JSON.parse(d.toString())));
+    await waitFor(() => frames.some((f) => f.type === "status"), 3000);
+
+    ws.send(JSON.stringify({ type: "ais.sections", b: [[[0, 0], [2, 4]]] }));
+    await waitFor(() => fake2.calls.length === 1, 3000);
+    expect(fake2.calls[0]).toEqual([boxesFor({ lat: 1, lon: 2 })]); // aim jumps to the section center
+
+    ws.send(JSON.stringify({ type: "ais.sections", b: [[[0, 0], [2, 4]], [[40, 100], [50, 110]]] }));
+    await waitFor(() => fake2.calls.length === 2, 3000);
+    expect(fake2.calls[1]).toEqual([boxesFor({ lat: 45, lon: 105 })]); // larger-area section wins
+
+    ws.send(JSON.stringify({ type: "ais.sections", b: [[[60, 60], [70, 70]], [[-20, -20], [-10, -10]]] }));
+    await waitFor(() => fake2.calls.length === 3, 3000);
+    expect(fake2.calls[2]).toEqual([boxesFor({ lat: 65, lon: 65 })]); // equal area: first by arrival wins
+
+    ws.send(JSON.stringify({ type: "ais.sections", b: [[[80, -10], [90, 10]]] }));
+    await waitFor(() => fake2.calls.length === 4, 3000);
+    expect(fake2.calls[3]).toEqual([boxesFor({ lat: 80, lon: 0 })]); // oversized center clamps like a parked home
+
+    // The status wire paints the aimed tile (shared compose, nothing re-derived),
+    // while settings.homeRegion keeps echoing the parked doc value.
+    await waitFor(
+      () => frames.some((m) => m.type === "status" && JSON.stringify(m.feeds?.ais?.secondary?.boxes) === "[[[70,-10],[90,10]]]"),
+      3000,
+    );
+    expect(frames.filter((m) => m.type === "status").at(-1)!.settings.homeRegion).toEqual({ lat: 10, lon: 20 });
+
+    // Garbage frames die whole at the hub — no push at all — and the store
+    // stays alive for the next valid frame.
+    const before = fake2.calls.length;
+    for (const frame of [
+      { type: "ais.sections" },
+      { type: "ais.sections", b: "x" },
+      { type: "ais.sections", b: [[[0, 0], [1, 1]], 7] },
+      { type: "ais.sections", b: [[[91, 0], [92, 1]]] },
+      { type: "ais.sections", b: [[[0, 0], [-1, 1]]] },
+      { type: "ais.sections", b: Array.from({ length: 7 }, (_, i) => [[i, i], [i + 1, i + 1]]) },
+    ]) {
+      ws.send(JSON.stringify(frame));
+    }
+    ws.send(JSON.stringify({ type: "ais.sections", b: [[[0, 0], [2, 4]]] }));
+    await waitFor(() => fake2.calls.length === before + 1, 3000);
+    expect(fake2.calls.at(-1)).toEqual([boxesFor({ lat: 1, lon: 2 })]);
+
+    // b: [] clears (last-writer-wins) and the parked home tile comes back.
+    ws.send(JSON.stringify({ type: "ais.sections", b: [] }));
+    await waitFor(() => fake2.calls.length === before + 2, 3000);
+    expect(fake2.calls.at(-1)).toEqual([boxesFor({ lat: 10, lon: 20 })]);
+
+    ws.close();
+    await app2.stop();
+    expect(fake2.started).toBe(1); // boot home connected immediately; nothing re-starts
+    expect(fake2.stopped).toBe(1);
+    await rm(dir2, { recursive: true, force: true });
+  });
 });
 
 describe("hot-zone boost wiring (zones.config frame + status)", () => {

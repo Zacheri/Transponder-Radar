@@ -193,6 +193,9 @@ export interface ZonesConfigV2Wire {
   sections: ZonesSectionWire[];
 }
 
+// ais.sections frame cap — mirror of AIS_SECTIONS_MAX in server/hub.ts.
+export const AIS_SECTIONS_MAX = 6;
+
 const trafficRatesOk = (r: unknown): boolean =>
   r != null &&
   typeof r === "object" &&
@@ -318,6 +321,14 @@ export class RadarSocket {
   // Viewport center for the aiscast follow tile (fire-and-forget).
   sendAisTile(lat: number, lon: number): void {
     this.send({ type: "ais.tile", lat, lon });
+  }
+
+  // ais.sections (spec 2026-11-28 §C): drawn AIS boxes aiming the aiscast
+  // home slot. Full replace, last-writer-wins, `[]` clears; sent on every
+  // section change and every socket open (ais.tile lifecycle). The cap
+  // mirrors AIS_SECTIONS_MAX in server/hub.ts; RegionBox ≡ BoundingBoxes.
+  sendAisSections(b: RegionBox[]): void {
+    this.send({ type: "ais.sections", b });
   }
 
   // Hot-zone boost config: full replace, no reply frame (ais.tile posture).

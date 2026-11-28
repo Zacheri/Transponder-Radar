@@ -442,6 +442,37 @@ describe("parseClientMessage (ais.tile)", () => {
   });
 });
 
+describe("parseClientMessage (ais.sections)", () => {
+  it("accepts up to six well-formed boxes verbatim, including the empty clear frame", () => {
+    expect(parseClientMessage(JSON.stringify({ type: "ais.sections", b: [] }))).toEqual({ type: "ais.sections", b: [] });
+    expect(parseClientMessage(JSON.stringify({ type: "ais.sections", b: [[[0, 0], [1, 1]]] }))).toEqual({ type: "ais.sections", b: [[[0, 0], [1, 1]]] });
+    // Boundary extents and degenerate (zero-area) boxes are well-formed.
+    expect(parseClientMessage(JSON.stringify({ type: "ais.sections", b: [[[-90, -180], [90, 180]], [[5, 5], [5, 5]]] }))).toEqual({ type: "ais.sections", b: [[[-90, -180], [90, 180]], [[5, 5], [5, 5]]] });
+    const six = Array.from({ length: 6 }, (_, i) => [[i, i], [i + 1, i + 1]]);
+    const got = parseClientMessage(JSON.stringify({ type: "ais.sections", b: six }));
+    expect(got && got.type === "ais.sections" ? got.b.length : 0).toBe(6);
+  });
+
+  it("drops the whole frame on any violation: cap, shape, extent or orientation", () => {
+    expect(parseClientMessage(JSON.stringify({ type: "ais.sections", b: Array.from({ length: 7 }, (_, i) => [[i, i], [i + 1, i + 1]]) }))).toBeNull();
+    const bad: unknown[] = [
+      { type: "ais.sections" }, // b missing
+      { type: "ais.sections", b: "x" }, // not an array
+      { type: "ais.sections", b: [[[0, 0], [1, 1]], 7] }, // non-box member
+      { type: "ais.sections", b: [[0, 0], [1, 1]] }, // one box flattened
+      { type: "ais.sections", b: [[[0, 0]]] }, // corner missing
+      { type: "ais.sections", b: [[[0, 0], [1]]] }, // pair too short
+      { type: "ais.sections", b: [[[0, 0], [1, "1"]]] }, // non-number
+      { type: "ais.sections", b: [[[0, 0], [NaN, 1]]] }, // NaN (null on the wire)
+      { type: "ais.sections", b: [[[91, 0], [92, 1]]] }, // lat beyond ±90
+      { type: "ais.sections", b: [[[0, 181], [1, 182]]] }, // lon beyond ±180
+      { type: "ais.sections", b: [[[0, 0], [-1, 1]]] }, // flipped lat
+      { type: "ais.sections", b: [[[0, 0], [1, -1]]] }, // flipped lon
+    ];
+    for (const frame of bad) expect(parseClientMessage(JSON.stringify(frame))).toBeNull();
+  });
+});
+
 describe("parseClientMessage (zones.config)", () => {
   it("accepts air-kind sets verbatim (dedup and boostMs clamping live in the poller)", () => {
     expect(parseClientMessage(JSON.stringify({ type: "zones.config", kinds: ["military"], boostMs: 30000 }))).toEqual({ type: "zones.config", kinds: ["military"], boostMs: 30000 });

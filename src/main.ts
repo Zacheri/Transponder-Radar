@@ -15,7 +15,7 @@ import { addHotzoneLayer, setHotzones } from "./map/hotzone.js";
 import { addAisTileLayers, setAisTileBoxes } from "./map/aisTiles.js";
 import { startMotionTick } from "./map/motion.js";
 import { ClientStore } from "./data/store.js";
-import { RadarSocket } from "./data/ws.js";
+import { RadarSocket, AIS_SECTIONS_MAX } from "./data/ws.js";
 import type { AircraftInfo, FlightRoute, TrackPoint } from "./data/ws.js";
 import { buildFeatureCollection, type FeatureBuildOpts } from "./data/features.js";
 import { buildIconFilter } from "./data/filter.js";
@@ -29,7 +29,7 @@ import type { LonLat } from "../shared/geo.js";
 import { effectiveColor, loadIconColors, saveIconColors, setKindColor, type IconColorState } from "./data/icon-colors.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
-import type { Region, RegionKind } from "./data/regions.js";
+import { isValidBox, type Region, type RegionBox, type RegionKind } from "./data/regions.js";
 import { addRegionLayers, createRegionDrawer, setRegionData } from "./map/regions.js";
 import {
   clampZonesBoost,
@@ -117,6 +117,7 @@ function armRegion(kind: RegionKind | null): void {
       paintRegions();
       syncRegionUi();
       refreshZonesSend();
+      refreshAisSend();
     },
     onCancel: () => {
       regionDrawer = null;
@@ -159,6 +160,7 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     paintRegions();
     syncRegionUi();
     refreshZonesSend();
+    refreshAisSend();
   },
   // Traffic boost (spec 2026-11-27 §F): settings owns the auto knobs + rate
   // and the per-section editors; every change persists (zonesCfg /
@@ -210,6 +212,20 @@ const viewWindow = () => computeViewWindow(histFrom, histTo, viewSel);
 // when a section's boost is edited.
 export function refreshZonesSend(): void {
   socket?.sendZonesConfig(buildZonesConfig(regions, zonesCfg));
+}
+// ais.sections send (spec 2026-11-28 §C): the drawn AIS boxes aim the aiscast
+// home tile. main calls it on every section-list change and on every socket
+// open, same lifecycle as the zones config (server state is memory-only).
+// Only valid AIS boxes ship — ADS-B boxes never touch the AIS feed — capped
+// like buildZonesConfig (the hub drops over-cap frames whole).
+export function refreshAisSend(): void {
+  const b: RegionBox[] = [];
+  for (const r of regions) {
+    if (b.length >= AIS_SECTIONS_MAX) break;
+    if (r.kind !== "ais" || !isValidBox(r.b)) continue;
+    b.push(r.b);
+  }
+  socket?.sendAisSections(b);
 }
 function applyZonesCfg(cfg: ZonesCfg): void {
   zonesCfg = cfg;
@@ -635,8 +651,12 @@ socket = new RadarSocket(wsUrl, {
   onConnection: (s) => {
     hud.setStatus(s);
     // The server keeps the zones config in memory only: re-send the local
-    // config on every open (first, reconnect, server restart).
-    if (s === "open") refreshZonesSend();
+    // config on every open (first, reconnect, server restart). Same posture
+    // for the AIS section aim (ais.sections).
+    if (s === "open") {
+      refreshZonesSend();
+      refreshAisSend();
+    }
     if (s === "open" && trafficWatched) socket?.sendTrafficWatch(true);
     if (s === "open" && !browserTx) {
       browserTx = createBrowserTx({ send: (down) => socket?.sendTrafficReport(down) });

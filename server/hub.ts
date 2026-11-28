@@ -65,6 +65,10 @@ export const AIS_FLUSH_DEFAULT_MS = 120000;
 // 5 s; anything above this is a bug or an attack, so the frame dies at the hub).
 export const TRAFFIC_REPORT_MAX_BYTES = 50_000_000;
 
+// Ceiling for one ais.sections frame (spec 2026-11-28 §C): follows the
+// zones.config 6-section cap. Mirrored in src/data/ws.ts.
+export const AIS_SECTIONS_MAX = 6;
+
 // Fixed internal tick; per-feed windows decide when a domain drains.
 const TICK_MS = 250;
 
@@ -119,6 +123,33 @@ const zonesSectionsShapeOk = (s: unknown): boolean =>
         sectionBoxShapeOk((el as ZonesSectionWire).b),
     ));
 
+// ais.sections boxes (spec 2026-11-28 §C): validated STRICTLY here — unlike
+// zones.config boxes (shape only, extents the poller's), a violation anywhere
+// in the frame drops the whole frame: the handler stores boxes verbatim and
+// has no field-level gate of its own.
+const aisSectionBoxOk = (v: unknown): boolean => {
+  if (!Array.isArray(v) || v.length !== 2) return false;
+  const [lo, hi] = v as [unknown, unknown];
+  if (!Array.isArray(lo) || !Array.isArray(hi) || lo.length !== 2 || hi.length !== 2) return false;
+  const nums: number[] = [];
+  for (const n of [...lo, ...hi]) {
+    if (typeof n !== "number" || !Number.isFinite(n)) return false;
+    nums.push(n);
+  }
+  const [minLat, minLon, maxLat, maxLon] = nums;
+  return (
+    Math.abs(minLat) <= 90 &&
+    Math.abs(maxLat) <= 90 &&
+    Math.abs(minLon) <= 180 &&
+    Math.abs(maxLon) <= 180 &&
+    minLat <= maxLat &&
+    minLon <= maxLon
+  );
+};
+
+const aisSectionsOk = (b: unknown): boolean =>
+  Array.isArray(b) && b.length <= AIS_SECTIONS_MAX && b.every((el) => aisSectionBoxOk(el));
+
 export type ClientMessage =
   | { type: "feed.rate"; feed: FeedId; ms: number }
   | { type: "timeline.seek"; time: number; seq?: number }
@@ -126,6 +157,10 @@ export type ClientMessage =
   | { type: "aircraft.info"; id: string }
   | { type: "settings.update"; patch: { storageCapGb?: number; ramCacheGb?: number; homeRegion?: TileCenter | null } }
   | { type: "ais.tile"; lat: number; lon: number }
+  // Drawn AIS sections steering the aiscast home slot (spec 2026-11-28 §C):
+  // full replace, stored verbatim by the handler, `b: []` clears. Mirrored
+  // in src/data/ws.ts.
+  | { type: "ais.sections"; b: BoundingBoxes[] }
   | {
       type: "zones.config";
       kinds: CraftKind[];
@@ -174,6 +209,9 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       Number.isFinite(m.lon)
     )
       return m;
+    // ais.sections: strict whole-frame validation (see aisSectionsOk); the
+    // handler stores the boxes verbatim (memory-only, last-writer-wins).
+    if (m.type === "ais.sections" && aisSectionsOk(m.b)) return m;
     // zones.config carries what it carries: one invalid kind member drops the
     // whole frame; the poller clamps boostMs and duplicate kinds are made
     // inert by its membership checks. v2: a bad auto/sections SHAPE drops the

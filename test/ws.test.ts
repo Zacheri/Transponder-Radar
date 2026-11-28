@@ -539,6 +539,41 @@ describe("zones.config client protocol mirror", () => {
     }
   });
 
+  it("sendAisSections puts the exact frame on the wire and it survives the server validator", () => {
+    const frames: string[] = [];
+    class FakeWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = FakeWebSocket.OPEN;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(public url: string) {}
+      send(data: string) {
+        frames.push(data);
+      }
+      close() {}
+    }
+    const original = globalThis.WebSocket;
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    try {
+      const socket = new RadarSocket("ws://127.0.0.1:2001/ws", { onSnapshot: () => {}, onUpdate: () => {} });
+      socket.connect();
+      socket.sendAisSections([[[0, 0], [2, 4]], [[40, 100], [50, 110]]]);
+      socket.sendAisSections([]); // empty clear frame
+      socket.close();
+      expect(frames).toHaveLength(2);
+      expect(frames[0]).toBe('{"type":"ais.sections","b":[[[0,0],[2,4]],[[40,100],[50,110]]]}');
+      expect(frames[1]).toBe('{"type":"ais.sections","b":[]}');
+      expect(frames.map((f) => parseClientMessage(f)?.type)).toEqual(["ais.sections", "ais.sections"]);
+    } finally {
+      globalThis.WebSocket = original;
+    }
+  });
+
   it("drops traffic reports sent while the socket is not OPEN (never queued)", () => {
     const frames: string[] = [];
     class FakeWebSocket {
