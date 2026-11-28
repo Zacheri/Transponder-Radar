@@ -37,10 +37,13 @@ The gate is run after every change: `npm test` then `npm run typecheck` then
 All live in `.env` (gitignored). `credentials.json` (OpenSky OAuth2 client) is
 in the repo root and gitignored. Values: `AISSTREAM_API_KEY`,
 `AISCAST_API_KEY`,
-`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`, `VITE_CARTO_API_KEY`.
+`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`, `CARTO_API_KEY`
+(`VITE_CARTO_API_KEY` is the retired browser-side spelling — still accepted as a
+fallback since wave 13, when the key moved fully server-side).
 `.env.example` holds empty secrets plus non-secret defaults (`PORT`,
 `OPENSKY_POLL_MS`, `BATCH_MS`, `STALE_MS`, `REMOVE_MS`, `HISTORY_SNAPSHOT_MS`,
-`HISTORY_MAX_BYTES`, `FAA_REFRESH_MS`). When reporting or committing, never
+`HISTORY_MAX_BYTES`, `FAA_REFRESH_MS`, `TILE_CACHE_MAX_BYTES` — tile cache cap,
+default 500 MB). When reporting or committing, never
 print the secret values.
 
 `data/` (gitignored) is a local runtime cache — `data/faa/` (FAA registry
@@ -93,12 +96,19 @@ commit it; delete it to reset all cached data.
 
 - Raster tiles on `basemaps.cartocdn.com` require a free API key
   (https://carto.com/basemaps/apikey) passed as **`?key=`** — `?apiKey=` is
-  silently ignored.
+  silently ignored. Since wave 13 the browser never talks to Carto: the server
+  proxies tiles through `GET /tiles/{z}/{x}/{y}.png` with an atime-LRU disk
+  cache (`data/tiles/`, `server/tilecache.ts`, `TILE_CACHE_MAX_BYTES` cap) —
+  revisited areas render offline; the key never ships to the client.
 - Keyless/invalid requests return the **"API KEY REQUIRED" placeholder as a
   normal 200 `image/png`** — HTTP status cannot detect failure. The placeholder
-  is byte-identical at every coordinate; real tiles differ. `probeCarto`
-  fetches two tiles at different zooms and compares bytes. Fallback basemap is
-  OpenFreeMap dark (`https://tiles.openfreemap.org/styles/dark`, no key).
+  is byte-identical at every coordinate; real tiles differ. `GET /tiles/probe`
+  runs that two-tile byte-compare SERVER-side: 200 real / 502 definitive
+  placeholder (→ fallback basemap, persisted) / 503 network failure (→ replay
+  the persisted basemap choice, `radar.basemap`, default carto — this is what
+  makes offline reloads render from cache). Fallback basemap is OpenFreeMap
+  dark (`https://tiles.openfreemap.org/styles/dark`, no key). `statusPayload`
+  gains optional `tiles: {state,bytes,files}` (no client consumer yet).
 - Raster styles have **no glyphs** — text layers need an external `glyphs`
   URL. We use `https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf`
   with font `Noto Sans Regular` (verified served by both demotiles and
@@ -430,7 +440,11 @@ Counting caveats (verified Nov 2026):
   series, per-day totals, watch-gated 1 Hz frames — see Traffic monitor),
   `ais-tiles.ts` (pure: `clampCenter`/`boxesFor` (20° tiles) + `composeTiles`
   home+follow dedup — single source for the aiscast subscription AND the
-  status `boxes`),
+  status `boxes`; home slot = largest-area drawn AIS section (ais.sections
+  frame) > parked homeRegion > none),
+  `tilecache.ts` (createTileCache: /tiles proxy + atime-LRU evict-to-cap
+  (HistoryRecorder.evict pattern), validation shape→key→cache→upstream,
+  unique-tmp store, never-throw status, server-side placeholder probe),
   `icon-tables.ts` (MILITARY_RULES/CIVIL_RULES — the resolver's
   callsign/model tables; a rule may carry a `pack` name),
   `icons.ts` (resolveAirIcon: military callsign table → FAA model table →
@@ -483,10 +497,12 @@ Counting caveats (verified Nov 2026):
   `craft-icons`),
   `motion.ts` = dead-reckoning `effectivePosition` (air-only, 150 s cap,
   exclusions pass the raw fix) + `startMotionTick` throw-giving loop,
-  `regions.ts` = user-region fill/outline + preview layers (below
-  `craft-icons`, above the ais-tile outlines; non-interactive) + the
-  rectangle `createRegionDrawer` FSM (single teardown restores gestures,
-  canvas cursor, preview), `controls.ts` = the horizontal control row
+  `regions.ts` = user-region fill/outline + preview layers
+  + `region-walls` (fill-extrusion rings to 11 km — `wallRing` pure math:
+  outer + inset hole, degenerate→footprint — on a dedicated
+  `region-walls-src`, below `craft-icons`, above the ais-tile outlines;
+  non-interactive) + the rectangle `createRegionDrawer` FSM (single teardown
+  restores gestures, canvas cursor, preview), `controls.ts` = the horizontal control row
   IControl (see map controls above)), `data/`
   (socket client, client store, feature building (live frames take a
   `motion: {nowMs}` opt that rewrites coordinates only), icon filter,
@@ -566,6 +582,10 @@ Counting caveats (verified Nov 2026):
   the watcher set is per-socket and the panel re-sends on every open while
   watched — panel-lifecycle since 2026-11-26, never toggled by collapse —
   `ais.tile` lifecycle),
+  `{type:"ais.sections",b:[[minLat,minLon],[maxLat,maxLon]]…}` (≤6,
+  AIS-kind sections; strict shape validator drops the whole frame; memory-only
+  full replace, `b: []` clears; re-sent on every change + socket open —
+  `ais.tile` lifecycle, last-writer-wins; aims the aiscast home tile),
   `{type:"traffic.report",down}` (delta browser WAN-down bytes since the
   last report; finite ≥ 0, ≤ 50 MB/report — larger frames die at the hub
   validator, index re-clamps as defense-in-depth; folds into radar DOWN);
@@ -606,5 +626,5 @@ Counting caveats (verified Nov 2026):
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 62 files, 1276 tests. Node-environment Vitest; browser-only code
+- `test/` — 65 files, 1345 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.
