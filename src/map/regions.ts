@@ -2,17 +2,28 @@
 // outline from one GeoJSON source, plus a separate preview source for the
 // in-progress drag rect. Inserted below craft-icons (after the hotzone and
 // ais-tile outlines — added after them with the same before-id chain).
+// Walls (spec w13 §A): a fill-extrusion ring (outer + inset hole) per region
+// on a dedicated source — four translucent walls, always on at 11 km.
 // Layers are non-interactive: no click handlers are registered, so craft
 // clicks are never stolen. Pure defs + data builder + an injectable draw FSM.
 
 import type maplibregl from "maplibre-gl";
 import type { LayerSpecification } from "@maplibre/maplibre-gl-style-spec";
 import type { LonLat } from "../../shared/geo.js";
-import { normalizeBox, REGION_COLORS, type Region, type RegionBox, type RegionKind } from "../data/regions.js";
+import {
+  normalizeBox,
+  REGION_COLORS,
+  wallRing,
+  type Region,
+  type RegionBox,
+  type RegionKind,
+} from "../data/regions.js";
 
 export const REGIONS_SOURCE = "regions-src";
+export const REGIONS_WALLS_SOURCE = "region-walls-src";
 export const REGION_FILL = "region-fill";
 const REGION_OUTLINE = "region-outline";
+export const REGION_WALLS = "region-walls";
 export const REGIONS_PREVIEW_SOURCE = "regions-preview-src";
 const PREVIEW_FILL = "region-preview-fill";
 const PREVIEW_OUTLINE = "region-preview-outline";
@@ -43,6 +54,24 @@ export function regionDefs(): LayerSpecification[] {
   ];
 }
 
+/**
+ * Section walls (spec w13 §A): the extrusion of a ring footprint is four
+ * open-top walls; height is the standing 11 km airliner-ceiling ruling, the
+ * color rides the per-feature prop, always on (invisible at pitch 0).
+ */
+export function regionWallsDef(): LayerSpecification {
+  return {
+    id: REGION_WALLS,
+    type: "fill-extrusion",
+    source: REGIONS_WALLS_SOURCE,
+    paint: {
+      "fill-extrusion-height": 11000,
+      "fill-extrusion-color": ["get", "color"],
+      "fill-extrusion-opacity": 0.5,
+    },
+  };
+}
+
 export function regionPreviewDefs(): LayerSpecification[] {
   return [
     {
@@ -68,19 +97,22 @@ export function regionPreviewDefs(): LayerSpecification[] {
 }
 
 /**
- * Idempotent. beforeId overrides the lookup; by default both layer pairs go
- * directly below craft-icons (craft-labels fallback, then plain append),
- * added after hotzone/aisTiles so regions land on top of those outlines.
+ * Idempotent. beforeId overrides the lookup; by default fill/outline/walls +
+ * the preview pair go directly below craft-icons (craft-labels fallback, then
+ * plain append), added after hotzone/aisTiles so regions land on top of those
+ * outlines; walls sit directly above the outline in the same before-id chain.
  */
 export function addRegionLayers(map: maplibregl.Map, beforeId?: string): void {
   if (map.getLayer(REGION_FILL)) return;
   const before = beforeId ?? (["craft-icons", "craft-labels"] as const).find((id) => map.getLayer(id));
-  for (const source of [REGIONS_SOURCE, REGIONS_PREVIEW_SOURCE]) {
+  const sources = [REGIONS_SOURCE, REGIONS_WALLS_SOURCE, REGIONS_PREVIEW_SOURCE];
+  for (const source of sources) {
     if (!map.getSource(source)) {
       map.addSource(source, { type: "geojson", data: emptyFc() });
     }
   }
-  for (const layer of [...regionDefs(), ...regionPreviewDefs()]) map.addLayer(layer, before);
+  const layers = [...regionDefs(), regionWallsDef(), ...regionPreviewDefs()];
+  for (const layer of layers) map.addLayer(layer, before);
   flushPending(map);
 }
 
@@ -88,7 +120,7 @@ type RegionFC = {
   type: "FeatureCollection";
   features: {
     type: "Feature";
-    geometry: { type: "Polygon"; coordinates: [number, number][][] };
+    geometry: { type: "Polygon"; coordinates: number[][][] };
     properties: Record<string, string>;
   }[];
 };
@@ -112,12 +144,23 @@ const feature = (b: RegionBox, color: string): RegionFC["features"][number] => (
   properties: { color },
 });
 
+const wallFeature = (b: RegionBox, color: string): RegionFC["features"][number] => ({
+  type: "Feature",
+  geometry: { type: "Polygon", coordinates: wallRing(b) },
+  properties: { color },
+});
+
 export function setRegionData(map: maplibregl.Map, regions: Region[]): void {
   const fc: RegionFC = {
     type: "FeatureCollection",
     features: regions.map((r) => feature(r.b, REGION_COLORS[r.kind])),
   };
   writeOrQueue(map, REGIONS_SOURCE, fc);
+  const walls: RegionFC = {
+    type: "FeatureCollection",
+    features: regions.map((r) => wallFeature(r.b, REGION_COLORS[r.kind])),
+  };
+  writeOrQueue(map, REGIONS_WALLS_SOURCE, walls);
 }
 
 /** The in-progress drag rect; null clears. color = REGION_COLORS[armed kind]. */

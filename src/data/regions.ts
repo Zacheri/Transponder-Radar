@@ -60,6 +60,30 @@ export function normalizeBox(a: LonLat, b: LonLat): RegionBox {
   ];
 }
 
+/**
+ * Wall ring polygon (spec w13 §A): outer footprint + reversed inset hole, so
+ * fill-extrusion renders four translucent walls with an open top instead of a
+ * solid slab. Inset = 2% of the short edge, floor 0.002°; when the inset
+ * would invert the box (tiny region) fall back to the full footprint — a thin
+ * solid prism. Closed lon/lat rings, outer CCW / hole CW (GeoJSON order).
+ */
+export function wallRing(b: RegionBox): number[][][] {
+  const rect = (w: number, s: number, e: number, n: number): number[][] => [
+    [w, s],
+    [e, s],
+    [e, n],
+    [w, n],
+    [w, s],
+  ];
+  const [[minLat, minLon], [maxLat, maxLon]] = b;
+  const outer = rect(minLon, minLat, maxLon, maxLat);
+  const short = Math.min(maxLat - minLat, maxLon - minLon);
+  const inset = Math.max(short * 0.02, 0.002);
+  if (short - 2 * inset <= 0) return [outer];
+  const hole = rect(minLon + inset, minLat + inset, maxLon - inset, maxLat - inset);
+  return [outer, hole.reverse()];
+}
+
 const isPoint = (v: unknown): v is [number, number] =>
   Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === "number" && Number.isFinite(n));
 

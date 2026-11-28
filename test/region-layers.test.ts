@@ -3,11 +3,14 @@ import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
 import {
   REGIONS_PREVIEW_SOURCE,
   REGIONS_SOURCE,
+  REGIONS_WALLS_SOURCE,
   REGION_FILL,
+  REGION_WALLS,
   addRegionLayers,
   createRegionDrawer,
   regionDefs,
   regionPreviewDefs,
+  regionWallsDef,
   setRegionData,
   setRegionPreview,
 } from "../src/map/regions.js";
@@ -17,7 +20,8 @@ import type { Region } from "../src/data/regions.js";
 // Pure-def + data-builder + FSM-stub coverage like hotzone.test.ts; real
 // rendering and pointer behavior are browser-verified (no WebGL in node).
 
-const def = (id: string) => [...regionDefs(), ...regionPreviewDefs()].find((l) => l.id === id) as any;
+const def = (id: string) =>
+  [...regionDefs(), regionWallsDef(), ...regionPreviewDefs()].find((l) => l.id === id) as any;
 
 describe("region layer defs", () => {
   it("main pair: fill then outline, both on regions-src, per-feature color", () => {
@@ -39,11 +43,25 @@ describe("region layer defs", () => {
     expect(def("region-preview-outline").paint["line-dasharray"]).toEqual([3, 2]);
     expect(def("region-preview-outline").paint["line-width"]).toBeLessThan(1.5);
   });
+
+  it("walls: fill-extrusion on the dedicated walls source, fixed 11 km + per-feature color", () => {
+    const walls = regionWallsDef();
+    expect(walls.id).toBe(REGION_WALLS);
+    expect(walls.type).toBe("fill-extrusion");
+    expect((walls as { source?: unknown }).source).toBe(REGIONS_WALLS_SOURCE);
+    expect(def(REGION_WALLS).paint["fill-extrusion-height"]).toBe(11000);
+    expect(def(REGION_WALLS).paint["fill-extrusion-color"]).toEqual(["get", "color"]);
+    expect(def(REGION_WALLS).paint["fill-extrusion-opacity"]).toBe(0.5);
+  });
 });
 
 const geojsonSource = { type: "geojson", data: { type: "FeatureCollection", features: [] } };
 const withBounds = (layers: any[]) => layers.map((l) => ({ minzoom: 0, maxzoom: 22, ...l }));
-const regionSources = { [REGIONS_SOURCE]: geojsonSource, [REGIONS_PREVIEW_SOURCE]: geojsonSource };
+const regionSources = {
+  [REGIONS_SOURCE]: geojsonSource,
+  [REGIONS_WALLS_SOURCE]: geojsonSource,
+  [REGIONS_PREVIEW_SOURCE]: geojsonSource,
+};
 
 describe("region layers style validation (both basemaps)", () => {
   it("validates on the Carto raster basemap", () => {
@@ -51,7 +69,12 @@ describe("region layers style validation (both basemaps)", () => {
     const style = {
       ...carto,
       sources: { ...carto.sources, ...regionSources },
-      layers: withBounds([...(carto.layers ?? []), ...regionDefs(), ...regionPreviewDefs()]),
+      layers: withBounds([
+        ...(carto.layers ?? []),
+        ...regionDefs(),
+        regionWallsDef(),
+        ...regionPreviewDefs(),
+      ]),
     };
     expect(validateStyleMin(style as never)).toEqual([]);
   });
@@ -67,6 +90,7 @@ describe("region layers style validation (both basemaps)", () => {
       layers: withBounds([
         { id: "basemap", type: "raster", source: "basemap" },
         ...regionDefs(),
+        regionWallsDef(),
         ...regionPreviewDefs(),
       ]),
     };
@@ -102,16 +126,21 @@ const adsb = (id = "a"): Region => ({ id, kind: "adsb", b: [[10, 20], [30, 40]] 
 const ais = (id = "b"): Region => ({ id, kind: "ais", b: [[-5, -6], [5, 6]] });
 
 describe("addRegionLayers", () => {
-  it("adds both sources and inserts all four layers below craft-icons, preview last", () => {
+  it("adds the three sources and inserts all five layers below craft-icons, walls after the outline, preview last", () => {
     const { map, added, sources } = fakeMap(["craft-icons", "craft-labels"]);
     addRegionLayers(map);
     expect(added).toEqual([
       { id: REGION_FILL, before: "craft-icons" },
       { id: "region-outline", before: "craft-icons" },
+      { id: REGION_WALLS, before: "craft-icons" },
       { id: "region-preview-fill", before: "craft-icons" },
       { id: "region-preview-outline", before: "craft-icons" },
     ]);
-    expect([...sources.keys()].sort()).toEqual([REGIONS_PREVIEW_SOURCE, REGIONS_SOURCE]);
+    expect([...sources.keys()].sort()).toEqual([
+      REGIONS_WALLS_SOURCE,
+      REGIONS_PREVIEW_SOURCE,
+      REGIONS_SOURCE,
+    ]);
   });
 
   it("uses an explicit beforeId, else craft-labels, else plain append", () => {
@@ -130,8 +159,8 @@ describe("addRegionLayers", () => {
     const { map, added, sources } = fakeMap(["craft-icons"]);
     addRegionLayers(map);
     addRegionLayers(map);
-    expect(added).toHaveLength(4);
-    expect(sources.size).toBe(2);
+    expect(added).toHaveLength(5);
+    expect(sources.size).toBe(3);
   });
 });
 
@@ -170,6 +199,35 @@ describe("setRegionData", () => {
     const fc = writes(setDatas)[0];
     expect(fc.features.map((f: any) => f.properties.color)).toEqual(["#4fc3f7", "#4db6ac"]);
     expect(fc.features[1].geometry.coordinates[0][0]).toEqual([-6, -5]);
+  });
+
+  it("emits wall rings on the dedicated walls source; the footprint source stays hole-free", () => {
+    const { map, setDatas } = fakeMap(["craft-icons"]);
+    addRegionLayers(map);
+    setRegionData(map, [adsb()]);
+    const fc = setDatas[REGIONS_WALLS_SOURCE][0] as any;
+    expect(fc.features).toHaveLength(1);
+    // 20° box → outer footprint + reversed 0.4°-inset hole (wallRing's own
+    // matrix in regions.test.ts pins the exact numbers).
+    const [outer, hole] = fc.features[0].geometry.coordinates;
+    expect(fc.features[0].geometry.coordinates).toHaveLength(2);
+    expect(outer).toEqual([
+      [20, 10],
+      [40, 10],
+      [40, 30],
+      [20, 30],
+      [20, 10],
+    ]);
+    expect(hole).toHaveLength(5);
+    expect(fc.features[0].properties).toEqual({ color: "#4fc3f7" });
+    expect(writes(setDatas)[0].features[0].geometry.coordinates).toHaveLength(1);
+  });
+
+  it("0 regions clears the walls source too", () => {
+    const { map, setDatas } = fakeMap(["craft-icons"]);
+    addRegionLayers(map);
+    setRegionData(map, []);
+    expect(setDatas[REGIONS_WALLS_SOURCE][0]).toEqual({ type: "FeatureCollection", features: [] });
   });
 
   it("is safe before the source exists", () => {
@@ -264,6 +322,18 @@ describe("region paints during a style swap", () => {
     const writes = m.writes[REGIONS_PREVIEW_SOURCE];
     expect(writes).toHaveLength(1);
     expect(previewFc(writes).features).toHaveLength(0);
+  });
+
+  it("the walls source rides the same swap window, latest-wins", () => {
+    const m = swapMap();
+    m.live();
+    m.swap();
+    setRegionData(m.map, [adsb()]);
+    setRegionData(m.map, [adsb(), ais()]);
+    m.reload();
+    const after = m.writes[REGIONS_WALLS_SOURCE];
+    expect(after).toHaveLength(1);
+    expect((after[0] as { features: unknown[] }).features).toHaveLength(2);
   });
 
   it("addRegionLayers itself flushes (covers the load event firing past style.load)", () => {

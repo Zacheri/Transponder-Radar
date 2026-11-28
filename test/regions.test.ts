@@ -9,7 +9,9 @@ import {
   removeRegion,
   serializeRegions,
   sizeDeg,
+  wallRing,
   type Region,
+  type RegionBox,
 } from "../src/data/regions.js";
 
 const region = (id: string, kind: "adsb" | "ais" = "adsb"): Region => ({
@@ -220,5 +222,101 @@ describe("Region.boost round-trip (hazard 3)", () => {
       ]),
     );
     expect(r.boost).toEqual({ enabled: false, kinds: [], boostMs: 500000 });
+  });
+});
+
+// w13 §A ring math. Inset = 2% of the short edge introduces float noise at
+// arbitrary coordinates, so rings compare with toBeCloseTo.
+const ringEq = (got: number[][], want: number[][]) => {
+  expect(got).toHaveLength(want.length);
+  for (let i = 0; i < want.length; i++) {
+    expect(got[i][0]).toBeCloseTo(want[i][0], 10);
+    expect(got[i][1]).toBeCloseTo(want[i][1], 10);
+  }
+};
+
+describe("wallRing", () => {
+  it("20° box: outer footprint + hole inset 2% of the short edge (0.4°), reversed", () => {
+    const rings = wallRing([[10, 20], [30, 40]]);
+    expect(rings).toHaveLength(2);
+    const [outer, hole] = rings;
+    ringEq(outer, [
+      [20, 10],
+      [40, 10],
+      [40, 30],
+      [20, 30],
+      [20, 10],
+    ]);
+    ringEq(hole, [
+      [20.4, 10.4],
+      [20.4, 29.6],
+      [39.6, 29.6],
+      [39.6, 10.4],
+      [20.4, 10.4],
+    ]);
+  });
+
+  it("outer ring is the footprint ring and both rings close", () => {
+    const [outer, hole] = wallRing([
+      [-5, -6],
+      [5, 6],
+    ]);
+    ringEq(outer, [
+      [-6, -5],
+      [6, -5],
+      [6, 5],
+      [-6, 5],
+      [-6, -5],
+    ]);
+    for (const r of [outer, hole]) expect(r[0]).toEqual(r[r.length - 1]);
+  });
+
+  it("inset follows the short edge on both axes (2° lat ⇒ 0.04° all round)", () => {
+    const [, hole] = wallRing([[10, 20], [12, 40]]);
+    ringEq(hole, [
+      [20.04, 10.04],
+      [20.04, 11.96],
+      [39.96, 11.96],
+      [39.96, 10.04],
+      [20.04, 10.04],
+    ]);
+  });
+
+  it("inset floor 0.002° beats 2% on a 0.05° box", () => {
+    const rings = wallRing([[0, 0], [0.05, 0.05]]);
+    expect(rings).toHaveLength(2);
+    ringEq(rings[1], [
+      [0.002, 0.002],
+      [0.002, 0.048],
+      [0.048, 0.048],
+      [0.048, 0.002],
+      [0.002, 0.002],
+    ]);
+  });
+
+  it("boundary: short edge 0.1° puts the inset exactly on the floor, ring survives", () => {
+    expect(wallRing([[0, 0], [0.1, 0.1]])).toHaveLength(2);
+  });
+
+  it("inverted hole (2×inset ≥ short edge) falls back to the full footprint", () => {
+    const cases: [RegionBox, number[][]][] = [
+      [
+        [[0, 0], [0.003, 0.003]],
+        [[0, 0], [0.003, 0], [0.003, 0.003], [0, 0.003], [0, 0]],
+      ],
+      [
+        [[0, 0], [0.004, 9]], // exactly at the boundary ⇒ zero-width hole
+        [[0, 0], [9, 0], [9, 0.004], [0, 0.004], [0, 0]],
+      ],
+      [
+        [[0, 0], [45, 0.003]],
+        [[0, 0], [0.003, 0], [0.003, 45], [0, 45], [0, 0]],
+      ],
+    ];
+    for (const [b, footprint] of cases) {
+      const rings = wallRing(b);
+      expect(rings).toHaveLength(1);
+      ringEq(rings[0], footprint);
+    }
   });
 });
