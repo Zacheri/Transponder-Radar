@@ -193,13 +193,17 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   let storeSeq = 0;
   async function store(id: string, body: Buffer): Promise<boolean> {
     const p = join(opts.dir, `${id}.png`);
+    const tmp = `${p}.tmp-${process.pid}-${++storeSeq}`;
     try {
       await mkdir(dirname(p), { recursive: true });
-      const tmp = `${p}.tmp-${process.pid}-${++storeSeq}`;
       await writeFile(tmp, body);
       await rename(tmp, p);
       return true;
     } catch (e) {
+      // A failed store must not leave an unscannable residue behind: tmp
+      // names end in .tmp-<pid>-<n>, which the index scan never lists, so a
+      // stray here would be permanent uncounted bytes.
+      await unlink(tmp).catch(() => {});
       log(`tiles: store failed for ${id} — ${errText(e)}`);
       return false;
     }
@@ -213,8 +217,14 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 
     try {
       const body = await readFile(join(opts.dir, `${id}.png`));
-      index.set(id, { size: body.length, atime: now() }); // touch-on-hit
-      return { status: 200, body };
+      // A zero-byte read is never a real tile (crash residue, or macOS
+      // happily "reading" a stray directory) — treat it as a miss and let
+      // the store below overwrite or fail honestly instead of serving an
+      // empty 200 forever.
+      if (body.length > 0) {
+        index.set(id, { size: body.length, atime: now() }); // touch-on-hit
+        return { status: 200, body };
+      }
     } catch {
       /* miss */
     }

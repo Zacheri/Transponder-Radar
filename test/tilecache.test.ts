@@ -553,3 +553,51 @@ describe("GET /tiles/probe — server-side two-tile byte compare", () => {
     await app.close();
   });
 });
+
+describe("failed stores leave no tmp strays", () => {
+  it("rename failure (destination is a directory) unlinks the unique tmp", async () => {
+    const dir = await tmpDir();
+    const logs: string[] = [];
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => "image/png" },
+      arrayBuffer: async () => png(7, 70).buffer as ArrayBuffer,
+    })) as unknown as typeof fetch;
+    const cache = makeCache({ dir, fetchImpl, log: (m) => logs.push(m) });
+    await cache.init();
+    // A directory sitting at the cache path makes every rename into it fail.
+    await mkdir(join(dir, "3", "1", "1.png"), { recursive: true });
+    const res = await cache.tile("3", "1", "1");
+    // A failed store still serves the freshly fetched bytes...
+    expect(res.status).toBe(200);
+    expect(logs.some((l) => l.includes("store failed"))).toBe(true);
+    // ...but must not leave the unique tmp behind.
+    const left = await readdir(join(dir, "3", "1"));
+    expect(left).toEqual(["1.png"]); // no *.tmp-* residue
+  });
+});
+
+describe("zero-byte cache entries are misses", () => {
+  it("a truncated file on disk is refetched, not served as an empty 200", async () => {
+    const dir = await tmpDir();
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "image/png" },
+        arrayBuffer: async () => png(9, 90).buffer as ArrayBuffer,
+      };
+    }) as unknown as typeof fetch;
+    const cache = makeCache({ dir, fetchImpl, log: () => {} });
+    await mkdir(join(dir, "4", "2"), { recursive: true });
+    await writeFile(join(dir, "4", "2", "3.png"), Buffer.alloc(0)); // crash residue
+    await cache.init();
+    const res = await cache.tile("4", "2", "3");
+    expect(res.status).toBe(200);
+    expect(calls).toBe(1); // refetched, not served empty
+    if (res.status === 200) expect(res.body.length).toBeGreaterThan(0);
+  });
+});
