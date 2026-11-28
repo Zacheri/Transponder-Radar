@@ -65,7 +65,7 @@ const regionSources = {
 
 describe("region layers style validation (both basemaps)", () => {
   it("validates on the Carto raster basemap", () => {
-    const carto = cartoStyle("test-key") as any;
+    const carto = cartoStyle() as any;
     const style = {
       ...carto,
       sources: { ...carto.sources, ...regionSources },

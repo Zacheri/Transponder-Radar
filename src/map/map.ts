@@ -1,13 +1,15 @@
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { OPENFREEMAP_STYLE_URL, cartoStyle, probeCarto } from "./basemap.js";
+import { OPENFREEMAP_STYLE_URL, cartoStyle, resolveBasemap } from "./basemap.js";
 import { applyStoredProjection, createMapControls } from "./controls.js";
 import { loadProjection } from "../data/projection-cfg.js";
 
 export async function createMap(container: HTMLElement): Promise<maplibregl.Map> {
-  // Wave 13: the Carto key lives server-side only now — probeCarto asks the
-  // local /tiles/probe route and cartoStyle emits cache-relative tile URLs.
-  const inline = await probeCarto();
+  // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
+  // the local /tiles/probe route and sticks to the last definitive choice on
+  // inconclusive probes (offline reloads keep using the tile cache).
+  const choice = await resolveBasemap();
+  const inline = choice === "carto";
   // MapOptions still has no `projection` in 5.24.1, but an inline style
   // object does — and unlike 4.7.1, which silently ignored it, v5
   // honors it: the Carto basemap is built locally, so carrying the

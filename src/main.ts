@@ -15,7 +15,7 @@ import { addHotzoneLayer, setHotzones } from "./map/hotzone.js";
 import { addAisTileLayers, setAisTileBoxes } from "./map/aisTiles.js";
 import { startMotionTick } from "./map/motion.js";
 import { ClientStore } from "./data/store.js";
-import { RadarSocket, AIS_SECTIONS_MAX } from "./data/ws.js";
+import { RadarSocket } from "./data/ws.js";
 import type { AircraftInfo, FlightRoute, TrackPoint } from "./data/ws.js";
 import { buildFeatureCollection, type FeatureBuildOpts } from "./data/features.js";
 import { buildIconFilter } from "./data/filter.js";
@@ -29,7 +29,7 @@ import type { LonLat } from "../shared/geo.js";
 import { effectiveColor, loadIconColors, saveIconColors, setKindColor, type IconColorState } from "./data/icon-colors.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
-import { isValidBox, type Region, type RegionBox, type RegionKind } from "./data/regions.js";
+import { type Region, type RegionKind } from "./data/regions.js";
 import { addRegionLayers, createRegionDrawer, setRegionData } from "./map/regions.js";
 import {
   clampZonesBoost,
@@ -40,7 +40,7 @@ import {
   ZONES_CFG_KEY,
   type ZonesCfg,
 } from "./ui/zones-cfg.js";
-import { buildZonesConfig } from "./data/zones-assembly.js";
+import { buildAisSections, buildZonesConfig } from "./data/zones-assembly.js";
 import { RAM_CACHE_GB_DEFAULT, STORAGE_CAP_GB_DEFAULT } from "../shared/limits.js";
 import { createPanel, type TrailBudget } from "./ui/panel.js";
 import { createFilters } from "./ui/filters.js";
@@ -216,16 +216,9 @@ export function refreshZonesSend(): void {
 // ais.sections send (spec 2026-11-28 §C): the drawn AIS boxes aim the aiscast
 // home tile. main calls it on every section-list change and on every socket
 // open, same lifecycle as the zones config (server state is memory-only).
-// Only valid AIS boxes ship — ADS-B boxes never touch the AIS feed — capped
-// like buildZonesConfig (the hub drops over-cap frames whole).
+// The largest-first assembly + cap live in buildAisSections.
 export function refreshAisSend(): void {
-  const b: RegionBox[] = [];
-  for (const r of regions) {
-    if (b.length >= AIS_SECTIONS_MAX) break;
-    if (r.kind !== "ais" || !isValidBox(r.b)) continue;
-    b.push(r.b);
-  }
-  socket?.sendAisSections(b);
+  socket?.sendAisSections(buildAisSections(regions));
 }
 function applyZonesCfg(cfg: ZonesCfg): void {
   zonesCfg = cfg;

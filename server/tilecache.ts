@@ -31,13 +31,23 @@ export type TileResult =
   | { status: 200; body: Buffer }
   | { status: 400 | 502 | 503; error: string };
 
+/**
+ * Probe outcomes (fix wave 2026-11-28): "placeholder" is definitive — the
+ * upstream answered and the key does not yield real tiles (or there is no
+ * key), so the client switches to OpenFreeMap for good. "network" is not
+ * definitive — the upstream could not be reached, so the client must replay
+ * its persisted basemap choice instead of falling back (offline reloads can
+ * still use the tile cache).
+ */
+export type ProbeOutcome = "ok" | "placeholder" | "network";
+
 export interface TileCache {
-  /** Scan the cache dir into the LRU index. Never throws. */
+  /** Scan the cache dir into the LRU index, then evict a backlog to cap. Never throws. */
   init(): Promise<void>;
   /** Validation order: shape → key → cache → upstream. Never throws. */
   tile(zRaw: string, xRaw: string, yRaw: string): Promise<TileResult>;
   /** Two-tile byte-compare upstream key check (placeholder detection). */
-  probe(): Promise<boolean>;
+  probe(): Promise<ProbeOutcome>;
   /** Never throws. */
   status(): TileCacheStatus;
 }
@@ -98,31 +108,58 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
+  // A raced-away (ENOENT) directory is an empty directory; anything else is a
+  // real failure and lands in status(). Per-directory so one unreadable z- or
+  // x-dir never aborts the whole scan: a partial index would under-count the
+  // footprint and let the byte cap be busted.
+  function markScanFailure(e: unknown): void {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    scanFailed = true;
+    log(`tiles: scan failed — ${errText(e)}`);
+  }
+
   async function init(): Promise<void> {
     index.clear();
     scanFailed = false;
+    let zdirs;
     try {
-      for (const zd of await readdir(opts.dir, { withFileTypes: true })) {
-        if (!zd.isDirectory() || !COORD_RE.test(zd.name)) continue;
-        const z = Number(zd.name);
-        if (!Number.isSafeInteger(z) || z > MAX_Z) continue;
-        for (const xd of await readdir(join(opts.dir, zd.name), { withFileTypes: true })) {
-          if (!xd.isDirectory() || !COORD_RE.test(xd.name)) continue;
-          for (const yf of await readdir(join(opts.dir, zd.name, xd.name))) {
-            if (!yf.endsWith(".png")) continue;
-            const y = yf.slice(0, -4);
-            if (!COORD_RE.test(y)) continue;
-            await scanFile(`${z}/${xd.name}/${y}`);
-          }
+      zdirs = await readdir(opts.dir, { withFileTypes: true });
+    } catch (e) {
+      // A missing dir is an empty cache; anything else is a real failure.
+      markScanFailure(e);
+      return;
+    }
+    for (const zd of zdirs) {
+      if (!zd.isDirectory() || !COORD_RE.test(zd.name)) continue;
+      const z = Number(zd.name);
+      if (!Number.isSafeInteger(z) || z > MAX_Z) continue;
+      let xdirs;
+      try {
+        xdirs = await readdir(join(opts.dir, zd.name), { withFileTypes: true });
+      } catch (e) {
+        markScanFailure(e);
+        continue;
+      }
+      for (const xd of xdirs) {
+        if (!xd.isDirectory() || !COORD_RE.test(xd.name)) continue;
+        let yfiles;
+        try {
+          yfiles = await readdir(join(opts.dir, zd.name, xd.name));
+        } catch (e) {
+          markScanFailure(e);
+          continue;
+        }
+        for (const yf of yfiles) {
+          if (!yf.endsWith(".png")) continue;
+          const y = yf.slice(0, -4);
+          if (!COORD_RE.test(y)) continue;
+          await scanFile(`${z}/${xd.name}/${y}`);
         }
       }
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-        // A missing dir is an empty cache; anything else is a real failure.
-        scanFailed = true;
-        log(`tiles: scan failed — ${errText(e)}`);
-      }
     }
+    // The scanned backlog can already exceed the cap (e.g. the env cap was
+    // lowered between runs) — evict to fit now, not lazily on first fetch.
+    await evict();
   }
 
   /**
@@ -150,11 +187,15 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   }
 
   // tmp + rename so concurrent fetches of the same tile never interleave.
+  // The tmp name is unique per call: a shared `${p}.tmp` lets two stores
+  // race — the loser's rename ENOENTs (the winner already promoted it) and
+  // interleaved writes can even promote torn bytes forever.
+  let storeSeq = 0;
   async function store(id: string, body: Buffer): Promise<boolean> {
     const p = join(opts.dir, `${id}.png`);
     try {
       await mkdir(dirname(p), { recursive: true });
-      const tmp = `${p}.tmp`;
+      const tmp = `${p}.tmp-${process.pid}-${++storeSeq}`;
       await writeFile(tmp, body);
       await rename(tmp, p);
       return true;
@@ -210,20 +251,24 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
-  async function probe(): Promise<boolean> {
-    if (!key) return false;
+  async function probe(): Promise<ProbeOutcome> {
+    // No key is definitive: carto can never work here, so the client should
+    // switch to OpenFreeMap and remember it.
+    if (!key) return "placeholder";
     try {
       const [resA, resB] = await Promise.all(
         PROBE_COORDS.map((c) => fetchImpl(`${UPSTREAM}/${c}.png?key=${key}`)),
       );
-      if (!resA.ok || !resB.ok) return false;
+      // A non-2xx upstream means the outcome is unknown (rate-limited, down,
+      // ...), not that the key is bad — the client replays its sticky choice.
+      if (!resA.ok || !resB.ok) return "network";
       const a = Buffer.from(await resA.arrayBuffer());
       const b = Buffer.from(await resB.arrayBuffer());
       opts.traffic?.count("in", a.length);
       opts.traffic?.count("in", b.length);
-      return !a.equals(b);
+      return a.equals(b) ? "placeholder" : "ok";
     } catch {
-      return false;
+      return "network";
     }
   }
 
@@ -243,10 +288,15 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
  * (same order rule as /icons/*) so GET /tiles/* is always answered by the API.
  */
 export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void {
-  // Server-side key probe: 200 = real tiles, 502 = placeholder or no key.
+  // Server-side key probe. 200 = real tiles. 502 = definitive placeholder or
+  // no key (client switches to OpenFreeMap and persists it). 503 = network
+  // failure — nothing was proven about the key, so the client replays its
+  // persisted basemap choice instead of falling back (offline-reload fix).
   app.get("/tiles/probe", async (_req, reply) => {
-    const ok = await tiles.probe();
-    return reply.code(ok ? 200 : 502).send({ ok });
+    const outcome = await tiles.probe();
+    if (outcome === "ok") return reply.code(200).send({ ok: true });
+    if (outcome === "network") return reply.code(503).send({ ok: false, network: true });
+    return reply.code(502).send({ ok: false });
   });
 
   app.get("/tiles/:z/:x/:y.png", async (req, reply) => {

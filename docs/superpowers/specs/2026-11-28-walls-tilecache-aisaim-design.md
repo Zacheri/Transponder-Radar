@@ -6,7 +6,11 @@ the deferred "tags drive data" seed.
 
 ## §A — Section walls (client)
 
-New layer `region-walls` (fill-extrusion) fed by the SAME `regions-src` features:
+New layer `region-walls` (fill-extrusion) fed by the ~~SAME `regions-src`
+features~~ **a dedicated `region-walls-src` source** — **Erratum (shipped):**
+holed ring polygons injected into the shared `regions-src` would donut the
+flat `region-fill` (MapLibre fill honours inner rings), so the holed walls
+geometry rides its own source:
 
 - Geometry: each region becomes a **ring polygon** (outer box, inner inset hole) so the
   extrusion is four translucent walls with an open top — not a solid slab. Inner inset =
@@ -45,6 +49,15 @@ The browser stops talking to the tile CDN; everything flows through the local se
   `cartoStyle(key)` becomes `cartoStyle()` with tiles at `/tiles/{z}/{x}/{y}.png`
   (no subdomains, `maxzoom` unchanged). `VITE_CARTO_API_KEY` retires from the browser —
   the key never ships to the client (dev: add `/tiles` to the vite proxy list).
+- **Erratum (shipped 2026-11-28 fix wave) — sticky probe:** `/tiles/probe`
+  distinguishes a **definitive placeholder** (502 `{ok:false}` — upstream
+  answered with placeholder bytes, or no key) from a **network failure**
+  (503 `{ok:false, network:true}` — upstream fetch threw or answered
+  non-2xx). The client persists the last definitive choice under
+  `radar.basemap` (`"carto"|"openfreemap"`, `src/data/basemap-cfg.ts`) and
+  `resolveBasemap` replays it on 503/throw (default carto, persisting
+  nothing) — so an offline reload keeps the carto choice and renders from
+  the tile cache instead of fetching a doomed OpenFreeMap style.
 - Offline behavior (spec-level): once a viewport's tiles are cached, reloads and repeats
   render without internet; a never-seen tile with no internet shows the background color
   until connectivity returns. `statusPayload` gains `tiles: { state, bytes, files }`

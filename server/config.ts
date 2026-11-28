@@ -21,8 +21,9 @@ export const config = {
   HISTORY_RAM_CACHE_GB: int("HISTORY_RAM_CACHE_GB", RAM_CACHE_GB_DEFAULT),
   // Carto basemap key, now server-side (wave 13 tile cache): every tile and
   // the probe flow through GET /tiles/*, so VITE_CARTO_API_KEY is retired and
-  // still honored for installs that predate the move.
-  CARTO_API_KEY: process.env.CARTO_API_KEY ?? process.env.VITE_CARTO_API_KEY ?? "",
+  // still honored for installs that predate the move. `||`, not `??`: a bare
+  // `CARTO_API_KEY=` line gives dotenv "" and must fall through too.
+  CARTO_API_KEY: process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || "",
   TILE_CACHE_MAX_BYTES: int("TILE_CACHE_MAX_BYTES", TILE_CACHE_MAX_BYTES_DEFAULT),
   FAA_REFRESH_MS: int("FAA_REFRESH_MS", 14400000),
   AISSTREAM_API_KEY: process.env.AISSTREAM_API_KEY ?? "",

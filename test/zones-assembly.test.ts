@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { buildZonesConfig, ZONES_MAX_SECTIONS } from "../src/data/zones-assembly.js";
+import { buildAisSections, buildZonesConfig, ZONES_MAX_SECTIONS } from "../src/data/zones-assembly.js";
+import { AIS_SECTIONS_MAX } from "../src/data/ws.js";
 import type { Region, RegionBox } from "../src/data/regions.js";
 import type { ZonesCfg } from "../src/ui/zones-cfg.js";
 
@@ -70,5 +71,67 @@ describe("buildZonesConfig", () => {
   it("a section carries exactly id, kinds, boostMs, b", () => {
     const [section] = buildZonesConfig([boosted("r0")], CFG).sections;
     expect(Object.keys(section).sort()).toEqual(["b", "boostMs", "id", "kinds"]);
+  });
+});
+
+// ais.sections assembly (fix wave 2026-11-28): largest-area-first so the cap
+// keeps the boxes the aiscast home slot actually wants (spec §C gives the
+// home slot to the largest section); ties keep creation order.
+const aisBox = (d: number, span: number): RegionBox => [
+  [d, d],
+  [d + span, d + span],
+];
+const aisRegion = (id: string, b: RegionBox): Region => ({ id, kind: "ais", b });
+
+describe("buildAisSections", () => {
+  it("ships only valid AIS boxes (ADS-B and insane boxes never touch the AIS feed)", () => {
+    const keep = aisBox(0, 1);
+    const insane: RegionBox = [
+      [80, 0],
+      [95, 1],
+    ];
+    const regions: Region[] = [
+      { id: "adsb", kind: "adsb", b: aisBox(0, 2) },
+      aisRegion("keep", keep),
+      aisRegion("bad", insane),
+    ];
+    expect(buildAisSections(regions)).toEqual([keep]);
+  });
+
+  it("sorts largest-area-first (the aiscast home slot wants the biggest section)", () => {
+    const big = aisBox(0, 10);
+    const mid = aisBox(20, 3);
+    const small = aisBox(40, 1);
+    expect(buildAisSections([aisRegion("s", small), aisRegion("m", mid), aisRegion("b", big)])).toEqual([
+      big,
+      mid,
+      small,
+    ]);
+  });
+
+  it("equal areas keep creation order (stable)", () => {
+    const a = aisBox(0, 2);
+    const b = aisBox(10, 2);
+    const c = aisBox(-30, 2);
+    expect(buildAisSections([aisRegion("a", a), aisRegion("b", b), aisRegion("c", c)])).toEqual([a, b, c]);
+  });
+
+  it("caps at the wire maximum and the dropped tail is the smallest", () => {
+    // Ascending areas: r0 smallest → r8 largest; cap keeps the six largest.
+    const regions = Array.from({ length: AIS_SECTIONS_MAX + 3 }, (_, i) => aisRegion(`r${i}`, aisBox(0, i + 1)));
+    const out = buildAisSections(regions);
+    expect(out).toHaveLength(AIS_SECTIONS_MAX);
+    expect(out[0]).toEqual(aisBox(0, AIS_SECTIONS_MAX + 3));
+    expect(out[out.length - 1]).toEqual(aisBox(0, 4));
+  });
+
+  it("invalid boxes never consume a cap slot", () => {
+    const insane: RegionBox = [
+      [80, 0],
+      [95, 1],
+    ];
+    const many = Array.from({ length: AIS_SECTIONS_MAX }, (_, i) => aisRegion(`r${i}`, aisBox(0, 1)));
+    const out = buildAisSections([aisRegion("bad", insane), ...many]);
+    expect(out).toHaveLength(AIS_SECTIONS_MAX);
   });
 });

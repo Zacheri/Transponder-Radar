@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -138,6 +138,59 @@ describe("GET /tiles/:z/:x/:y.png — hit, miss, store", () => {
     expect((await app.inject({ method: "GET", url: "/tiles/1/0/1.png" })).statusCode).toBe(200);
     expect(count).toHaveBeenCalledWith("in", png(3).length);
     await app.close();
+  });
+
+  it("counts nothing on a cache hit — no upstream bytes were moved", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "5", "17"), { recursive: true });
+    await writeFile(join(dir, "5", "17", "11.png"), png(2));
+    const count = vi.fn();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
+    const cache = makeCache({ dir, fetchImpl, traffic: { count } });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/5/17/11.png" })).statusCode).toBe(200);
+    expect(count).not.toHaveBeenCalled();
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe("concurrent stores of the same tile (unique tmp names)", () => {
+  it("two interleaved fetches of one missing tile both serve 200 and cache intact bytes", async () => {
+    const dir = await tmpDir();
+    const logs: string[] = [];
+    // Release both responses on the same tick so the two stores interleave
+    // write-for-write — the exact race a shared `${p}.tmp` loses.
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const fetchImpl = (async () => {
+      const body = png(++calls === 1 ? 1 : 2, calls === 1 ? 40 : 60);
+      if (calls === 2) release();
+      await gate;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "image/png" },
+        arrayBuffer: async () => body.buffer as ArrayBuffer,
+      };
+    }) as unknown as typeof fetch;
+    const cache = makeCache({ dir, fetchImpl, log: (m) => logs.push(m) });
+    await cache.init();
+
+    const [a, b] = await Promise.all([cache.tile("3", "1", "1"), cache.tile("3", "1", "1")]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(logs.join("\n")).not.toContain("store failed"); // no ENOENT loser
+
+    // The promoted file is one of the two bodies whole, never a tear of both.
+    const disk = await readFile(join(dir, "3", "1", "1.png"));
+    const intact = Buffer.compare(disk, Buffer.from(png(1, 40))) === 0 || Buffer.compare(disk, Buffer.from(png(2, 60))) === 0;
+    expect(intact).toBe(true);
+
+    const files = await readdir(join(dir, "3", "1"));
+    expect(files.filter((f) => f !== "1.png")).toEqual([]); // no tmp strays
   });
 });
 
@@ -297,7 +350,7 @@ describe("atime-LRU eviction", () => {
     await app.close();
   });
 
-  it("rebuilds the footprint from disk on init and evicts a scanned backlog", async () => {
+  it("rebuilds the footprint from disk on init and evicts the scanned backlog to cap", async () => {
     const dir = await tmpDir();
     await mkdir(join(dir, "4", "0"), { recursive: true });
     await mkdir(join(dir, "4", "1"), { recursive: true });
@@ -310,15 +363,41 @@ describe("atime-LRU eviction", () => {
     const { fetchImpl } = upstream(() => ({ ok: true, body: png(9) }));
     const cache = makeCache({ dir, fetchImpl, maxBytes: 60 }); // two scanned tiles = 80
     await cache.init();
-    expect(cache.status()).toMatchObject({ bytes: 80, files: 2 });
+    // The backlog already busts the cap — init evicts to fit immediately
+    // (oldest atime first), not lazily on the next upstream fetch.
+    const st = cache.status();
+    expect(st.bytes).toBeLessThanOrEqual(60);
+    expect(st.files).toBe(1);
+    expect(await existsFile(join(dir, "4", "0", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "4", "1", "0.png"))).toBe(true);
 
     const app = await serve(cache);
     expect((await app.inject({ method: "GET", url: "/tiles/0/0/0.png" })).statusCode).toBe(200);
-    // Eviction reaches the scanned backlog, oldest atime first.
-    const st = cache.status();
-    expect(st.bytes).toBeLessThanOrEqual(60);
-    expect(await existsFile(join(dir, "4", "0", "0.png"))).toBe(false);
+    expect(cache.status().bytes).toBeLessThanOrEqual(60);
     await app.close();
+  });
+
+  it("one unreadable zoom dir does not abort the whole scan (partial index would bust the cap)", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "4", "0"), { recursive: true });
+    await writeFile(join(dir, "4", "0", "0.png"), png(1));
+    const blocked = join(dir, "5");
+    await mkdir(join(blocked, "0"), { recursive: true });
+    await writeFile(join(blocked, "0", "0.png"), png(2));
+    await mkdir(join(dir, "6", "0"), { recursive: true });
+    await writeFile(join(dir, "6", "0", "0.png"), png(3));
+    await chmod(blocked, 0o000);
+    try {
+      const cache = makeCache({ dir, fetchImpl: throwingFetch() });
+      await cache.init(); // never throws, whatever the scan hits
+      const st = cache.status();
+      // Both readable z-dirs are still indexed — the scan did not stop at 5.
+      expect(st.files).toBe(2);
+      expect(st.bytes).toBe(80);
+      expect(st.state).toBe("failed"); // a real scan failure still lands in status
+    } finally {
+      await chmod(blocked, 0o755); // let afterEach rm -rf through
+    }
   });
 });
 
@@ -414,7 +493,7 @@ describe("GET /tiles/probe — server-side two-tile byte compare", () => {
     await app.close();
   });
 
-  it("502s when both tiles are identical (the keyless placeholder)", async () => {
+  it("502s when both tiles are identical (the definitive placeholder) — body {ok:false}", async () => {
     const dir = await tmpDir();
     const { fetchImpl } = probeUpstream({ ok: true, body: png(7) }, { ok: true, body: png(7) });
     const cache = makeCache({ dir, fetchImpl });
@@ -426,32 +505,38 @@ describe("GET /tiles/probe — server-side two-tile byte compare", () => {
     await app.close();
   });
 
-  it("502s when a probe tile is not ok", async () => {
+  it("503s network:true when a probe tile is not ok — reachable but not definitive", async () => {
     const dir = await tmpDir();
     const { fetchImpl } = probeUpstream({ ok: false, status: 403, body: new Uint8Array() }, { ok: true, body: png(2) });
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
     const app = await serve(cache);
-    expect((await app.inject({ method: "GET", url: "/tiles/probe" })).statusCode).toBe(502);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe" });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ ok: false, network: true });
     await app.close();
   });
 
-  it("502s on network failure", async () => {
+  it("503s network:true on network failure — the client must replay its sticky choice", async () => {
     const dir = await tmpDir();
     const cache = makeCache({ dir, fetchImpl: throwingFetch() });
     await cache.init();
     const app = await serve(cache);
-    expect((await app.inject({ method: "GET", url: "/tiles/probe" })).statusCode).toBe(502);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe" });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ ok: false, network: true });
     await app.close();
   });
 
-  it("502s without a key and fetches nothing", async () => {
+  it("502s without a key (definitive: no carto here) and fetches nothing", async () => {
     const dir = await tmpDir();
     const { fetchImpl, urls } = probeUpstream({ ok: true, body: png(1) }, { ok: true, body: png(2) });
     const cache = makeCache({ dir, fetchImpl, key: "" });
     await cache.init();
     const app = await serve(cache);
-    expect((await app.inject({ method: "GET", url: "/tiles/probe" })).statusCode).toBe(502);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe" });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ ok: false });
     expect(urls).toHaveLength(0);
     await app.close();
   });

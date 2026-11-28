@@ -25,7 +25,7 @@ const ALL_KINDS = new Set([...AIR_KINDS, ...SEA_KINDS]);
 
 describe("full style validation (Carto raster basemap)", () => {
   it("basemap + craft and track sources + layers validate with zero errors", () => {
-    const carto = cartoStyle("test-key") as any;
+    const carto = cartoStyle() as any;
     const style = {
       ...carto,
       sources: { ...carto.sources, [CRAFT_SOURCE_ID]: craftSource, ...trackSources },
@@ -66,7 +66,7 @@ describe("full style validation (vector basemap with glyphs, OpenFreeMap-shaped)
 
 describe("full style validation (filter variants)", () => {
   it("empty visible-set filter validates", () => {
-    const carto = cartoStyle("test-key") as any;
+    const carto = cartoStyle() as any;
     const style = {
       ...carto,
       sources: { ...carto.sources, [CRAFT_SOURCE_ID]: craftSource },
@@ -82,7 +82,7 @@ describe("full style validation (globe projection)", () => {
   // with our full layer stack aboard (v5 renders raster/symbol/line/fill
   // on the sphere).
   it("basemap + full layer stack validates with projection globe", () => {
-    const carto = cartoStyle("test-key") as any;
+    const carto = cartoStyle() as any;
     const style = {
       ...carto,
       projection: { type: "globe" },
