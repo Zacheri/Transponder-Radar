@@ -5,8 +5,9 @@ import { applyStoredProjection, createMapControls } from "./controls.js";
 import { loadProjection } from "../data/projection-cfg.js";
 
 export async function createMap(container: HTMLElement): Promise<maplibregl.Map> {
-  const apiKey: string = import.meta.env.VITE_CARTO_API_KEY ?? "";
-  const inline = await probeCarto(apiKey);
+  // Wave 13: the Carto key lives server-side only now — probeCarto asks the
+  // local /tiles/probe route and cartoStyle emits cache-relative tile URLs.
+  const inline = await probeCarto();
   // MapOptions still has no `projection` in 5.24.1, but an inline style
   // object does — and unlike 4.7.1, which silently ignored it, v5
   // honors it: the Carto basemap is built locally, so carrying the
@@ -16,7 +17,7 @@ export async function createMap(container: HTMLElement): Promise<maplibregl.Map>
   // applyStoredProjection then applies the stored wish with one
   // in-place setProjection after the first load.
   const style = inline
-    ? { ...cartoStyle(apiKey), projection: { type: loadProjection(localStorage) } }
+    ? { ...cartoStyle(), projection: { type: loadProjection(localStorage) } }
     : OPENFREEMAP_STYLE_URL;
   const map = new maplibregl.Map({
     container,

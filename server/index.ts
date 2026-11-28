@@ -33,6 +33,7 @@ import { resolveAirIcon } from "./icons.js";
 import { IconPack } from "./iconpack.js";
 import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
+import { createTileCache, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
 
@@ -55,6 +56,9 @@ export interface ServerDeps {
   // tests inject stubs (recorders/broadcast under test without spawning
   // netstat/nettop). Always created — feed byte accounting is never off.
   traffic?: TrafficMonitor;
+  // Tile cache: undefined → default construction (dataBase/tiles + the
+  // server-side Carto key); null → disabled (no /tiles routes, zero status).
+  tileCache?: TileCache | null;
   // Test seam for the airports/routes/tracks services' downloads (they
   // otherwise reach GitHub/adsbdb/OpenSky); default is the global fetch.
   fetchImpl?: typeof fetch;
@@ -244,6 +248,20 @@ export async function buildApp(deps: ServerDeps = {}) {
   // Flight-context services live beside settings.json so tests that pass a
   // tmp settingsFile never touch the live data/ dir.
   const dataBase = dirname(settingsFile);
+  // Offline basemap tiles (wave 13 §B): the browser fetches /tiles/*, upstream
+  // Carto is fetched once and cached under dataBase/tiles. Key stays server-side.
+  const tiles: TileCache | null =
+    deps.tileCache === undefined
+      ? createTileCache({
+          dir: join(dataBase, "tiles"),
+          fetchImpl,
+          key: config.CARTO_API_KEY,
+          maxBytes: config.TILE_CACHE_MAX_BYTES,
+          log,
+          traffic,
+        })
+      : deps.tileCache;
+  void tiles?.init().catch((e) => log(`tiles: init failed — ${e instanceof Error ? e.message : String(e)}`));
   const airports = createAirports({ dir: join(dataBase, "airports"), fetchImpl, log, traffic });
   void airports.init().catch((e) => log(`airports: init failed — code-only airport refs (${e instanceof Error ? e.message : String(e)})`));
   const routes = createRoutes({
@@ -318,6 +336,9 @@ export async function buildApp(deps: ServerDeps = {}) {
         staleMs: config.STALE_MS,
         faa: faa?.status() ?? { state: "loading", updatedAt: null, aircraft: 0, lastError: null },
         icons: iconPack ? iconPack.status() : { state: "absent", count: 0, updatedAt: null, lastError: null },
+        // Zero-value when the cache is disabled (legacy-frame rule applies:
+        // the field is optional and has no client consumer yet).
+        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0 },
         hotzones: hotzonesWire(),
       }),
     });
@@ -639,6 +660,10 @@ export async function buildApp(deps: ServerDeps = {}) {
     if (inm !== undefined && inm.split(",").some((t) => t.trim() === etag)) return reply.code(304).send();
     return reply.type(f.contentType).send(f.bytes);
   });
+
+  // Offline basemap tiles — registered before the fastifyStatic fallback
+  // below, same order rule as /icons/*.
+  if (tiles) registerTileRoutes(app, tiles);
 
   const dist = resolve(process.cwd(), "dist");
   if (existsSync(dist)) {

@@ -7,6 +7,7 @@ import type { CraftStore } from "./store.js";
 import type { HistoryStatus } from "./history.js";
 import type { FaaStatus } from "./faa.js";
 import type { IconStatus } from "./iconpack.js";
+import type { TileCacheStatus } from "./tilecache.js";
 import type { Pin } from "./pins.js";
 
 export interface WsLike {
@@ -303,6 +304,9 @@ export interface StatusPayload {
     manual?: boolean;
     active?: boolean;
   }[];
+  // Offline basemap tile cache (wave 13 §B). Optional: legacy frames lack it,
+  // and there is no client consumer yet (status-only per spec).
+  tiles?: TileCacheStatus;
 }
 
 export interface HubOpts {

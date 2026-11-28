@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { RAM_CACHE_GB_DEFAULT } from "../shared/limits.js";
+import { TILE_CACHE_MAX_BYTES_DEFAULT } from "./tilecache.js";
 
 function int(name: string, def: number): number {
   const v = process.env[name];
@@ -18,6 +19,11 @@ export const config = {
   HISTORY_SNAPSHOT_MS: int("HISTORY_SNAPSHOT_MS", 60000),
   HISTORY_MAX_BYTES: int("HISTORY_MAX_BYTES", 10_737_418_240),
   HISTORY_RAM_CACHE_GB: int("HISTORY_RAM_CACHE_GB", RAM_CACHE_GB_DEFAULT),
+  // Carto basemap key, now server-side (wave 13 tile cache): every tile and
+  // the probe flow through GET /tiles/*, so VITE_CARTO_API_KEY is retired and
+  // still honored for installs that predate the move.
+  CARTO_API_KEY: process.env.CARTO_API_KEY ?? process.env.VITE_CARTO_API_KEY ?? "",
+  TILE_CACHE_MAX_BYTES: int("TILE_CACHE_MAX_BYTES", TILE_CACHE_MAX_BYTES_DEFAULT),
   FAA_REFRESH_MS: int("FAA_REFRESH_MS", 14400000),
   AISSTREAM_API_KEY: process.env.AISSTREAM_API_KEY ?? "",
   AISCAST_API_KEY: process.env.AISCAST_API_KEY ?? "",

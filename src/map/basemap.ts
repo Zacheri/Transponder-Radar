@@ -2,11 +2,11 @@ import type maplibregl from "maplibre-gl";
 
 export const OPENFREEMAP_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 
-export function cartoStyle(apiKey: string): maplibregl.StyleSpecification {
-  const key = apiKey ? `?key=${apiKey}` : "";
-  const tiles = ["a", "b", "c", "d"].map(
-    (s) => `https://${s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png${key}`,
-  );
+// Tiles come from the local server's offline cache (server/tilecache.ts), so
+// the Carto key no longer rides on tile URLs and never ships to the browser.
+// The optional argument is retired — legacy style harnesses still pass a key;
+// it is never read.
+export function cartoStyle(_apiKey?: string): maplibregl.StyleSpecification {
   return {
     version: 8,
     // Raster styles carry no glyphs of their own; text layers need an external
@@ -15,7 +15,7 @@ export function cartoStyle(apiKey: string): maplibregl.StyleSpecification {
     sources: {
       carto: {
         type: "raster",
-        tiles,
+        tiles: ["/tiles/{z}/{x}/{y}.png"],
         tileSize: 256,
         attribution: "© OpenStreetMap contributors © CARTO",
       },
@@ -24,33 +24,13 @@ export function cartoStyle(apiKey: string): maplibregl.StyleSpecification {
   };
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-// Carto serves the "API KEY REQUIRED" placeholder as a normal 200 image/png, so
-// HTTP status can't tell a valid key from a missing/revoked one. But the
-// placeholder is the same image at every coordinate, whereas real tiles differ.
-// Fetching two tiles at different zoom levels and comparing bytes therefore
-// detects a working key.
-export async function probeCarto(
-  apiKey: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
-  if (!apiKey) return false;
+// The key validity check moved server-side (GET /tiles/probe runs the
+// two-tile placeholder byte-compare with the server's key — see
+// server/tilecache.ts), so the browser just asks the local server.
+export async function probeCarto(fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
-    const [resA, resB] = await Promise.all([
-      fetchImpl("https://a.basemaps.cartocdn.com/dark_all/0/0/0.png?key=" + apiKey),
-      fetchImpl("https://a.basemaps.cartocdn.com/dark_all/5/17/11.png?key=" + apiKey),
-    ]);
-    if (!resA.ok || !resB.ok) return false;
-    const a = new Uint8Array(await resA.arrayBuffer());
-    const b = new Uint8Array(await resB.arrayBuffer());
-    return !bytesEqual(a, b);
+    const res = await fetchImpl("/tiles/probe");
+    return res.ok;
   } catch {
     return false;
   }

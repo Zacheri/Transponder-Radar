@@ -10,6 +10,7 @@ export default defineConfig({
       "/ws": { target: "ws://127.0.0.1:2001", ws: true },
       "/health": { target: "http://127.0.0.1:2001" },
       "/icons": { target: "http://127.0.0.1:2001" },
+      "/tiles": { target: "http://127.0.0.1:2001" },
     },
   },
   test: {
