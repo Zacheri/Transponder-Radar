@@ -95,6 +95,8 @@ in localStorage; the server never sees them, so a new client frame:
 ## §E — Rulings
 
 1. Walls always on, fixed 11 km ceiling — cost if wrong: one settings control later.
+   **Amended 2026-11-29: user raised the wall height to 50 km** (`fill-extrusion-height`
+   50000) — visible from continental zooms; still a constant, still no control.
 2. Ring (open-top) extrusion, not slab — walls read as walls from outside and above.
 3. Server-side cache over service worker — works in every browser, matches the repo's
    offline-first data/ idiom, and keeps the Carto key off the client entirely.

@@ -44,12 +44,12 @@ describe("region layer defs", () => {
     expect(def("region-preview-outline").paint["line-width"]).toBeLessThan(1.5);
   });
 
-  it("walls: fill-extrusion on the dedicated walls source, fixed 11 km + per-feature color", () => {
+  it("walls: fill-extrusion on the dedicated walls source, fixed 50 km + per-feature color", () => {
     const walls = regionWallsDef();
     expect(walls.id).toBe(REGION_WALLS);
     expect(walls.type).toBe("fill-extrusion");
     expect((walls as { source?: unknown }).source).toBe(REGIONS_WALLS_SOURCE);
-    expect(def(REGION_WALLS).paint["fill-extrusion-height"]).toBe(11000);
+    expect(def(REGION_WALLS).paint["fill-extrusion-height"]).toBe(50000);
     expect(def(REGION_WALLS).paint["fill-extrusion-color"]).toEqual(["get", "color"]);
     expect(def(REGION_WALLS).paint["fill-extrusion-opacity"]).toBe(0.5);
   });

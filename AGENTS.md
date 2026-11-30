@@ -498,7 +498,7 @@ Counting caveats (verified Nov 2026):
   `motion.ts` = dead-reckoning `effectivePosition` (air-only, 150 s cap,
   exclusions pass the raw fix) + `startMotionTick` throw-giving loop,
   `regions.ts` = user-region fill/outline + preview layers
-  + `region-walls` (fill-extrusion rings to 11 km — `wallRing` pure math:
+  + `region-walls` (fill-extrusion rings to 50 km — `wallRing` pure math:
   outer + inset hole, degenerate→footprint — on a dedicated
   `region-walls-src`, below `craft-icons`, above the ais-tile outlines;
   non-interactive) + the rectangle `createRegionDrawer` FSM (single teardown

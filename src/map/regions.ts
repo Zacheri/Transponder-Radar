@@ -3,7 +3,7 @@
 // in-progress drag rect. Inserted below craft-icons (after the hotzone and
 // ais-tile outlines — added after them with the same before-id chain).
 // Walls (spec w13 §A): a fill-extrusion ring (outer + inset hole) per region
-// on a dedicated source — four translucent walls, always on at 11 km.
+// on a dedicated source — four translucent walls, always on at 50 km.
 // Layers are non-interactive: no click handlers are registered, so craft
 // clicks are never stolen. Pure defs + data builder + an injectable draw FSM.
 
@@ -56,7 +56,8 @@ export function regionDefs(): LayerSpecification[] {
 
 /**
  * Section walls (spec w13 §A): the extrusion of a ring footprint is four
- * open-top walls; height is the standing 11 km airliner-ceiling ruling, the
+ * open-top walls; height is the 50 km user ruling (superseding the original
+ * 11 km airliner-ceiling default — 50 km reads as a real volume from orbit zooms), the
  * color rides the per-feature prop, always on (invisible at pitch 0).
  */
 export function regionWallsDef(): LayerSpecification {
@@ -65,7 +66,7 @@ export function regionWallsDef(): LayerSpecification {
     type: "fill-extrusion",
     source: REGIONS_WALLS_SOURCE,
     paint: {
-      "fill-extrusion-height": 11000,
+      "fill-extrusion-height": 50000,
       "fill-extrusion-color": ["get", "color"],
       "fill-extrusion-opacity": 0.5,
     },
