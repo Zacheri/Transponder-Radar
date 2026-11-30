@@ -182,7 +182,17 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
   compact.className = "traffic-compact";
   compact.textContent = "u:— d:—";
   head.append(title, compact, chevron);
-  el.append(head, body);
+  // Bottom-edge strip (user request 2026-11-30): mirrors the header toggle
+  // at the panel's bottom while expanded; hidden via the attribute while
+  // collapsed (settings.ts idiom, `.drawer-foot[hidden]` in style.css).
+  const foot = document.createElement("div");
+  foot.className = "drawer-foot";
+  foot.setAttribute("role", "button");
+  foot.setAttribute("tabindex", "0");
+  foot.setAttribute("aria-hidden", "false");
+  foot.title = "Collapse";
+  foot.textContent = "⌄";
+  el.append(head, body, foot);
   root.appendChild(el);
 
   // Only a stored "1" means expanded: absent/"0"/corrupt → collapsed.
@@ -200,6 +210,7 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
   const syncUi = (): void => {
     el.classList.toggle("collapsed", collapsed);
     head.setAttribute("aria-expanded", String(!collapsed));
+    foot.hidden = collapsed;
   };
   syncUi();
 
@@ -233,6 +244,8 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
   };
   head.addEventListener("click", toggle);
   head.addEventListener("keydown", onKey);
+  foot.addEventListener("click", toggle);
+  foot.addEventListener("keydown", onKey);
 
   // The watch flag flips here in main and is re-sent on every socket open
   // (zonesCfg re-send idiom); collapsed boot keeps it on for the compact
@@ -374,6 +387,8 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
     ro?.disconnect();
     head.removeEventListener("click", toggle);
     head.removeEventListener("keydown", onKey);
+    foot.removeEventListener("click", toggle);
+    foot.removeEventListener("keydown", onKey);
     opts.watch(false);
     el.remove();
   }

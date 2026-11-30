@@ -419,6 +419,28 @@ body {
 .drawer.collapsed .drawer-body {
   display: none;
 }
+/* Bottom-edge collapse strip (user request 2026-11-30): mirrors the
+   drawer-head toggle inside the panel footprint, settings + traffic only.
+   The [hidden] attribute is toggled with the collapsed state; the rule is
+   pinned explicitly because the class display would outrank the UA one. */
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 0 3px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+}
+.drawer-foot:hover {
+  color: var(--text);
+}
+.drawer-foot[hidden] {
+  display: none;
+}
 
 .hud {
   position: absolute;

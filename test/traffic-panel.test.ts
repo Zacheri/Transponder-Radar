@@ -13,6 +13,7 @@ type Listener = (e?: unknown) => void;
 
 class FakeEl {
   className = "";
+  title = "";
   children: FakeEl[] = [];
   parent: FakeEl | null = null;
   clientWidth = 0;
@@ -81,8 +82,8 @@ class FakeEl {
   removeEventListener(t: string, fn: Listener): void {
     this.listeners.set(t, (this.listeners.get(t) ?? []).filter((f) => f !== fn));
   }
-  fire(t: string): void {
-    for (const fn of [...(this.listeners.get(t) ?? [])]) fn();
+  fire(t: string, e?: unknown): void {
+    for (const fn of [...(this.listeners.get(t) ?? [])]) fn(e);
   }
   getContext(kind: string): unknown {
     if (kind !== "2d") return null;
@@ -247,6 +248,52 @@ describe("traffic panel header toggle (close from the opener, 2026-11-27)", () =
     expect(byClass(root, "traffic-panel").classList.contains("collapsed")).toBe(true);
     ui.update({ ...SAMPLE, device: null });
     expect(byClass(root, "traffic-compact").textContent).toBe("u:200 B/s d:100 KB/s");
+  });
+});
+
+// User request 2026-11-30: a thin footer strip mirrors the header toggle at
+// the panel's bottom edge while expanded; collapsed, it is hidden.
+describe("traffic panel footer toggle", () => {
+  const footOf = (root: FakeEl) => byClass(root, "drawer-foot");
+  const isCollapsed = (root: FakeEl) => byClass(root, "traffic-panel").classList.contains("collapsed");
+  const isHidden = (el: FakeEl) => (el as unknown as { hidden?: boolean }).hidden === true;
+
+  it("footer click collapses an expanded panel and persists", () => {
+    const s = makeStorage({ "radar.trafficPanel": "1" });
+    const { root } = setup({ storage: s });
+    expect(isCollapsed(root)).toBe(false);
+    footOf(root).fire("click");
+    expect(isCollapsed(root)).toBe(true);
+    expect(s.map.get("radar.trafficPanel")).toBe("0");
+  });
+
+  it("footer carries the affordance semantics (role=button, tabbable, titled, not aria-hidden)", () => {
+    const { root } = setup({ collapsed: false });
+    const foot = footOf(root);
+    expect(foot.attr("role")).toBe("button");
+    expect(foot.attr("tabindex")).toBe("0");
+    expect(foot.attr("aria-hidden")).toBe("false");
+    expect(foot.title).toBe("Collapse");
+  });
+
+  it("Enter and Space toggle on the footer; other keys do not", () => {
+    const { root } = setup({ collapsed: false });
+    const foot = footOf(root);
+    foot.fire("keydown", { key: "x" });
+    expect(isCollapsed(root)).toBe(false);
+    foot.fire("keydown", { key: "Enter" });
+    expect(isCollapsed(root)).toBe(true);
+    foot.fire("keydown", { key: " ", preventDefault: () => {} });
+    expect(isCollapsed(root)).toBe(false);
+  });
+
+  it("a collapsed panel hides the footer; expanding brings it back", () => {
+    const { root, head } = setup({ collapsed: true });
+    expect(isHidden(footOf(root))).toBe(true);
+    head.fire("click");
+    expect(isHidden(footOf(root))).toBe(false);
+    footOf(root).fire("click");
+    expect(isHidden(footOf(root))).toBe(true);
   });
 });
 

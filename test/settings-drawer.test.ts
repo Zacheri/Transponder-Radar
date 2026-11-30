@@ -482,6 +482,54 @@ describe("settings drawer header toggle", () => {
   });
 });
 
+// User request 2026-11-30: a thin footer strip mirrors the header toggle at
+// the panel's bottom edge while expanded; collapsed, it is hidden.
+describe("settings drawer footer toggle", () => {
+  const isCollapsed = (root: FakeEl) =>
+    must(byClass(root, "drawer-settings"), "drawer").className.split(" ").includes("collapsed");
+  const footOf = (root: FakeEl) => must(byClass(root, "drawer-foot"), "drawer foot");
+  const isHidden = (el: FakeEl) => (el as unknown as { hidden?: boolean }).hidden === true;
+
+  it("footer click collapses an expanded drawer, persisting like the header", () => {
+    const storage = makeStorage();
+    const { root, head } = setup(true, storage);
+    head.fire("click"); // expand
+    expect(isCollapsed(root)).toBe(false);
+    footOf(root).fire("click");
+    expect(isCollapsed(root)).toBe(true);
+    expect(storage.map.get("radar.settingsCollapsed")).toBe("1");
+  });
+
+  it("footer carries the affordance semantics (role=button, tabbable, titled, not aria-hidden)", () => {
+    const { root } = setup();
+    const foot = footOf(root);
+    expect(attr(foot, "role")).toBe("button");
+    expect(attr(foot, "tabindex")).toBe("0");
+    expect(attr(foot, "aria-hidden")).toBe("false");
+    expect(foot.title).toBe("Collapse");
+  });
+
+  it("Enter and Space toggle on the footer; other keys do not", () => {
+    const { root } = setup();
+    const foot = footOf(root);
+    foot.fire("keydown", { key: "x" });
+    expect(isCollapsed(root)).toBe(true);
+    foot.fire("keydown", { key: "Enter" });
+    expect(isCollapsed(root)).toBe(false);
+    foot.fire("keydown", { key: " ", preventDefault: () => {} });
+    expect(isCollapsed(root)).toBe(true);
+  });
+
+  it("a collapsed drawer hides the footer; expanding brings it back", () => {
+    const { root, head } = setup(); // boots collapsed
+    expect(isHidden(footOf(root))).toBe(true);
+    head.fire("click");
+    expect(isHidden(footOf(root))).toBe(false);
+    footOf(root).fire("click");
+    expect(isHidden(footOf(root))).toBe(true);
+  });
+});
+
 // spec 2026-11-27 §F: the Traffic boost group (auto knobs + moved rate
 // slider) sits above Map sections, and EVERY emit merges onto the live
 // config — the auto-clobber guard (T3 warning).

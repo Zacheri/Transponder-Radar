@@ -603,23 +603,40 @@ export function createSettings(
   }
   el.classList.toggle("collapsed", collapsed);
   head.setAttribute("aria-expanded", String(!collapsed));
+  // Bottom-edge strip (user request 2026-11-30): mirrors the header toggle
+  // at the panel's bottom while expanded. Hidden via the attribute while
+  // collapsed — a class rule would outrank the UA [hidden] rule (style.css
+  // pins `.drawer-foot[hidden] { display: none }` for the same reason).
+  const foot = document.createElement("div");
+  foot.className = "drawer-foot";
+  foot.setAttribute("role", "button");
+  foot.setAttribute("tabindex", "0");
+  foot.setAttribute("aria-hidden", "false");
+  foot.title = "Collapse";
+  foot.textContent = "⌄";
+  foot.hidden = collapsed;
+  el.appendChild(foot);
   function toggle(): void {
     collapsed = !collapsed;
     el.classList.toggle("collapsed", collapsed);
     head.setAttribute("aria-expanded", String(!collapsed));
+    foot.hidden = collapsed;
     try {
       localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
     } catch {
       // storage unavailable
     }
   }
-  head.addEventListener("click", toggle);
-  head.addEventListener("keydown", (e) => {
+  const onKey = (e: KeyboardEvent): void => {
     if (e.key === "Enter" || e.key === " ") {
       if (e.key === " ") e.preventDefault();
       toggle();
     }
-  });
+  };
+  head.addEventListener("click", toggle);
+  head.addEventListener("keydown", onKey);
+  foot.addEventListener("click", toggle);
+  foot.addEventListener("keydown", onKey);
 
   const markStorageSent = commitOnEnter(storageInput, (v) => opts.update({ storageCapGb: v }));
 
