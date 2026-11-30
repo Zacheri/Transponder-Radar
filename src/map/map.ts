@@ -24,7 +24,10 @@ export async function createMap(container: HTMLElement): Promise<maplibregl.Map>
   const map = new maplibregl.Map({
     container,
     style,
-    center: [10, 30],
+    // Start facing continental North America (user ruling: the app's
+    // primary audience watches US traffic; zoom 1.5 frames the continent
+    // on globe and mercator alike).
+    center: [-98, 40],
     zoom: 1.5,
     attributionControl: false,
   });
