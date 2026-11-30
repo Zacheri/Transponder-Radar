@@ -3,7 +3,7 @@ import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
 import { cartoStyle } from "../src/map/basemap.js";
 import { CRAFT_SOURCE_ID, craftLayerDefs } from "../src/map/layers.js";
 import { TRACK_SOURCES, trackLayerDefs } from "../src/map/trackLayers.js";
-import { HOTZONE_SOURCE, hotzoneDefs } from "../src/map/hotzone.js";
+import { HOTZONE_SOURCE, HOTZONE_WALLS_SOURCE, hotzoneDefs, hotzoneWallsDef } from "../src/map/hotzone.js";
 import { AIS_TILE_SOURCE, aisTileDefs } from "../src/map/aisTiles.js";
 import { buildIconFilter } from "../src/data/filter.js";
 import { AIR_KINDS, SEA_KINDS } from "../shared/craft.js";
@@ -18,7 +18,7 @@ const withBounds = (layers: any[]) =>
 
 const craftSource = { type: "geojson", data: { type: "FeatureCollection", features: [] } };
 const trackSources = Object.fromEntries(
-  [...TRACK_SOURCES, HOTZONE_SOURCE, AIS_TILE_SOURCE].map((id) => [id, craftSource]),
+  [...TRACK_SOURCES, HOTZONE_SOURCE, HOTZONE_WALLS_SOURCE, AIS_TILE_SOURCE].map((id) => [id, craftSource]),
 );
 
 const ALL_KINDS = new Set([...AIR_KINDS, ...SEA_KINDS]);
@@ -33,6 +33,7 @@ describe("full style validation (Carto raster basemap)", () => {
         ...(carto.layers ?? []),
         ...trackLayerDefs(),
         ...hotzoneDefs(),
+        hotzoneWallsDef(),
         ...aisTileDefs(),
         ...craftLayerDefs(buildIconFilter(ALL_KINDS)),
       ]),
@@ -56,6 +57,7 @@ describe("full style validation (vector basemap with glyphs, OpenFreeMap-shaped)
         { id: "basemap", type: "raster", source: "basemap" },
         ...trackLayerDefs(),
         ...hotzoneDefs(),
+        hotzoneWallsDef(),
         ...aisTileDefs(),
         ...craftLayerDefs(buildIconFilter(ALL_KINDS)),
       ]),
@@ -91,6 +93,7 @@ describe("full style validation (globe projection)", () => {
         ...(carto.layers ?? []),
         ...trackLayerDefs(),
         ...hotzoneDefs(),
+        hotzoneWallsDef(),
         ...aisTileDefs(),
         ...craftLayerDefs(buildIconFilter(ALL_KINDS)),
       ]),

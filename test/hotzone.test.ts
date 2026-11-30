@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
 import {
   HOTZONE_SOURCE,
+  HOTZONE_WALLS_SOURCE,
   HOTZONE_LAYER,
   hotzoneDefs,
+  hotzoneWallsDef,
   addHotzoneLayer,
   setHotzones,
 } from "../src/map/hotzone.js";
@@ -11,7 +13,8 @@ import {
 // Pure-def + data-builder coverage like track-layers.test.ts; the actual
 // rect on the live map is browser-verified (no WebGL in node).
 
-const def = (id: string) => hotzoneDefs().find((l) => l.id === id) as any;
+const def = (id: string) =>
+  [...hotzoneDefs(), hotzoneWallsDef()].find((l) => l.id === id) as any;
 
 describe("hotzoneDefs", () => {
   it("defines fill then outline, both on the shared source", () => {
@@ -28,17 +31,27 @@ describe("hotzoneDefs", () => {
     expect(def("hotzone-outline").paint["line-width"]).toBe(1);
   });
 
+  it("walls: fill-extrusion on the dedicated walls source, 50 km + per-feature color", () => {
+    const walls = hotzoneWallsDef();
+    expect(walls.id).toBe("hotzone-walls");
+    expect(walls.type).toBe("fill-extrusion");
+    expect((walls as { source?: unknown }).source).toBe(HOTZONE_WALLS_SOURCE);
+    expect(def("hotzone-walls").paint["fill-extrusion-height"]).toBe(50000);
+    expect(def("hotzone-walls").paint["fill-extrusion-color"]).toEqual(["get", "color"]);
+    // Subordinate to the section walls' 0.5 so auto zones read lighter.
+    expect(def("hotzone-walls").paint["fill-extrusion-opacity"]).toBeLessThan(0.5);
+    expect(def("hotzone-walls").paint["fill-extrusion-opacity"]).toBe(0.35);
+  });
+
   it("validates on a glyphs-bearing style (validateStyleMin)", () => {
     const style = {
       version: 8,
       glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
       sources: {
         [HOTZONE_SOURCE]: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        [HOTZONE_WALLS_SOURCE]: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
       },
-      layers: [
-        { id: "bg", type: "background", paint: { "background-color": "#000" }, minzoom: 0, maxzoom: 22 },
-        ...hotzoneDefs().map((l) => ({ minzoom: 0, maxzoom: 22, ...l })),
-      ],
+      layers: [...hotzoneDefs(), hotzoneWallsDef()].map((l) => ({ minzoom: 0, maxzoom: 22, ...l })),
     };
     expect(validateStyleMin(style as never)).toEqual([]);
   });
@@ -46,14 +59,15 @@ describe("hotzoneDefs", () => {
 
 function fakeMap(existingLayers: string[]) {
   const layers = new Set(existingLayers);
-  const setDatas: unknown[] = [];
+  const setDatas: Record<string, unknown[]> = {};
   const added: Array<{ id: string; before?: string }> = [];
   const sources = new Map<string, { setData: (d: unknown) => void }>();
   const map = {
     getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
     getSource: (id: string) => sources.get(id),
     addSource: (id: string, _spec: unknown) => {
-      sources.set(id, { setData: (d) => setDatas.push(d) });
+      setDatas[id] = [];
+      sources.set(id, { setData: (d) => setDatas[id].push(d) });
     },
     addLayer: (layer: { id: string }, before?: string) => {
       layers.add(layer.id);
@@ -64,14 +78,16 @@ function fakeMap(existingLayers: string[]) {
 }
 
 describe("addHotzoneLayer", () => {
-  it("adds the source and inserts both layers below craft-icons", () => {
+  it("adds both sources and inserts all three layers below craft-icons, walls after the outline", () => {
     const { map, added, sources } = fakeMap(["craft-icons", "craft-labels"]);
     addHotzoneLayer(map);
     expect(added).toEqual([
       { id: HOTZONE_LAYER, before: "craft-icons" },
       { id: "hotzone-outline", before: "craft-icons" },
+      { id: "hotzone-walls", before: "craft-icons" },
     ]);
     expect(sources.has(HOTZONE_SOURCE)).toBe(true);
+    expect(sources.has(HOTZONE_WALLS_SOURCE)).toBe(true);
   });
 
   it("falls back to craft-labels, then to plain append", () => {
@@ -87,8 +103,8 @@ describe("addHotzoneLayer", () => {
     const { map, added, sources } = fakeMap(["craft-icons"]);
     addHotzoneLayer(map);
     addHotzoneLayer(map);
-    expect(added).toHaveLength(2);
-    expect(sources.size).toBe(1);
+    expect(added).toHaveLength(3);
+    expect(sources.size).toBe(2);
   });
 });
 
@@ -100,8 +116,9 @@ describe("setHotzones", () => {
     const { map, setDatas } = fakeMap(["craft-icons"]);
     addHotzoneLayer(map);
     setHotzones(map, [{ ...zone, color: "#ef5350" }]);
-    expect(setDatas).toHaveLength(1);
-    const fc = setDatas[0] as {
+    const writes = setDatas[HOTZONE_SOURCE];
+    expect(writes).toHaveLength(1);
+    const fc = writes[0] as {
       type: string;
       features: { geometry: { type: string; coordinates: [number, number][] }; properties: Record<string, unknown> }[];
     };
@@ -129,7 +146,7 @@ describe("setHotzones", () => {
       { ...zone, color: "#ef5350" },
       { ...zone2, color: "#4fc3f7" },
     ]);
-    const fc = setDatas[0] as {
+    const fc = setDatas[HOTZONE_SOURCE][0] as {
       features: { geometry: { coordinates: [number, number][][] }; properties: Record<string, unknown> }[];
     };
     expect(fc.features).toHaveLength(2);
@@ -138,13 +155,50 @@ describe("setHotzones", () => {
     expect(fc.features[1].properties.count).toBe(3);
   });
 
-  it("empty list clears to an empty FeatureCollection", () => {
+  it("emits wall rings on the dedicated walls source; the footprint source stays hole-free", () => {
+    const { map, setDatas } = fakeMap(["craft-icons"]);
+    addHotzoneLayer(map);
+    setHotzones(map, [{ ...zone, color: "#ef5350" }]);
+    const fc = setDatas[HOTZONE_WALLS_SOURCE][0] as any;
+    expect(fc.features).toHaveLength(1);
+    // 5°×4° box → outer footprint + reversed 0.08°-inset hole (wallRing's
+    // own matrix in regions.test.ts pins the exact numbers).
+    const [outer, hole] = fc.features[0].geometry.coordinates;
+    expect(fc.features[0].geometry.coordinates).toHaveLength(2);
+    expect(outer).toEqual([
+      [-76.5, 38],
+      [-71.5, 38],
+      [-71.5, 42],
+      [-76.5, 42],
+      [-76.5, 38],
+    ]);
+    expect(hole).toHaveLength(5);
+    expect(fc.features[0].properties).toEqual({ color: "#ef5350" });
+    expect((setDatas[HOTZONE_SOURCE][0] as any).features[0].geometry.coordinates).toHaveLength(1);
+  });
+
+  it("two zones: one wall feature each, per-feature color", () => {
+    const { map, setDatas } = fakeMap(["craft-icons"]);
+    addHotzoneLayer(map);
+    setHotzones(map, [
+      { ...zone, color: "#ef5350" },
+      { ...zone2, color: "#4fc3f7" },
+    ]);
+    const fc = setDatas[HOTZONE_WALLS_SOURCE][0] as any;
+    expect(fc.features).toHaveLength(2);
+    expect(fc.features[1].geometry.coordinates[0][0]).toEqual([9, -41]);
+    expect(fc.features[1].properties.color).toBe("#4fc3f7");
+  });
+
+  it("empty list clears both sources to empty FeatureCollections", () => {
     const { map, setDatas } = fakeMap(["craft-icons"]);
     addHotzoneLayer(map);
     setHotzones(map, [{ ...zone, color: "#ef5350" }]);
     setHotzones(map, []);
-    const fc = setDatas[setDatas.length - 1] as { features: unknown[] };
+    const fc = setDatas[HOTZONE_SOURCE].at(-1) as { features: unknown[] };
     expect(fc.features).toEqual([]);
+    const walls = setDatas[HOTZONE_WALLS_SOURCE].at(-1) as { features: unknown[] };
+    expect(walls.features).toEqual([]);
   });
 
   it("is safe before the source exists (no map.load race)", () => {
