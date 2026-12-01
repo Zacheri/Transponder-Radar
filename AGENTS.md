@@ -109,6 +109,19 @@ commit it; delete it to reset all cached data.
   makes offline reloads render from cache). Fallback basemap is OpenFreeMap
   dark (`https://tiles.openfreemap.org/styles/dark`, no key). `statusPayload`
   gains optional `tiles: {state,bytes,files}` (no client consumer yet).
+- **Satellite basemaps (wave 14)**: the tile cache is a SOURCE registry —
+  `GET /tiles/:source/[date/]z/x/y.ext` (carto legacy route unchanged; `gibs` =
+  NASA GIBS MODIS true color, dated URLs, z≤9, ≤3.5 h NRT lag; `cloudless` =
+  EOX Sentinel-2 cloudless 2025 mosaic, z≤14, CC BY-NC-SA). Client:
+  `radar.basemap` ∈ carto|openfreemap|gibs|cloudless (satellite choices
+  short-circuit the sticky probe; changing basemap where EITHER side is
+  openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
+  today), `radar.satelliteBlend` (<100 stacks carto beneath at that raster
+  opacity; forced 100 without a working carto key). Basemap swaps anchor the
+  raster BELOW the whole overlay chain (first present of flight-trail →
+  hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring
+  at craft-icons lands the raster ABOVE the overlays. Settings "Map display"
+  group owns the select/date/blend controls.
 - Raster styles have **no glyphs** — text layers need an external `glyphs`
   URL. We use `https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf`
   with font `Noto Sans Regular` (verified served by both demotiles and
@@ -626,5 +639,5 @@ Counting caveats (verified Nov 2026):
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 65 files, 1347 tests. Node-environment Vitest; browser-only code
+- `test/` — 65 files, 1452 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.
