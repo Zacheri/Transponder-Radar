@@ -9,6 +9,8 @@ import {
   satelliteStyle,
   applyBasemap,
   setSatelliteBlend,
+  effectiveSatelliteBlend,
+  needsBasemapReload,
   SAT_SOURCE_ID,
   SAT_LAYER_ID,
   gibsTilesUrl,
@@ -314,17 +316,24 @@ class MapStub {
 }
 
 describe("applyBasemap — remove+add swap", () => {
-  it("carto → gibs swaps the source and anchors under the craft layers", () => {
+  it("carto → gibs swaps the source and anchors at the bottom of the overlay chain", () => {
     const map = new MapStub([
       ["carto", "source"],
       ["carto", "layer"],
+      ["flight-trail", "layer"],
+      ["hotzone-fill", "layer"],
+      ["ais-tile-outline", "layer"],
+      ["region-fill", "layer"],
       ["craft-icons", "layer"],
     ]);
     applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
     expect(map.sources.get("carto")).toBeUndefined();
     const src = map.getSource(SAT_SOURCE_ID)!;
     expect((src as Record<string, unknown>).tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
-    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<craft-icons`);
+    // F1 (fix wave 2026-12-01): every overlay is inserted before craft-icons,
+    // so anchoring there would bury them under the new raster — the basemap
+    // anchors below the LOWEST overlay present.
+    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<flight-trail`);
     // No blend stack at 100: carto stays gone.
     expect(map.getSource("carto")).toBeUndefined();
   });
@@ -369,6 +378,39 @@ describe("applyBasemap — remove+add swap", () => {
     applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
     expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}`);
   });
+
+  it("early swap with craft layers but no overlays falls back to craft-icons", () => {
+    const map = new MapStub([["craft-icons", "layer"], ["craft-labels", "layer"]]);
+    applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
+    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<craft-icons`);
+  });
+
+  it("anchors at the lowest overlay present (setupStyleLayers insert order)", () => {
+    const a = new MapStub([
+      ["hotzone-fill", "layer"],
+      ["ais-tile-outline", "layer"],
+      ["region-fill", "layer"],
+      ["craft-icons", "layer"],
+    ]);
+    applyBasemap(a, "carto", { date: "2026-11-30", blend: 100 });
+    expect(a.ops).toContain(`addLayer:carto<hotzone-fill`);
+    const b = new MapStub([["ais-tile-outline", "layer"], ["region-fill", "layer"], ["craft-icons", "layer"]]);
+    applyBasemap(b, "carto", { date: "2026-11-30", blend: 100 });
+    expect(b.ops).toContain(`addLayer:carto<ais-tile-outline`);
+    const c = new MapStub([["region-fill", "layer"], ["craft-icons", "layer"]]);
+    applyBasemap(c, "carto", { date: "2026-11-30", blend: 100 });
+    expect(c.ops).toContain(`addLayer:carto<region-fill`);
+  });
+
+  it("the blend-stack carto base anchors at the same bottom overlay, below the satellite layer", () => {
+    const map = new MapStub([["flight-trail", "layer"], ["hotzone-fill", "layer"], ["craft-icons", "layer"]]);
+    applyBasemap(map, "cloudless", { date: "2026-11-30", blend: 40, cartoAvailable: true });
+    expect(map.ops).toContain("addLayer:carto<flight-trail");
+    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<flight-trail`);
+    expect(map.ops.indexOf("addLayer:carto<flight-trail")).toBeLessThan(
+      map.ops.indexOf(`addLayer:${SAT_LAYER_ID}<flight-trail`),
+    );
+  });
 });
 
 describe("setSatelliteBlend — opacity setter path", () => {
@@ -410,5 +452,28 @@ describe("setSatelliteBlend — opacity setter path", () => {
     setSatelliteBlend(map, 30, false);
     expect(map.getSource("carto")).toBeUndefined();
     expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=0.3`);
+  });
+});
+
+// Fix wave 2026-12-01: the two apply-path decisions main.ts makes per basemap
+// change, extracted so they are testable without the DOM module.
+describe("effectiveSatelliteBlend — §F4 clamp at the apply seam", () => {
+  it("passes blend through when carto is available; forces 100 when not", () => {
+    expect(effectiveSatelliteBlend(40, true)).toBe(40);
+    expect(effectiveSatelliteBlend(0, true)).toBe(0);
+    expect(effectiveSatelliteBlend(40, false)).toBe(100);
+    expect(effectiveSatelliteBlend(100, false)).toBe(100);
+  });
+});
+
+describe("needsBasemapReload — openfreemap is either-side (vector base lingers otherwise)", () => {
+  it("reloads whenever either side of the change is openfreemap", () => {
+    expect(needsBasemapReload("carto", "openfreemap")).toBe(true);
+    expect(needsBasemapReload("openfreemap", "carto")).toBe(true);
+    expect(needsBasemapReload("openfreemap", "gibs")).toBe(true);
+    expect(needsBasemapReload("gibs", "openfreemap")).toBe(true);
+    expect(needsBasemapReload("carto", "gibs")).toBe(false);
+    expect(needsBasemapReload("gibs", "cloudless")).toBe(false);
+    expect(needsBasemapReload("carto", "carto")).toBe(false);
   });
 });

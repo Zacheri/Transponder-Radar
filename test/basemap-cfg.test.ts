@@ -72,9 +72,16 @@ describe("saveBasemap", () => {
 describe("satellite date", () => {
   const now = new Date(2026, 10, 30); // local Nov 30 2026
 
-  it("todayIso formats the local date, zero-padded", () => {
+  it("todayIso formats the calendar date, zero-padded", () => {
     expect(todayIso(now)).toBe("2026-11-30");
     expect(todayIso(new Date(2026, 0, 5))).toBe("2026-01-05");
+  });
+
+  it("todayIso is the UTC calendar day, not the local one (GIBS dates are UTC)", () => {
+    // 00:30 UTC is still yesterday west of UTC; naming the local day would
+    // point GIBS at a UTC day its ingest has not started → all tiles 502.
+    expect(todayIso(new Date("2026-12-01T00:30:00Z"))).toBe("2026-12-01");
+    expect(todayIso(new Date("2026-11-30T23:30:00Z"))).toBe("2026-11-30");
   });
 
   it("isValidIsoDate takes real dates only", () => {
@@ -88,13 +95,23 @@ describe("satellite date", () => {
   it("shiftIsoDate walks days across month, year and leap boundaries", () => {
     expect(shiftIsoDate("2026-03-01", -1)).toBe("2026-02-28");
     expect(shiftIsoDate("2026-01-01", -1)).toBe("2025-12-31");
-    expect(shiftIsoDate("2026-12-31", 1)).toBe("2027-01-01");
+    // Pinned now: the today-clamp must not swallow the year wrap.
+    expect(shiftIsoDate("2026-12-31", 1, new Date("2027-01-15T12:00:00Z"))).toBe("2027-01-01");
     expect(shiftIsoDate("2024-02-28", 1)).toBe("2024-02-29");
     expect(shiftIsoDate("2024-02-29", 1)).toBe("2024-03-01");
     expect(shiftIsoDate("2026-04-30", 1)).toBe("2026-05-01");
     expect(shiftIsoDate("2026-11-30", -30)).toBe("2026-10-31");
     // Corrupt input self-heals to today rather than throwing.
     expect(shiftIsoDate("garbage", 1, now)).toBe("2026-11-30");
+  });
+
+  it("shiftIsoDate clamps at today: the arrows never name a day GIBS lacks", () => {
+    const utcToday = new Date("2026-11-30T12:00:00Z");
+    expect(shiftIsoDate("2026-11-30", 1, utcToday)).toBe("2026-11-30");
+    expect(shiftIsoDate("2026-11-30", 365, utcToday)).toBe("2026-11-30");
+    expect(shiftIsoDate("2026-11-28", 30, utcToday)).toBe("2026-11-30");
+    expect(shiftIsoDate("2026-11-29", 1, utcToday)).toBe("2026-11-30"); // exactly max stays
+    expect(shiftIsoDate("2026-11-30", -1, utcToday)).toBe("2026-11-29"); // past stays past
   });
 
   it("normalizeSatelliteDate passes valid dates and heals the rest to today", () => {

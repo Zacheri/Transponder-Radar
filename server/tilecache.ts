@@ -208,8 +208,10 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   }
 
   // Walk <z>/<x>/<y>.<ext> under `segs` (absolute below opts.dir), indexing
-  // files as `${idPrefix}<z>/<x>/<y>`.
-  async function scanXDirs(segs: string[], idPrefix: string, pngOnly: boolean): Promise<void> {
+  // files as `${idPrefix}<z>/<x>/<y>`. Files whose extension is not the
+  // source's own are skipped: ext picks the served content-type, so a stray
+  // file (a jpg under a png source) must never be indexed or served as it.
+  async function scanXDirs(segs: string[], idPrefix: string, ext: TileSource["ext"]): Promise<void> {
     let xdirs;
     try {
       xdirs = await readdir(join(opts.dir, ...segs), { withFileTypes: true });
@@ -228,7 +230,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       }
       for (const yf of yfiles) {
         const m = YFILE_RE.exec(yf);
-        if (!m || (pngOnly && m[2] !== "png")) continue;
+        if (!m || m[2] !== ext) continue;
         const id = `${idPrefix}${segs[segs.length - 1]}/${xd.name}/${m[1]}`;
         await scanFile(id, [...segs, xd.name, yf].join("/"));
       }
@@ -252,7 +254,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // Legacy flat tree: digits-named z-dir → adopt as carto/static (only
         // carto could have written it; without a carto source nobody can).
         if (!sources.has(LEGACY_SOURCE) || !validZ(t.name)) continue;
-        await scanXDirs([t.name], `${LEGACY_SOURCE}/${STATIC_SEGMENT}/`, true);
+        await scanXDirs([t.name], `${LEGACY_SOURCE}/${STATIC_SEGMENT}/`, "png");
         continue;
       }
       const src = sources.get(t.name);
@@ -277,7 +279,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         }
         for (const zd of zdirs) {
           if (!zd.isDirectory() || !validZ(zd.name)) continue;
-          await scanXDirs([t.name, seg.name, zd.name], `${t.name}/${seg.name}/`, false);
+          await scanXDirs([t.name, seg.name, zd.name], `${t.name}/${seg.name}/`, src.ext);
         }
       }
     }
@@ -380,8 +382,10 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         /* raced eviction — fall through to a refetch */
       }
     }
+    let adopted: string | null = null;
     if (!known || known.path !== rel) {
       // Canonical file dropped in post-init (or adopted path differs).
+      adopted = known ? known.path : null;
       try {
         const body = await readFile(join(opts.dir, rel));
         if (body.length > 0) {
@@ -411,6 +415,12 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       }
       if (await store(id, src.ext, body)) {
         index.set(id, { path: rel, size: body.length, atime: now() });
+        if (adopted) {
+          // The canonical file replaces the adopted legacy spelling; retire
+          // it, or both spellings sit on disk and the flat one lingers as
+          // uncounted, unscannable bytes.
+          await unlink(join(opts.dir, adopted)).catch(() => {});
+        }
         lastFailed = false;
         await evict();
       }

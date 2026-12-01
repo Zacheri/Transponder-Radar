@@ -35,7 +35,7 @@ import {
   saveSatelliteBlend,
   saveSatelliteDate,
 } from "./data/basemap-cfg.js";
-import { applyBasemap, setSatelliteBlend } from "./map/basemap.js";
+import { applyBasemap, effectiveSatelliteBlend, needsBasemapReload, setSatelliteBlend } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -197,19 +197,27 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   },
   kindColor: (k) => iconColorFor(k),
   // Map display (spec 2026-11-30 §C). Refresh path: applyBasemap removes and
-  // re-adds the raster source/layers anchored under craft-icons — no full
-  // setStyle (repo rule); maplibre re-refs the local tile URLs on the swap.
-  // openfreemap is the exception: it's a vector style URL with nothing local
-  // to swap, so the choice persists and the reload boots onto it.
+  // re-adds the raster source/layers anchored at the bottom of the overlay
+  // chain (flight-trail first) — no full setStyle (repo rule); maplibre
+  // re-refs the local tile URLs on the swap. openfreemap needs a reload on
+  // EITHER side of the change: its vector base is not a layer applyBasemap
+  // can strip, and switching away would otherwise leave it lingering.
+  // Effective blend (spec §F4): without carto there is no stack, so a stored
+  // blend < 100 is clamped to 100 at the apply seam, matching the drawer's
+  // locked readout.
   basemapInitial: basemapChoice,
   onBasemapChange: (c) => {
+    const prev = basemapChoice;
     basemapChoice = c;
     saveBasemap(c, localStorage);
-    if (c === "openfreemap") {
+    if (needsBasemapReload(prev, c)) {
       location.reload();
       return;
     }
-    applyBasemap(map, c, { date: satelliteDate, blend: satelliteBlend, cartoAvailable });
+    // c cannot be openfreemap here: needsBasemapReload is true on that side.
+    const raster = c as Exclude<typeof c, "openfreemap">;
+    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+    applyBasemap(map, raster, { date: satelliteDate, blend, cartoAvailable });
   },
   satelliteDateInitial: satelliteDate,
   onSatelliteDate: (iso) => {
@@ -218,7 +226,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     settingsUi.setSatelliteDate(satelliteDate);
     // The date rides the tile URL: re-apply the source so every tile refetches.
     if (basemapChoice === "gibs") {
-      applyBasemap(map, "gibs", { date: satelliteDate, blend: satelliteBlend, cartoAvailable });
+      const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+      applyBasemap(map, "gibs", { date: satelliteDate, blend, cartoAvailable });
     }
   },
   blendInitial: satelliteBlend,

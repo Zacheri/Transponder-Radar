@@ -963,6 +963,47 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
     await app.close();
   });
 
+  it("retires the adopted legacy spelling once a canonical store lands (orphan leak)", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "4", "0"), { recursive: true });
+    await writeFile(join(dir, "4", "0", "0.png"), new Uint8Array(0)); // crash residue: adopted, unservable
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 0 });
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/4/0/0.png" });
+    expect(res.statusCode).toBe(200);
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(9));
+    // Both spellings briefly existed; the refetched canonical file replaces
+    // the adopted one, and the legacy residue must not linger uncounted.
+    expect(await existsFile(join(dir, "4", "0", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "4", "0", "0.png"))).toBe(true);
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 40 });
+    await app.inject({ method: "GET", url: "/tiles/4/0/0.png" });
+    expect(urls).toHaveLength(1); // second request serves the canonical file
+    await app.close();
+  });
+
+  it("the scan ignores foreign-extension files: a stray is never served as the source's type", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "carto", "static", "2", "1"), { recursive: true });
+    await writeFile(join(dir, "carto", "static", "2", "1", "1.png"), png(1));
+    await writeFile(join(dir, "carto", "static", "2", "1", "0.jpg"), png(2)); // jpeg under a png source
+    await mkdir(join(dir, "gibs", "2026-11-30", "2", "1"), { recursive: true });
+    await writeFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.png"), png(3)); // png under a jpg source
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(7) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 40 }); // only the real carto png
+    const app = await serve(cache);
+    // The gibs jpg must come from upstream, never from the stray png bytes.
+    const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/2/1/0.jpg" });
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(7));
+    expect(urls.some((u) => u.includes("/2/0/1.jpg"))).toBe(true); // gibs is row-before-col
+    await app.close();
+  });
+
   it("skips garbage directories and files without failing the scan", async () => {
     const dir = await tmpDir();
     await mkdir(join(dir, "unnoted", "0", "0"), { recursive: true });

@@ -62,6 +62,28 @@ mosaic. GOES 10-min cloud overlay is explicitly deferred (v2 fun).
   coverage for the new source/layer shapes. Attribution per active source via
   maplibre AttributionControl (NASA GIBS / EOX strings ship in the control).
 
+### Erratum — fix wave 2026-12-01 (shipped deltas to §C/§F)
+
+- **Bottom-anchor rule**: re-inserted basemap layers anchor at the bottom of
+  the overlay chain — first present of `flight-trail` / `hotzone-fill` /
+  `ais-tile-outline` / `region-fill`, falling back to `craft-icons` on an
+  early (pre-overlay) swap. Anchoring at `craft-icons` landed the new raster
+  above every overlay, since all overlays are themselves inserted before
+  `craft-icons` (maplibre inserts directly below the beforeId anchor). The
+  blend-stack carto base uses the same bottom anchor and stays below the
+  satellite layer.
+- **Effective-blend clamp**: the apply path uses `cartoAvailable ? blend :
+  100` — a stored blend < 100 can never ghost a satellite raster over the
+  non-carto base the way a locked drawer readout would lie about (§F4).
+- **UTC-date today/max**: satellite "today" is the UTC calendar day (GIBS
+  addresses tiles by UTC date); the date input carries `max` = today and the
+  day arrows clamp at it.
+- **Openfreemap reload on either side**: if *from* or *to* is `openfreemap`,
+  the change persists + `location.reload()` — its vector base is not a layer
+  applyBasemap can strip, so switching away used to linger under the new
+  basemap. The blend slider renders live only on satellite modes (drawer
+  honesty, like the date row).
+
 ## §D — Timeline interaction (deliberately NOT coupled)
 
 The satellite date is a *setting*, not the craft timeline: scrubbing replay of
@@ -89,3 +111,12 @@ the user asks after seeing it).
    default basemap; if carto is disabled (no key), blend forces 100 and the slider
    disables honestly.
 5. GOES cloud overlay → v2 backlog (spec'd as future in the research doc).
+
+Fix wave 2026-12-01 (details in the §C erratum block):
+
+6. Bottom-anchor rule for basemap swaps: overlays must survive an in-session
+   basemap change (see the §C erratum).
+7. Blend is effectively 100 whenever carto is unavailable, at every apply
+   seam — ruling 4's "forces 100" now holds for the stored value too.
+8. Satellite today/max are UTC.
+9. openfreemap reloads on either side of a change (was: switching to it only).

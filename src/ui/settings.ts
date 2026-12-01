@@ -148,8 +148,10 @@ export function createSettings(
     onSatelliteDate: (iso: string) => void;
     blendInitial: number; // 0–100
     onBlend: (blend: number) => void;
-    // False → the blend stack has no carto base to sit on (spec §F4): the
-    // slider renders disabled at 100 (pure satellite). Absent → available.
+    // Satellite blend (0–100): the slider is live only while a satellite
+    // basemap is picked (drawer honesty, fix wave 2026-12-01). False → the
+    // blend stack has no carto base to sit on (spec §F4): it stays disabled
+    // at 100 (pure satellite) even then. Absent → available.
     cartoAvailable?: boolean;
   },
 ): SettingsApi {
@@ -313,6 +315,9 @@ export function createSettings(
   dateInput.setAttribute("aria-label", "Satellite date");
   let committedDate = opts.satelliteDateInitial;
   dateInput.value = committedDate;
+  // A date after today names a UTC day GIBS has not started; the native
+  // picker caps at max and shiftIsoDate clamps the arrows to match.
+  dateInput.max = todayIso();
   const restoreDate = (): void => {
     dateInput.value = committedDate;
   };
@@ -382,6 +387,21 @@ export function createSettings(
     }
     dateRow.classList.toggle("settings-row-disabled", off);
   }
+  // Blend stacks satellite over a carto base: outside a satellite view there
+  // is nothing to blend (drawer honesty, like the date row), and with no
+  // carto there is nothing to blend under a satellite either (spec §F4).
+  const cartoOk = opts.cartoAvailable !== false;
+  if (!cartoOk) {
+    blendInput.value = "100";
+    blendVal.textContent = "100 %";
+  }
+  function syncBlendRow(): void {
+    const off = (basemap !== "gibs" && basemap !== "cloudless") || !cartoOk;
+    blendInput.disabled = off;
+    blendInput.setAttribute("aria-disabled", String(off));
+    blendRow.classList.toggle("settings-row-disabled", off);
+    blendLocked = off;
+  }
   bmSel.addEventListener("change", () => {
     if (!isBasemapChoice(bmSel.value)) {
       bmSel.value = basemap; // garbage never reaches main
@@ -389,19 +409,11 @@ export function createSettings(
     }
     basemap = bmSel.value as BasemapChoice;
     syncSatelliteRows();
+    syncBlendRow();
     opts.onBasemapChange(basemap);
   });
   syncSatelliteRows();
-
-  // No carto to blend against → honest disable at the pure-satellite end.
-  if (opts.cartoAvailable === false) {
-    blendLocked = true;
-    blendInput.value = "100";
-    blendVal.textContent = "100 %";
-    blendInput.disabled = true;
-    blendInput.setAttribute("aria-disabled", "true");
-    blendRow.classList.add("settings-row-disabled");
-  }
+  syncBlendRow();
 
   mapGroup.append(mapTitle, bmRow, dateRow, blendRow);
 

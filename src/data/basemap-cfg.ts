@@ -44,7 +44,9 @@ export function saveBasemap(choice: BasemapChoice, storage: StorageLike): void {
 // deliberately not the craft timeline (spec §D), scrubbing traffic must never
 // re-fetch a year of tiles. Invalid/absent storage yields today; the arrows
 // shift whole days so month/year/leap wraps come out right without Date
-// arithmetic leaking DST.
+// arithmetic leaking DST. "Today" is the UTC calendar day (fix wave
+// 2026-12-01): GIBS addresses tiles by UTC date, so a local-day name east of
+// UTC would be a day its ingest has not started — every tile 502.
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -57,7 +59,7 @@ export function isValidIsoDate(s: string): boolean {
 }
 
 export function todayIso(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return now.toISOString().slice(0, 10);
 }
 
 export function normalizeSatelliteDate(raw: string | null | undefined, now?: Date): string {
@@ -68,7 +70,10 @@ export function shiftIsoDate(iso: string, days: number, now?: Date): string {
   if (!isValidIsoDate(iso)) return todayIso(now);
   const [y, m, d] = iso.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d) + days * 86_400_000);
-  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+  const out = `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+  // Arrows clamp at max = today (UTC): no future date ever reaches GIBS.
+  const max = todayIso(now);
+  return out > max ? max : out;
 }
 
 export function loadSatelliteDate(storage: StorageLike, now?: Date): string {

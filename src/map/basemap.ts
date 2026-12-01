@@ -176,11 +176,46 @@ export interface BasemapOps {
   setPaintProperty(layerId: string, name: string, value: unknown): void;
 }
 
-// The lowest overlay layer: main.ts's setupStyleLayers appends every overlay
-// after the basemap, so re-inserted basemap layers anchor before it. (Repo
-// rule: NO full map.setStyle — swap the raster sources/layers instead, and
-// maplibre re-refs the local tile URLs on the source swap.)
+// Overlay chain bottom. Every overlay (flight-trail/hotzone/ais-tiles/regions)
+// is inserted before craft-icons, and setupStyleLayers inserts the trail
+// layers first, then hot zones, AIS tiles and regions — so from bottom to top
+// the chain leads with the first id below that exists. Re-inserted basemap
+// layers must anchor directly under the LOWEST overlay present: anchoring at
+// craft-icons would land the raster ABOVE the overlays (maplibre inserts
+// directly below the beforeId anchor), burying them after any in-session
+// basemap or satellite-date change.
 const BASE_ANCHOR_LAYER_ID = "craft-icons";
+const OVERLAY_ANCHOR_IDS = ["flight-trail", "hotzone-fill", "ais-tile-outline", "region-fill"];
+
+// (Repo rule: NO full map.setStyle — swap the raster sources/layers instead,
+// and maplibre re-refs the local tile URLs on the source swap.)
+function basemapAnchor(map: BasemapOps): string | undefined {
+  for (const id of OVERLAY_ANCHOR_IDS) if (map.getLayer(id)) return id;
+  // Early swap (no overlays yet): craft-icons, else plain append.
+  return map.getLayer(BASE_ANCHOR_LAYER_ID) ? BASE_ANCHOR_LAYER_ID : undefined;
+}
+
+/**
+ * Effective satellite opacity for the apply path (spec §F4): without carto
+ * there is no base to blend against, so a stored blend < 100 must never
+ * ghost a satellite raster over whatever else is on the map — the drawer
+ * locks its slider at 100 in that state and main.ts clamps identically at
+ * every applyBasemap call site.
+ */
+export function effectiveSatelliteBlend(blend: number, cartoAvailable: boolean): number {
+  return cartoAvailable ? blend : 100;
+}
+
+/**
+ * openfreemap is a browser-side vector style, not a raster layer applyBasemap
+ * can add or strip — and nothing removes it once the style booted with it.
+ * Fix wave 2026-12-01 ruling: if EITHER side of a basemap change is
+ * openfreemap, persist + location.reload(), so switching away no longer
+ * lingers its vector base and attribution under the new basemap.
+ */
+export function needsBasemapReload(from: BasemapChoice, to: BasemapChoice): boolean {
+  return from === "openfreemap" || to === "openfreemap";
+}
 
 export function applyBasemap(
   map: BasemapOps,
@@ -189,7 +224,9 @@ export function applyBasemap(
 ): void {
   for (const id of [SAT_LAYER_ID, CARTO_SOURCE_ID]) if (map.getLayer(id)) map.removeLayer(id);
   for (const id of [SAT_SOURCE_ID, CARTO_SOURCE_ID]) if (map.getSource(id)) map.removeSource(id);
-  const before = map.getLayer(BASE_ANCHOR_LAYER_ID) ? BASE_ANCHOR_LAYER_ID : undefined;
+  // Same bottom anchor for every layer the swap adds: the carto blend base
+  // lands directly below the satellite layer, both below the overlays.
+  const before = basemapAnchor(map);
   const stack =
     choice === "carto"
       ? (cartoStyle() as { sources?: Record<string, unknown>; layers?: Record<string, unknown>[] })

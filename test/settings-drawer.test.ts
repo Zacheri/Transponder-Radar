@@ -831,7 +831,8 @@ describe("settings section boost editor", () => {
 
 // Wave 14 §C: the Map display group — basemap select (the drawer's only
 // select, stand-down idiom), satellite date (commit-on-enter + day arrows +
-// Today, GIBS-only), blend slider (0–100, honest-disable without carto).
+// Today, GIBS-only, max = UTC today), blend slider (0–100, satellite views
+// only and honest-disable without carto — fix wave 2026-12-01 drawer honesty).
 describe("settings Map display group", () => {
   const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
   const disabled = (el: FakeEl) => disabledOf(el) === true;
@@ -915,7 +916,7 @@ describe("settings Map display group", () => {
     expect(leap.opts.onSatelliteDate).toHaveBeenLastCalledWith("2024-02-28");
   });
 
-  it("Today commits the current local date", () => {
+  it("Today commits the current UTC date", () => {
     const { opts, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, {
       basemap: "gibs",
       date: "2020-01-01",
@@ -923,6 +924,11 @@ describe("settings Map display group", () => {
     dayBtn("Today").fire("click");
     expect(opts.onSatelliteDate).toHaveBeenLastCalledWith(todayIso());
     expect(satDate().value).toBe(todayIso());
+  });
+
+  it("the date input caps at today (max = UTC today)", () => {
+    const { satDate } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    expect((satDate() as unknown as { max?: string }).max).toBe(todayIso());
   });
 
   it("setSatelliteDate rewrites the input (main's corrupt→today heal)", () => {
@@ -937,7 +943,7 @@ describe("settings Map display group", () => {
   });
 
   it("blend slider emits rounded clamped ints 0–100 and updates its readout", () => {
-    const { opts, blendSlider } = setup();
+    const { opts, blendSlider } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
     const s = blendSlider();
     const props = s as unknown as Record<string, string>;
     expect([props.min, props.max, props.step]).toEqual(["0", "100", "1"]);
@@ -963,14 +969,40 @@ describe("settings Map display group", () => {
   });
 
   it("blend starts from blendInitial; disabled at 100 when carto is unavailable", () => {
-    const { blendSlider } = setup(true, undefined, DEFAULT_CFG, { blend: 65 });
+    const { blendSlider } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", blend: 65 });
+    expect(disabled(blendSlider())).toBe(false);
     expect(blendSlider().value).toBe("65");
-    const off = setup(true, undefined, DEFAULT_CFG, { blend: 40, cartoAvailable: false });
+    const off = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", blend: 40, cartoAvailable: false });
     expect(disabled(off.blendSlider())).toBe(true);
     expect(attr(off.blendSlider(), "aria-disabled")).toBe("true");
     expect(off.blendSlider().value).toBe("100");
     off.blendSlider().value = "30";
     off.blendSlider().fire("input");
     expect(off.opts.onBlend).not.toHaveBeenCalled();
+  });
+
+  it("blend is disabled unless a satellite basemap is selected (drawer honesty, like the date row)", () => {
+    const { opts, blendSlider, basemapSel } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "carto",
+      blend: 40,
+    });
+    expect(disabled(blendSlider())).toBe(true);
+    expect(attr(blendSlider(), "aria-disabled")).toBe("true");
+    blendSlider().value = "20";
+    blendSlider().fire("input");
+    expect(opts.onBlend).not.toHaveBeenCalled();
+    basemapSel().value = "cloudless";
+    basemapSel().fire("change");
+    expect(disabled(blendSlider())).toBe(false);
+    expect(attr(blendSlider(), "aria-disabled")).toBe("false");
+    blendSlider().value = "20";
+    blendSlider().fire("input");
+    expect(opts.onBlend).toHaveBeenLastCalledWith(20);
+    basemapSel().value = "openfreemap";
+    basemapSel().fire("change");
+    expect(disabled(blendSlider())).toBe(true);
+    // Stays locked when a satellite view is picked without carto available.
+    const off = setup(true, undefined, DEFAULT_CFG, { basemap: "cloudless", cartoAvailable: false });
+    expect(disabled(off.blendSlider())).toBe(true);
   });
 });
