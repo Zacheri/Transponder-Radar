@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
-import { cartoStyle } from "../src/map/basemap.js";
+import { cartoStyle, gibsStyle, cloudlessStyle, satelliteStyle } from "../src/map/basemap.js";
 import { CRAFT_SOURCE_ID, craftLayerDefs } from "../src/map/layers.js";
 import { TRACK_SOURCES, trackLayerDefs } from "../src/map/trackLayers.js";
 import { HOTZONE_SOURCE, HOTZONE_WALLS_SOURCE, hotzoneDefs, hotzoneWallsDef } from "../src/map/hotzone.js";
@@ -99,5 +99,36 @@ describe("full style validation (globe projection)", () => {
       ]),
     };
     expect(validateStyleMin(style as any)).toEqual([]);
+  });
+});
+
+// Wave 14 §E: the satellite basemap styles ride the same inline-style boot
+// path as Carto, so they must validate with the same full overlay stack —
+// including the relative (local /tiles route) dated tile URLs.
+describe("full style validation (satellite basemaps)", () => {
+  const withSatellite = (basemap: any) => ({
+    ...basemap,
+    sources: { ...basemap.sources, [CRAFT_SOURCE_ID]: craftSource, ...trackSources },
+    layers: withBounds([
+      ...(basemap.layers ?? []),
+      ...trackLayerDefs(),
+      ...hotzoneDefs(),
+      hotzoneWallsDef(),
+      ...aisTileDefs(),
+      ...craftLayerDefs(buildIconFilter(ALL_KINDS)),
+    ]),
+  });
+
+  it("gibs (dated local tiles, maxzoom 9) + full layer stack validates", () => {
+    expect(validateStyleMin(withSatellite(gibsStyle("2026-11-30") as any) as any)).toEqual([]);
+  });
+
+  it("cloudless (undated local tiles, maxzoom 14) + full layer stack validates", () => {
+    expect(validateStyleMin(withSatellite(cloudlessStyle() as any) as any)).toEqual([]);
+  });
+
+  it("the blend stack (carto beneath satellite at raster-opacity) validates", () => {
+    const stacked = satelliteStyle("gibs", { date: "2026-11-30", blend: 60 }) as any;
+    expect(validateStyleMin(withSatellite(stacked) as any)).toEqual([]);
   });
 });

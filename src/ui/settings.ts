@@ -3,6 +3,13 @@ import { creditsPerDay } from "../../shared/credits.js";
 import { AIR_KINDS, KINDS } from "../../shared/craft.js";
 import type { AirKind, CraftKind } from "../../shared/craft.js";
 import {
+  clampSatelliteBlend,
+  isBasemapChoice,
+  shiftIsoDate,
+  todayIso,
+  type BasemapChoice,
+} from "../data/basemap-cfg.js";
+import {
   AUTO_CREATE_MAX,
   AUTO_CREATE_MIN,
   clampZonesBoost,
@@ -54,6 +61,9 @@ export interface SettingsApi {
   // Ids of sections the server is polling right now (status.hotzones manual
   // entries); renders as the active/idle badge in expanded boost editors.
   setRegionActivity: (ids: Set<string>) => void;
+  // Re-arm the satellite-date input's committed baseline from outside
+  // (main's corrupt→today heal); never emits.
+  setSatelliteDate: (iso: string) => void;
   feedRates: HTMLElement
 }
 
@@ -129,6 +139,18 @@ export function createSettings(
     // Activation-kind checkbox tint (filters' accentColor idiom); optional —
     // absent renders untinted.
     kindColor?: (kind: CraftKind) => string;
+    // Map display (spec 2026-11-30 §C): basemap choice + the satellite date
+    // and blend settings. The drawer owns only rows; persistence and map
+    // application are main's (single-source idiom).
+    basemapInitial: BasemapChoice;
+    onBasemapChange: (choice: BasemapChoice) => void;
+    satelliteDateInitial: string; // ISO YYYY-MM-DD (already normalized)
+    onSatelliteDate: (iso: string) => void;
+    blendInitial: number; // 0–100
+    onBlend: (blend: number) => void;
+    // False → the blend stack has no carto base to sit on (spec §F4): the
+    // slider renders disabled at 100 (pure satellite). Absent → available.
+    cartoAvailable?: boolean;
   },
 ): SettingsApi {
   const el = document.createElement("aside");
@@ -248,6 +270,140 @@ export function createSettings(
   motionLabel.append(motionInput, motionText);
   motionRow.appendChild(motionLabel);
   displayGroup.append(displayTitle, motionRow);
+
+  // Map display (spec 2026-11-30 §C): basemap select (the drawer's only
+  // select, stand-down idiom), satellite date (commit-on-enter + day arrows
+  // + Today, GIBS-only — the date rides the tile URL; spec §D: never the
+  // craft timeline), and the blend slider (<100 stacks satellite over carto).
+  const mapGroup = document.createElement("div");
+  mapGroup.className = "settings-group";
+  const mapTitle = document.createElement("div");
+  mapTitle.className = "settings-group-title";
+  mapTitle.textContent = "Map display";
+
+  const bmRow = document.createElement("div");
+  bmRow.className = "settings-row";
+  const bmLabel = document.createElement("label");
+  bmLabel.textContent = "Basemap";
+  const bmSel = document.createElement("select");
+  bmSel.className = "settings-basemap-select";
+  bmSel.setAttribute("aria-label", "Basemap");
+  const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
+    ["carto", "Dark — CARTO"],
+    ["openfreemap", "Dark — OpenFreeMap"],
+    ["gibs", "Satellite — true color (NASA GIBS)"],
+    ["cloudless", "Satellite — cloudless (Sentinel-2)"],
+  ];
+  for (const [v, label] of BASEMAP_OPTIONS) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = label;
+    bmSel.appendChild(o);
+  }
+  let basemap = opts.basemapInitial;
+  bmSel.value = basemap;
+  bmRow.append(bmLabel, bmSel);
+
+  const dateRow = document.createElement("div");
+  dateRow.className = "settings-row";
+  const dateLabel = document.createElement("label");
+  dateLabel.textContent = "Satellite date";
+  const dateInput = document.createElement("input");
+  dateInput.type = "date";
+  dateInput.setAttribute("aria-label", "Satellite date");
+  let committedDate = opts.satelliteDateInitial;
+  dateInput.value = committedDate;
+  const restoreDate = (): void => {
+    dateInput.value = committedDate;
+  };
+  dateInput.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      restoreDate();
+      return;
+    }
+    if (e.key !== "Enter") return;
+    if (dateInput.value === "") return;
+    committedDate = dateInput.value;
+    opts.onSatelliteDate(committedDate);
+  });
+  dateInput.addEventListener("blur", restoreDate);
+  const dayBtn = (label: string, text: string, onClick: () => void): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "settings-btn settings-date-btn";
+    b.setAttribute("aria-label", label);
+    b.textContent = text;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const commitDate = (iso: string): void => {
+    committedDate = iso;
+    dateInput.value = iso;
+    opts.onSatelliteDate(iso);
+  };
+  const prevBtn = dayBtn("Previous day", "←", () => commitDate(shiftIsoDate(committedDate, -1)));
+  const nextBtn = dayBtn("Next day", "→", () => commitDate(shiftIsoDate(committedDate, 1)));
+  const todayBtn = dayBtn("Today", "Today", () => commitDate(todayIso()));
+  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn);
+
+  const blendRow = document.createElement("div");
+  blendRow.className = "settings-row";
+  const blendLabel = document.createElement("label");
+  blendLabel.textContent = "Satellite blend";
+  const blendInput = document.createElement("input");
+  blendInput.type = "range";
+  blendInput.min = "0";
+  blendInput.max = "100";
+  blendInput.step = "1";
+  blendInput.value = String(opts.blendInitial);
+  blendInput.setAttribute("aria-label", "Satellite blend");
+  const blendVal = document.createElement("span");
+  blendVal.className = "settings-value";
+  blendVal.textContent = `${blendInput.value} %`;
+  let blendLocked = false;
+  blendInput.addEventListener("input", () => {
+    // Disabled inputs fire nothing in a real browser; guard for parity.
+    if (blendLocked) return;
+    const n = Number(blendInput.value);
+    if (!Number.isFinite(n)) return;
+    const v = clampSatelliteBlend(n);
+    blendInput.value = String(v);
+    blendVal.textContent = `${v} %`;
+    opts.onBlend(v);
+  });
+  blendRow.append(blendLabel, blendInput, blendVal);
+
+  // Date is GIBS-only: the cloudless mosaic is annual, carto has no date.
+  function syncSatelliteRows(): void {
+    const off = basemap !== "gibs";
+    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn]) {
+      ctl.disabled = off;
+      ctl.setAttribute("aria-disabled", String(off));
+    }
+    dateRow.classList.toggle("settings-row-disabled", off);
+  }
+  bmSel.addEventListener("change", () => {
+    if (!isBasemapChoice(bmSel.value)) {
+      bmSel.value = basemap; // garbage never reaches main
+      return;
+    }
+    basemap = bmSel.value as BasemapChoice;
+    syncSatelliteRows();
+    opts.onBasemapChange(basemap);
+  });
+  syncSatelliteRows();
+
+  // No carto to blend against → honest disable at the pure-satellite end.
+  if (opts.cartoAvailable === false) {
+    blendLocked = true;
+    blendInput.value = "100";
+    blendVal.textContent = "100 %";
+    blendInput.disabled = true;
+    blendInput.setAttribute("aria-disabled", "true");
+    blendRow.classList.add("settings-row-disabled");
+  }
+
+  mapGroup.append(mapTitle, bmRow, dateRow, blendRow);
 
   // Map sections (spec 2026-11-26 §B): rows render from caller data; armed
   // state is main's (the drawer can end via Escape/blur/commit on the map),
@@ -592,7 +748,7 @@ export function createSettings(
 
   setRegions([]);
 
-  body.append(displayGroup, feedGroup, fillGroup, boostGroup, regionGroup, group);
+  body.append(displayGroup, mapGroup, feedGroup, fillGroup, boostGroup, regionGroup, group);
   root.appendChild(el);
 
   let collapsed = true;
@@ -695,5 +851,10 @@ export function createSettings(
     renderPins(s.pins);
   }
 
-  return { setStats, setRegions, setRegionArmed, setRegionActivity, feedRates: feedGroup };
+  function setSatelliteDate(iso: string): void {
+    committedDate = iso;
+    dateInput.value = iso;
+  }
+
+  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, feedRates: feedGroup };
 }

@@ -3,6 +3,8 @@ import { createSettings } from "../src/ui/settings.js";
 import type { SettingsStats } from "../src/ui/settings.js";
 import { DEFAULT_ZONES_AUTO, type ZonesCfg } from "../src/ui/zones-cfg.js";
 import type { Region } from "../src/data/regions.js";
+import type { BasemapChoice } from "../src/data/basemap-cfg.js";
+import { todayIso } from "../src/data/basemap-cfg.js";
 
 // Node-env Vitest without jsdom: a minimal DOM shim covering exactly what
 // createSettings touches (document.createElement/activeElement, classList,
@@ -158,7 +160,17 @@ function makeStorage(initial: Record<string, string> = {}): {
 
 const DEFAULT_CFG: ZonesCfg = { kinds: [], boostMs: 30000, auto: DEFAULT_ZONES_AUTO };
 
-function setup(motionOn = true, storage = makeStorage(), zonesInitial: ZonesCfg = DEFAULT_CFG) {
+function setup(
+  motionOn = true,
+  storage = makeStorage(),
+  zonesInitial: ZonesCfg = DEFAULT_CFG,
+  mapDisplay: {
+    basemap?: BasemapChoice;
+    date?: string;
+    blend?: number;
+    cartoAvailable?: boolean;
+  } = {},
+) {
   const root = new FakeEl("div");
   Object.assign(globalThis as object, { localStorage: storage });
   // Live-config holder: getZones() reads it, and tests mutate it to prove
@@ -178,6 +190,13 @@ function setup(motionOn = true, storage = makeStorage(), zonesInitial: ZonesCfg 
     onZonesChange: vi.fn(),
     onRegionBoost: vi.fn(),
     kindColor: (k: string) => (k === "military" ? "#ff1122" : "#223344"),
+    basemapInitial: mapDisplay.basemap ?? "carto",
+    onBasemapChange: vi.fn(),
+    satelliteDateInitial: mapDisplay.date ?? "2026-11-28",
+    onSatelliteDate: vi.fn(),
+    blendInitial: mapDisplay.blend ?? 100,
+    onBlend: vi.fn(),
+    ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
   };
   const ui = createSettings(root as unknown as HTMLElement, opts);
   const setLive = (cfg: ZonesCfg): void => {
@@ -226,6 +245,14 @@ function setup(motionOn = true, storage = makeStorage(), zonesInitial: ZonesCfg 
     rateSlider: () => byAria("Auto poll interval", "input"),
     standdown: () => byAria("Auto stand-down", "select"),
     today: () => must(byClass(root, "settings-boost-today"), "cr-today span"),
+    basemapSel: () => byAria("Basemap", "select"),
+    satDate: () => byAria("Satellite date", "input"),
+    dayBtn: (label: string) =>
+      must(
+        find(root, (el) => el.tag === "button" && attr(el, "aria-label") === label),
+        `${label} button`,
+      ),
+    blendSlider: () => byAria("Satellite blend", "input"),
   };
 }
 
@@ -799,5 +826,151 @@ describe("settings section boost editor", () => {
     ui.setRegions(BOOST_SEED); // re-render path keeps the component-local set
     expect(byClass(root, "settings-region-editor")).toBeDefined();
     expect(byClass(root, "settings-boost-today")).toBeDefined();
+  });
+});
+
+// Wave 14 §C: the Map display group — basemap select (the drawer's only
+// select, stand-down idiom), satellite date (commit-on-enter + day arrows +
+// Today, GIBS-only), blend slider (0–100, honest-disable without carto).
+describe("settings Map display group", () => {
+  const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
+  const disabled = (el: FakeEl) => disabledOf(el) === true;
+
+  it("renders a titled group with the 4-option basemap select", () => {
+    const { root, basemapSel } = setup();
+    const titles = allByClass(root, "settings-group-title").map((t) => t.textContent);
+    expect(titles).toContain("Map display");
+    const sel = basemapSel();
+    expect(sel.children.map((o) => [o.value, o.textContent])).toEqual([
+      ["carto", "Dark — CARTO"],
+      ["openfreemap", "Dark — OpenFreeMap"],
+      ["gibs", "Satellite — true color (NASA GIBS)"],
+      ["cloudless", "Satellite — cloudless (Sentinel-2)"],
+    ]);
+    expect(sel.value).toBe("carto");
+  });
+
+  it("select change forwards the new choice", () => {
+    const { opts, basemapSel } = setup();
+    const sel = basemapSel();
+    sel.value = "gibs";
+    sel.fire("change");
+    expect(opts.onBasemapChange).toHaveBeenCalledTimes(1);
+    expect(opts.onBasemapChange).toHaveBeenCalledWith("gibs");
+    sel.value = "openfreemap";
+    sel.fire("change");
+    expect(opts.onBasemapChange).toHaveBeenLastCalledWith("openfreemap");
+  });
+
+  it("the date row is enabled only while gibs is selected (live on change)", () => {
+    const { satDate, dayBtn, basemapSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "carto" });
+    for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Next day"), dayBtn("Today")]) {
+      expect(disabled(el)).toBe(true);
+      expect(attr(el, "aria-disabled")).toBe("true");
+    }
+    basemapSel().value = "gibs";
+    basemapSel().fire("change");
+    for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Next day"), dayBtn("Today")]) {
+      expect(disabled(el)).toBe(false);
+      expect(attr(el, "aria-disabled")).toBe("false");
+    }
+  });
+
+  it("date commits on Enter only; Escape posts nothing and restores", () => {
+    const { opts, satDate } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const d = satDate();
+    expect(d.value).toBe("2026-11-28");
+    d.value = "2026-12-04";
+    d.fire("input");
+    expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+    d.fire("keydown", { key: "Enter" });
+    expect(opts.onSatelliteDate).toHaveBeenCalledTimes(1);
+    expect(opts.onSatelliteDate).toHaveBeenCalledWith("2026-12-04");
+    d.value = "2026-13-99";
+    d.fire("keydown", { key: "Escape" });
+    expect(opts.onSatelliteDate).toHaveBeenCalledTimes(1);
+    expect(d.value).toBe("2026-12-04");
+  });
+
+  it("day arrows commit shifted dates and wrap months/years/leap days", () => {
+    const { opts, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "gibs",
+      date: "2026-03-01",
+    });
+    dayBtn("Previous day").fire("click");
+    expect(opts.onSatelliteDate).toHaveBeenLastCalledWith("2026-02-28");
+    expect(satDate().value).toBe("2026-02-28");
+    dayBtn("Next day").fire("click"); // back over the boundary
+    expect(opts.onSatelliteDate).toHaveBeenLastCalledWith("2026-03-01");
+
+    const y = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", date: "2025-12-31" });
+    y.dayBtn("Next day").fire("click");
+    expect(y.opts.onSatelliteDate).toHaveBeenLastCalledWith("2026-01-01");
+
+    const leap = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", date: "2024-02-29" });
+    leap.dayBtn("Next day").fire("click");
+    expect(leap.opts.onSatelliteDate).toHaveBeenLastCalledWith("2024-03-01");
+    leap.dayBtn("Previous day").fire("click");
+    leap.dayBtn("Previous day").fire("click");
+    expect(leap.opts.onSatelliteDate).toHaveBeenLastCalledWith("2024-02-28");
+  });
+
+  it("Today commits the current local date", () => {
+    const { opts, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "gibs",
+      date: "2020-01-01",
+    });
+    dayBtn("Today").fire("click");
+    expect(opts.onSatelliteDate).toHaveBeenLastCalledWith(todayIso());
+    expect(satDate().value).toBe(todayIso());
+  });
+
+  it("setSatelliteDate rewrites the input (main's corrupt→today heal)", () => {
+    const { ui, opts, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    satDate().value = "banana";
+    satDate().fire("keydown", { key: "Enter" });
+    expect(opts.onSatelliteDate).toHaveBeenLastCalledWith("banana"); // raw emit, main normalizes
+    ui.setSatelliteDate("2026-11-30");
+    expect(satDate().value).toBe("2026-11-30");
+    dayBtn("Next day").fire("click"); // arrows build on the healed baseline
+    expect(opts.onSatelliteDate).toHaveBeenLastCalledWith("2026-12-01");
+  });
+
+  it("blend slider emits rounded clamped ints 0–100 and updates its readout", () => {
+    const { opts, blendSlider } = setup();
+    const s = blendSlider();
+    const props = s as unknown as Record<string, string>;
+    expect([props.min, props.max, props.step]).toEqual(["0", "100", "1"]);
+    expect(s.value).toBe("100");
+    s.value = "42.6";
+    s.fire("input");
+    expect(opts.onBlend).toHaveBeenLastCalledWith(43);
+    expect(s.value).toBe("43");
+    const val = must(find(s.parent!, (el) => el.className.split(" ").includes("settings-value")), "blend span");
+    expect(val.textContent).toBe("43 %");
+    s.value = "150";
+    s.fire("input");
+    expect(opts.onBlend).toHaveBeenLastCalledWith(100);
+    expect(s.value).toBe("100");
+    s.value = "-5";
+    s.fire("input");
+    expect(opts.onBlend).toHaveBeenLastCalledWith(0);
+    // Garbage posts nothing.
+    opts.onBlend.mockClear();
+    s.value = "abc";
+    s.fire("input");
+    expect(opts.onBlend).not.toHaveBeenCalled();
+  });
+
+  it("blend starts from blendInitial; disabled at 100 when carto is unavailable", () => {
+    const { blendSlider } = setup(true, undefined, DEFAULT_CFG, { blend: 65 });
+    expect(blendSlider().value).toBe("65");
+    const off = setup(true, undefined, DEFAULT_CFG, { blend: 40, cartoAvailable: false });
+    expect(disabled(off.blendSlider())).toBe(true);
+    expect(attr(off.blendSlider(), "aria-disabled")).toBe("true");
+    expect(off.blendSlider().value).toBe("100");
+    off.blendSlider().value = "30";
+    off.blendSlider().fire("input");
+    expect(off.opts.onBlend).not.toHaveBeenCalled();
   });
 });

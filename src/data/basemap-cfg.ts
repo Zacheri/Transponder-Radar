@@ -1,15 +1,26 @@
 import type { StorageLike } from "./icon-colors.js";
 
-// Last DEFINITIVE basemap choice, persisted under radar.basemap
-// ("carto" | "openfreemap"). Read only when a probe is inconclusive (the
-// server could not reach upstream): an offline reload then replays the
-// working choice — carto hits the server's tile cache, openfreemap the
-// browser's style cache. Absent/corrupt/throwing storage yield null = no
-// stored preference; the caller defaults to carto.
+// Last DEFINITIVE basemap choice, persisted under radar.basemap. Since wave
+// 14 the key holds four values: "carto" | "openfreemap" are the probe-matrix
+// outcomes, "gibs" | "cloudless" are explicit satellite user choices (spec
+// §C) — never a probe outcome, never rewritten by the matrix. The carto
+// values are read only when a probe is inconclusive (the server could not
+// reach upstream): an offline reload then replays the working choice — carto
+// hits the server's tile cache, openfreemap the browser's style cache.
+// Absent/corrupt/throwing storage yield null = no stored preference; the
+// caller defaults to carto.
 
 const KEY = "radar.basemap";
+const DATE_KEY = "radar.satelliteDate";
+const BLEND_KEY = "radar.satelliteBlend";
 
-export type BasemapChoice = "carto" | "openfreemap";
+export type BasemapChoice = "carto" | "openfreemap" | "gibs" | "cloudless";
+
+const CHOICES: readonly string[] = ["carto", "openfreemap", "gibs", "cloudless"];
+
+export function isBasemapChoice(v: unknown): v is BasemapChoice {
+  return typeof v === "string" && CHOICES.includes(v);
+}
 
 export function loadBasemap(storage: StorageLike): BasemapChoice | null {
   let raw: string | null;
@@ -18,12 +29,91 @@ export function loadBasemap(storage: StorageLike): BasemapChoice | null {
   } catch {
     return null;
   }
-  return raw === "carto" || raw === "openfreemap" ? raw : null;
+  return isBasemapChoice(raw) ? raw : null;
 }
 
 export function saveBasemap(choice: BasemapChoice, storage: StorageLike): void {
   try {
     storage.setItem(KEY, choice);
+  } catch {
+    // storage unavailable
+  }
+}
+
+// Satellite date (radar.satelliteDate, spec §C): an ISO YYYY-MM-DD SETTING —
+// deliberately not the craft timeline (spec §D), scrubbing traffic must never
+// re-fetch a year of tiles. Invalid/absent storage yields today; the arrows
+// shift whole days so month/year/leap wraps come out right without Date
+// arithmetic leaking DST.
+const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+export function isValidIsoDate(s: string): boolean {
+  if (!ISO_RE.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function todayIso(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+export function normalizeSatelliteDate(raw: string | null | undefined, now?: Date): string {
+  return typeof raw === "string" && isValidIsoDate(raw) ? raw : todayIso(now);
+}
+
+export function shiftIsoDate(iso: string, days: number, now?: Date): string {
+  if (!isValidIsoDate(iso)) return todayIso(now);
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d) + days * 86_400_000);
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+export function loadSatelliteDate(storage: StorageLike, now?: Date): string {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(DATE_KEY);
+  } catch {
+    return todayIso(now);
+  }
+  return normalizeSatelliteDate(raw, now);
+}
+
+export function saveSatelliteDate(iso: string, storage: StorageLike): void {
+  if (!isValidIsoDate(iso)) return;
+  try {
+    storage.setItem(DATE_KEY, iso);
+  } catch {
+    // storage unavailable
+  }
+}
+
+// Satellite blend (radar.satelliteBlend, spec §C): integer percent of
+// satellite over the carto base; default 100 = pure satellite. Non-numeric
+// or absent storage yields the default; finite out-of-range values self-heal
+// (round + clamp).
+export const BLEND_DEFAULT = 100;
+
+export function clampSatelliteBlend(v: number): number {
+  return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : BLEND_DEFAULT;
+}
+
+export function loadSatelliteBlend(storage: StorageLike): number {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(BLEND_KEY);
+  } catch {
+    return BLEND_DEFAULT;
+  }
+  if (raw === null || raw.trim() === "") return BLEND_DEFAULT;
+  return clampSatelliteBlend(Number(raw));
+}
+
+export function saveSatelliteBlend(blend: number, storage: StorageLike): void {
+  try {
+    storage.setItem(BLEND_KEY, String(clampSatelliteBlend(blend)));
   } catch {
     // storage unavailable
   }

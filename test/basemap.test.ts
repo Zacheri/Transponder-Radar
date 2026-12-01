@@ -1,5 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { OPENFREEMAP_STYLE_URL, cartoStyle, probeCarto, resolveBasemap } from "../src/map/basemap.js";
+import {
+  OPENFREEMAP_STYLE_URL,
+  cartoStyle,
+  probeCarto,
+  resolveBasemap,
+  gibsStyle,
+  cloudlessStyle,
+  satelliteStyle,
+  applyBasemap,
+  setSatelliteBlend,
+  SAT_SOURCE_ID,
+  SAT_LAYER_ID,
+  gibsTilesUrl,
+  cloudlessTilesUrl,
+} from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 // Since wave 13 the browser never talks to the Carto CDN: tiles come from the
@@ -145,5 +159,256 @@ describe("cartoStyle", () => {
 
   it("openfreemap fallback is a style URL", () => {
     expect(OPENFREEMAP_STYLE_URL).toBe("https://tiles.openfreemap.org/styles/dark");
+  });
+});
+
+// Wave 14 §C: gibs/cloudless are explicit user choices, never probe outcomes.
+// The auto matrix above is UNTOUCHED for carto/openfreemap — a stored
+// satellite value short-circuits resolveBasemap before any fetch.
+describe("resolveBasemap — explicit satellite choices short-circuit the matrix", () => {
+  function countingFetch(status = 200): { fetch: typeof fetch; calls: string[] } {
+    const calls: string[] = [];
+    return {
+      calls,
+      fetch: (async (input: unknown) => {
+        calls.push(String(input));
+        return res(status);
+      }) as unknown as typeof fetch,
+    };
+  }
+
+  for (const choice of ["gibs", "cloudless"] as const) {
+    it(`stored ${choice} returns immediately: no probe, no persist, even on probe-ok`, async () => {
+      const storage = recordingStorage({ "radar.basemap": choice });
+      const f = countingFetch();
+      expect(await resolveBasemap(f.fetch, storage)).toBe(choice);
+      expect(f.calls).toEqual([]);
+      expect(storage.writes).toEqual([]);
+    });
+    it(`stored ${choice} replays untouched on a network failure`, async () => {
+      const storage = recordingStorage({ "radar.basemap": choice });
+      expect(await resolveBasemap(throwingFetch(), storage)).toBe(choice);
+      expect(storage.writes).toEqual([]);
+    });
+  }
+
+  it("a non-satellite stored value still runs the probe exactly once", async () => {
+    const f = countingFetch();
+    expect(await resolveBasemap(f.fetch, recordingStorage({ "radar.basemap": "openfreemap" }))).toBe("carto");
+    expect(f.calls).toEqual(["/tiles/probe"]);
+  });
+});
+
+// Wave 14 §B/§C: satellite styles ride the server's source-namespaced local
+// routes (server/tilecache.ts sibling) — relative URLs, keyless, no
+// third-party host at runtime (spec R10).
+describe("gibsStyle / cloudlessStyle", () => {
+  it("gibs carries the date segment and z9 jpg settings", () => {
+    const s = gibsStyle("2026-11-30");
+    const src = s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>;
+    expect(src.type).toBe("raster");
+    expect(src.tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
+    expect(gibsTilesUrl("2026-01-05")).toBe("/tiles/gibs/2026-01-05/{z}/{x}/{y}.jpg");
+    expect(src.maxzoom).toBe(9); // GIBS GoogleMapsCompatible_Level9
+    expect(src.tileSize).toBe(256);
+    expect(String(src.attribution)).toContain("NASA GIBS");
+    const layer = s.layers?.[0] as Record<string, unknown>;
+    expect(layer.id).toBe(SAT_LAYER_ID);
+    expect(layer.type).toBe("raster");
+    expect(layer.source).toBe(SAT_SOURCE_ID);
+    expect(s.glyphs).toContain("{fontstack}/{range}.pbf");
+  });
+
+  it("cloudless is undated, z14, with the verbatim EOX attribution", () => {
+    const s = cloudlessStyle();
+    const src = s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>;
+    expect(src.tiles).toEqual([cloudlessTilesUrl()]);
+    expect(cloudlessTilesUrl()).toBe("/tiles/cloudless/{z}/{x}/{y}.jpg");
+    expect((src.tiles as string[])[0]).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    expect(src.maxzoom).toBe(14);
+    expect(src.tileSize).toBe(256);
+    const attr = String(src.attribution);
+    expect(attr).toContain("Sentinel-2 cloudless");
+    expect(attr).toContain("EOX IT Services GmbH");
+    expect(attr).toContain("Contains modified Copernicus Sentinel data 2025");
+  });
+
+  it("neither builder reaches a third-party host or carries a key", () => {
+    for (const s of [gibsStyle("2026-11-30"), cloudlessStyle()]) {
+      const json = JSON.stringify(s);
+      expect(json).not.toContain("nasa");
+      expect(json).not.toContain("eox");
+      expect(json).not.toContain("http://");
+      expect(json).not.toContain("?");
+    }
+    // Attribution strings may carry display hosts, tile URLs may not:
+    const tiles = [gibsStyle("2026-11-30"), cloudlessStyle()].map(
+      (s) => (s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>).tiles as string[],
+    );
+    for (const t of tiles) for (const u of t) expect(u.startsWith("/tiles/")).toBe(true);
+  });
+});
+
+describe("satelliteStyle — blend stack (spec §C)", () => {
+  it("blend 100 is pure satellite: no carto beneath", () => {
+    const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 100 });
+    expect(s.sources?.carto).toBeUndefined();
+    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
+  });
+
+  it("blend < 100 stacks the satellite over a carto base at raster-opacity", () => {
+    const s = satelliteStyle("cloudless", { date: "2026-11-30", blend: 60 });
+    expect(s.layers?.map((l) => l.id)).toEqual(["carto", SAT_LAYER_ID]);
+    expect(s.sources?.carto).toEqual(cartoStyle().sources?.carto);
+    const layer = s.layers?.[1] as unknown as Record<string, Record<string, number>>;
+    expect(layer.paint["raster-opacity"]).toBe(0.6);
+  });
+
+  it("no carto beneath when carto is unavailable", () => {
+    const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 40, cartoAvailable: false });
+    expect(s.sources?.carto).toBeUndefined();
+    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
+  });
+});
+
+// Live-swap path (plan T2, no full setStyle): remove the basemap layers +
+// sources, add the new ones anchored under the lowest overlay layer; a date
+// change re-adds the satellite source so maplibre refetches every tile URL.
+type StubOp = string;
+
+class MapStub {
+  sources = new Map<string, Record<string, unknown>>();
+  layers = new Map<string, Record<string, unknown>>();
+  ops: StubOp[] = [];
+  constructor(initial: Array<[string, "source" | "layer"]> = []) {
+    for (const [id, kind] of initial) {
+      if (kind === "layer") this.layers.set(id, { id });
+      else this.sources.set(id, { id });
+    }
+  }
+  getSource(id: string) {
+    return this.sources.get(id);
+  }
+  getLayer(id: string) {
+    return this.layers.get(id);
+  }
+  addSource(id: string, source: Record<string, unknown>) {
+    this.ops.push(`addSource:${id}`);
+    this.sources.set(id, source);
+  }
+  removeSource(id: string) {
+    this.ops.push(`removeSource:${id}`);
+    this.sources.delete(id);
+  }
+  addLayer(layer: Record<string, unknown>, beforeId?: string) {
+    this.ops.push(`addLayer:${layer.id}${beforeId ? `<${beforeId}` : ""}`);
+    this.layers.set(String(layer.id), layer);
+  }
+  removeLayer(id: string) {
+    this.ops.push(`removeLayer:${id}`);
+    this.layers.delete(id);
+  }
+  setPaintProperty(id: string, name: string, value: unknown) {
+    this.ops.push(`paint:${id}:${name}=${String(value)}`);
+  }
+}
+
+describe("applyBasemap — remove+add swap", () => {
+  it("carto → gibs swaps the source and anchors under the craft layers", () => {
+    const map = new MapStub([
+      ["carto", "source"],
+      ["carto", "layer"],
+      ["craft-icons", "layer"],
+    ]);
+    applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
+    expect(map.sources.get("carto")).toBeUndefined();
+    const src = map.getSource(SAT_SOURCE_ID)!;
+    expect((src as Record<string, unknown>).tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
+    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<craft-icons`);
+    // No blend stack at 100: carto stays gone.
+    expect(map.getSource("carto")).toBeUndefined();
+  });
+
+  it("a date change removes and re-adds the satellite source with the new date", () => {
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.sources.set(SAT_SOURCE_ID, { tiles: ["/tiles/gibs/2026-11-29/{z}/{x}/{y}.jpg"] });
+    applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
+    expect(map.ops).toContain(`removeSource:${SAT_SOURCE_ID}`);
+    expect((map.getSource(SAT_SOURCE_ID)!).tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
+  });
+
+  it("blend < 100 re-adds carto beneath when available, never when not", () => {
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.sources.set(SAT_SOURCE_ID, {});
+    applyBasemap(map, "cloudless", { date: "2026-11-30", blend: 75, cartoAvailable: true });
+    expect(map.getSource("carto")).toBeDefined();
+    expect(map.ops.indexOf("addLayer:carto") ).toBeLessThan(
+      map.ops.findIndex((o) => o === `addLayer:${SAT_LAYER_ID}` || o.startsWith(`addLayer:${SAT_LAYER_ID}<`)),
+    );
+    const map2 = new MapStub();
+    map2.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map2.sources.set(SAT_SOURCE_ID, {});
+    applyBasemap(map2, "cloudless", { date: "2026-11-30", blend: 75, cartoAvailable: false });
+    expect(map2.getSource("carto")).toBeUndefined();
+  });
+
+  it("satellite → carto clears the satellite source", () => {
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.sources.set(SAT_SOURCE_ID, {});
+    applyBasemap(map, "carto", { date: "2026-11-30", blend: 50 });
+    expect(map.getSource(SAT_SOURCE_ID)).toBeUndefined();
+    expect(map.layers.get(SAT_LAYER_ID)).toBeUndefined();
+    expect(map.getSource("carto")).toBeDefined();
+  });
+
+  it("no anchor layer yet (early swap) still adds, unanchored", () => {
+    const map = new MapStub();
+    applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
+    expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}`);
+  });
+});
+
+describe("setSatelliteBlend — opacity setter path", () => {
+  const satMap = () => {
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.sources.set(SAT_SOURCE_ID, {});
+    return map;
+  };
+
+  it("drives raster-opacity on the stable satellite layer id", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 42);
+    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=0.42`);
+    setSatelliteBlend(map, 100);
+    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=1`);
+  });
+
+  it("is a no-op while the satellite layer is absent", () => {
+    const map = new MapStub();
+    setSatelliteBlend(map, 50);
+    expect(map.ops).toEqual([]);
+  });
+
+  it("crossing below 100 adds carto beneath once; back to 100 removes it", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 80);
+    expect(map.getSource("carto")).toBeDefined();
+    map.ops.length = 0;
+    setSatelliteBlend(map, 70); // still beneath: no second add
+    expect(map.ops.filter((o) => o === "addSource:carto")).toEqual([]);
+    setSatelliteBlend(map, 100);
+    expect(map.getSource("carto")).toBeUndefined();
+    expect(map.layers.get("carto")).toBeUndefined();
+  });
+
+  it("never adds the carto base when carto is unavailable", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 30, false);
+    expect(map.getSource("carto")).toBeUndefined();
+    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=0.3`);
   });
 });

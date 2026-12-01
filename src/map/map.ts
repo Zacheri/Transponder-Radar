@@ -1,15 +1,31 @@
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { OPENFREEMAP_STYLE_URL, cartoStyle, resolveBasemap } from "./basemap.js";
+import {
+  OPENFREEMAP_STYLE_URL,
+  cartoStyle,
+  resolveBasemap,
+  satelliteStyle,
+} from "./basemap.js";
 import { applyStoredProjection, createMapControls } from "./controls.js";
+import { loadSatelliteBlend, loadSatelliteDate } from "../data/basemap-cfg.js";
+import type { BasemapChoice } from "../data/basemap-cfg.js";
 import { loadProjection } from "../data/projection-cfg.js";
 
-export async function createMap(container: HTMLElement): Promise<maplibregl.Map> {
+/**
+ * Boots on the resolved basemap: the probe matrix for carto/openfreemap,
+ * a stored satellite choice untouched (see resolveBasemap). The resolved
+ * choice travels back to main — it seeds the Map display drawer and carries
+ * the only carto-availability signal the blend stack has.
+ */
+export async function createMap(
+  container: HTMLElement,
+): Promise<{ map: maplibregl.Map; basemap: BasemapChoice }> {
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
   // inconclusive probes (offline reloads keep using the tile cache).
   const choice = await resolveBasemap();
-  const inline = choice === "carto";
+  const inline = choice !== "openfreemap";
+  const projection = { type: loadProjection(localStorage) };
   // MapOptions still has no `projection` in 5.24.1, but an inline style
   // object does — and unlike 4.7.1, which silently ignored it, v5
   // honors it: the Carto basemap is built locally, so carrying the
@@ -18,9 +34,22 @@ export async function createMap(container: HTMLElement): Promise<maplibregl.Map>
   // itself (it carries no projection of its own, verified 2026-11-27);
   // applyStoredProjection then applies the stored wish with one
   // in-place setProjection after the first load.
-  const style = inline
-    ? { ...cartoStyle(), projection: { type: loadProjection(localStorage) } }
-    : OPENFREEMAP_STYLE_URL;
+  let style: string | maplibregl.StyleSpecification;
+  if (choice === "carto") style = { ...cartoStyle(), projection };
+  else if (choice === "openfreemap") style = OPENFREEMAP_STYLE_URL;
+  else {
+    // Satellite boot (wave 14 §C): radar.satelliteDate/Blend restore
+    // (corrupt → today / 100). Whether carto could deliver is unknown here —
+    // the probe was rightly skipped — so the stack assumes it can; the
+    // ruling lives on main's cartoAvailable.
+    style = {
+      ...satelliteStyle(choice, {
+        date: loadSatelliteDate(localStorage),
+        blend: loadSatelliteBlend(localStorage),
+      }),
+      projection,
+    };
+  }
   const map = new maplibregl.Map({
     container,
     style,
@@ -34,5 +63,5 @@ export async function createMap(container: HTMLElement): Promise<maplibregl.Map>
   map.addControl(createMapControls(), "top-right");
   map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
   if (!inline) applyStoredProjection(map, localStorage);
-  return map;
+  return { map, basemap: choice };
 }

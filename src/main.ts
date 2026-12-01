@@ -27,6 +27,15 @@ import type { AirKind, Craft, CraftKind } from "../shared/craft.js";
 import { greatCircle, destinationPoint } from "../shared/geo.js";
 import type { LonLat } from "../shared/geo.js";
 import { effectiveColor, loadIconColors, saveIconColors, setKindColor, type IconColorState } from "./data/icon-colors.js";
+import {
+  loadSatelliteBlend,
+  loadSatelliteDate,
+  normalizeSatelliteDate,
+  saveBasemap,
+  saveSatelliteBlend,
+  saveSatelliteDate,
+} from "./data/basemap-cfg.js";
+import { applyBasemap, setSatelliteBlend } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -57,7 +66,19 @@ import { createBrowserTx } from "./data/browser-tx.js";
 const container = document.getElementById("map");
 if (!container) throw new Error("#map missing");
 
-const map = await createMap(container);
+const boot = await createMap(container);
+const map = boot.map;
+// Map display (spec 2026-11-30 §C): main owns the persisted basemap/date/
+// blend trio; the drawer only edits. The resolved boot choice is the only
+// carto-availability signal there is (no status field): an openfreemap boot
+// means the last definitive probe said no carto → blend stack disabled (§F4).
+// A satellite boot skipped the probe and assumes carto works — worst case
+// the blend shows the dark base under the satellite, which is the blend's
+// intended look anyway.
+const cartoAvailable = boot.basemap !== "openfreemap";
+let basemapChoice = boot.basemap;
+let satelliteDate = loadSatelliteDate(localStorage);
+let satelliteBlend = loadSatelliteBlend(localStorage);
 const store = new ClientStore();
 const infoCache = new Map<string, AircraftInfo | null>();
 // Flight-context caches for the panel's read-through hooks (infoCache idiom).
@@ -175,6 +196,38 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     refreshZonesSend();
   },
   kindColor: (k) => iconColorFor(k),
+  // Map display (spec 2026-11-30 §C). Refresh path: applyBasemap removes and
+  // re-adds the raster source/layers anchored under craft-icons — no full
+  // setStyle (repo rule); maplibre re-refs the local tile URLs on the swap.
+  // openfreemap is the exception: it's a vector style URL with nothing local
+  // to swap, so the choice persists and the reload boots onto it.
+  basemapInitial: basemapChoice,
+  onBasemapChange: (c) => {
+    basemapChoice = c;
+    saveBasemap(c, localStorage);
+    if (c === "openfreemap") {
+      location.reload();
+      return;
+    }
+    applyBasemap(map, c, { date: satelliteDate, blend: satelliteBlend, cartoAvailable });
+  },
+  satelliteDateInitial: satelliteDate,
+  onSatelliteDate: (iso) => {
+    satelliteDate = normalizeSatelliteDate(iso); // corrupt → today
+    saveSatelliteDate(satelliteDate, localStorage);
+    settingsUi.setSatelliteDate(satelliteDate);
+    // The date rides the tile URL: re-apply the source so every tile refetches.
+    if (basemapChoice === "gibs") {
+      applyBasemap(map, "gibs", { date: satelliteDate, blend: satelliteBlend, cartoAvailable });
+    }
+  },
+  blendInitial: satelliteBlend,
+  onBlend: (v) => {
+    satelliteBlend = v;
+    saveSatelliteBlend(v, localStorage);
+    setSatelliteBlend(map, v, cartoAvailable);
+  },
+  cartoAvailable,
 });
 settingsUi.setRegions(regions);
 

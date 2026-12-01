@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { loadBasemap, saveBasemap } from "../src/data/basemap-cfg.js";
+import {
+  loadBasemap,
+  saveBasemap,
+  isValidIsoDate,
+  normalizeSatelliteDate,
+  shiftIsoDate,
+  todayIso,
+  loadSatelliteDate,
+  saveSatelliteDate,
+  loadSatelliteBlend,
+  saveSatelliteBlend,
+} from "../src/data/basemap-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 // radar.basemap (fix wave 2026-11-28): the last DEFINITIVE basemap choice,
@@ -24,11 +35,15 @@ function throwingStorage(): StorageLike {
 }
 
 describe("loadBasemap", () => {
-  it("only the two choices parse; absent/corrupt yield null", () => {
+  // Wave 14 §C: the key grew from the two probe-matrix values to four; the
+  // satellite values are explicit user choices. Old stored values stay valid
+  // (migration = the parser simply accepts more), corrupt stays null.
+  it("all four choices parse; absent/corrupt yield null", () => {
     expect(loadBasemap(stubStorage())).toBeNull();
-    expect(loadBasemap(stubStorage({ "radar.basemap": "carto" }))).toBe("carto");
-    expect(loadBasemap(stubStorage({ "radar.basemap": "openfreemap" }))).toBe("openfreemap");
-    for (const raw of ["", "CARTO", "carto ", "Carto", "banana", "{}", "null"]) {
+    for (const v of ["carto", "openfreemap", "gibs", "cloudless"]) {
+      expect(loadBasemap(stubStorage({ "radar.basemap": v }))).toBe(v);
+    }
+    for (const raw of ["", "CARTO", "carto ", "Carto", "banana", "{}", "null", "GIBS", "satellite"]) {
       expect(loadBasemap(stubStorage({ "radar.basemap": raw }))).toBeNull();
     }
   });
@@ -38,16 +53,86 @@ describe("loadBasemap", () => {
 });
 
 describe("saveBasemap", () => {
-  it("round-trips both values under radar.basemap", () => {
+  it("round-trips all four values under radar.basemap", () => {
     const s = stubStorage();
-    saveBasemap("carto", s);
-    expect(s.map.get("radar.basemap")).toBe("carto");
-    expect(loadBasemap(s)).toBe("carto");
-    saveBasemap("openfreemap", s);
-    expect(s.map.get("radar.basemap")).toBe("openfreemap");
-    expect(loadBasemap(s)).toBe("openfreemap");
+    for (const v of ["carto", "openfreemap", "gibs", "cloudless"] as const) {
+      saveBasemap(v, s);
+      expect(s.map.get("radar.basemap")).toBe(v);
+      expect(loadBasemap(s)).toBe(v);
+    }
   });
   it("a throwing storage does not throw", () => {
     expect(() => saveBasemap("carto", throwingStorage())).not.toThrow();
+  });
+});
+
+// Wave 14 §C: radar.satelliteDate (ISO YYYY-MM-DD, corrupt → today) and
+// radar.satelliteBlend (int 0–100, default 100). The date is a SETTING, not
+// the craft timeline (spec §D — deliberately not coupled).
+describe("satellite date", () => {
+  const now = new Date(2026, 10, 30); // local Nov 30 2026
+
+  it("todayIso formats the local date, zero-padded", () => {
+    expect(todayIso(now)).toBe("2026-11-30");
+    expect(todayIso(new Date(2026, 0, 5))).toBe("2026-01-05");
+  });
+
+  it("isValidIsoDate takes real dates only", () => {
+    expect(isValidIsoDate("2026-11-30")).toBe(true);
+    expect(isValidIsoDate("2024-02-29")).toBe(true);
+    for (const bad of ["", "  ", "2026-11-3", "26-11-30", "2026-11-31", "2026-02-30", "banana", "2026-11-30T00:00"]) {
+      expect(isValidIsoDate(bad)).toBe(false);
+    }
+  });
+
+  it("shiftIsoDate walks days across month, year and leap boundaries", () => {
+    expect(shiftIsoDate("2026-03-01", -1)).toBe("2026-02-28");
+    expect(shiftIsoDate("2026-01-01", -1)).toBe("2025-12-31");
+    expect(shiftIsoDate("2026-12-31", 1)).toBe("2027-01-01");
+    expect(shiftIsoDate("2024-02-28", 1)).toBe("2024-02-29");
+    expect(shiftIsoDate("2024-02-29", 1)).toBe("2024-03-01");
+    expect(shiftIsoDate("2026-04-30", 1)).toBe("2026-05-01");
+    expect(shiftIsoDate("2026-11-30", -30)).toBe("2026-10-31");
+    // Corrupt input self-heals to today rather than throwing.
+    expect(shiftIsoDate("garbage", 1, now)).toBe("2026-11-30");
+  });
+
+  it("normalizeSatelliteDate passes valid dates and heals the rest to today", () => {
+    expect(normalizeSatelliteDate("2026-11-30", now)).toBe("2026-11-30");
+    for (const bad of ["", "banana", "2026-13-01", "2026-2-3", null, undefined]) {
+      expect(normalizeSatelliteDate(bad, now)).toBe("2026-11-30");
+    }
+  });
+
+  it("load/save round-trips; absent or corrupt yields today", () => {
+    const s = stubStorage({ "radar.satelliteDate": "2026-11-02" });
+    expect(loadSatelliteDate(s, now)).toBe("2026-11-02");
+    saveSatelliteDate("2026-11-03", s);
+    expect(s.map.get("radar.satelliteDate")).toBe("2026-11-03");
+    expect(loadSatelliteDate(stubStorage(), now)).toBe("2026-11-30");
+    expect(loadSatelliteDate(stubStorage({ "radar.satelliteDate": "not-a-date" }), now)).toBe("2026-11-30");
+    expect(() => saveSatelliteDate("2026-11-03", throwingStorage())).not.toThrow();
+    expect(loadSatelliteDate(throwingStorage(), now)).toBe("2026-11-30");
+  });
+});
+
+describe("satellite blend", () => {
+  it("absent/corrupt yields the 100 default; finite values round and clamp", () => {
+    expect(loadSatelliteBlend(stubStorage())).toBe(100);
+    expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": "42" }))).toBe(42);
+    expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": "0" }))).toBe(0);
+    expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": "42.6" }))).toBe(43);
+    expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": "150" }))).toBe(100);
+    expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": "-5" }))).toBe(0);
+    for (const raw of ["", " ", "abc", "{}"]) {
+      expect(loadSatelliteBlend(stubStorage({ "radar.satelliteBlend": raw }))).toBe(100);
+    }
+  });
+  it("save round-trips under radar.satelliteBlend and survives a throwing storage", () => {
+    const s = stubStorage();
+    saveSatelliteBlend(65, s);
+    expect(s.map.get("radar.satelliteBlend")).toBe("65");
+    expect(loadSatelliteBlend(s)).toBe(65);
+    expect(() => saveSatelliteBlend(50, throwingStorage())).not.toThrow();
   });
 });

@@ -710,6 +710,24 @@ body {
   width: 90px;
   accent-color: var(--accent);
 }
+/* Map display group (spec 2026-11-30 §C): the basemap select joins the
+   stand-down select (no custom styling); the satellite date keeps its dark
+   scheme and compact arrows. */
+.settings-basemap-select {
+  flex: none;
+  max-width: 148px;
+  font-size: 12px;
+}
+.settings-row input[type="date"] {
+  flex: none;
+  width: 112px;
+  font-size: 12px;
+  color-scheme: dark;
+}
+.settings-date-btn {
+  padding: 0 6px;
+  line-height: 1.4;
+}
 .settings-unit,
 .settings-value {
   flex: none;
