@@ -33,7 +33,7 @@ import { resolveAirIcon } from "./icons.js";
 import { IconPack } from "./iconpack.js";
 import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
-import { createTileCache, registerTileRoutes, type TileCache } from "./tilecache.js";
+import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
 
@@ -248,14 +248,15 @@ export async function buildApp(deps: ServerDeps = {}) {
   // Flight-context services live beside settings.json so tests that pass a
   // tmp settingsFile never touch the live data/ dir.
   const dataBase = dirname(settingsFile);
-  // Offline basemap tiles (wave 13 §B): the browser fetches /tiles/*, upstream
-  // Carto is fetched once and cached under dataBase/tiles. Key stays server-side.
+  // Offline basemap tiles (wave 13 §B, wave 14 §A/§B): the browser fetches
+  // /tiles/*, upstream (keyed Carto + keyless GIBS/cloudless) is fetched once
+  // and cached under dataBase/tiles. Keys stay server-side.
   const tiles: TileCache | null =
     deps.tileCache === undefined
       ? createTileCache({
           dir: join(dataBase, "tiles"),
+          sources: defaultSources(config.CARTO_API_KEY),
           fetchImpl,
-          key: config.CARTO_API_KEY,
           maxBytes: config.TILE_CACHE_MAX_BYTES,
           log,
           traffic,

@@ -1,20 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
+  cartoSource,
+  cloudlessSource,
   createTileCache,
+  defaultSources,
+  gibsSource,
   registerTileRoutes,
   type TileCache,
   type TileCacheOpts,
 } from "../server/tilecache.js";
 import { waitFor } from "./util.js";
 
-// Wave 13 §B route matrix: shape → key → cache → upstream validation order,
-// store-only-200-image/png, atime-LRU evict-to-cap, and the two-tile
-// byte-compare probe (the placeholder detection moved from the browser).
-// Everything offline: the upstream CDN is always the stubbed fetchImpl.
+// Wave 13 §B route matrix (shape → key → cache → upstream validation order,
+// store-only-200 image bytes, atime-LRU evict-to-cap, the two-tile
+// byte-compare probe) — plus wave 14 §A/§B: the source registry (carto/gibs/
+// cloudless), the namespaced route `GET /tiles/<source>/[<date>/]<z>/<x>/<y>.
+// <ext>` with the legacy flat route intact, per-source probe semantics, and
+// legacy flat-file adoption (index-level alias, no on-disk migration).
+// Everything offline: upstreams are always the stubbed fetchImpl.
 
 const dirs: string[] = [];
 
@@ -78,9 +85,10 @@ function throwingFetch(): typeof fetch {
 
 let tick = 0; // injected `now`: a strict counter makes atime order explicit
 
-function makeCache(opts: Partial<TileCacheOpts> & { dir: string }): TileCache {
+function makeCache(opts: Partial<Omit<TileCacheOpts, "sources">> & { dir: string; key?: string }): TileCache {
   tick = 0;
-  return createTileCache({ key: "test-key", now: () => ++tick, ...opts });
+  const { key = "test-key", ...rest } = opts;
+  return createTileCache({ sources: defaultSources(key), now: () => ++tick, ...rest });
 }
 
 async function serve(cache: TileCache): Promise<FastifyInstance> {
@@ -104,7 +112,7 @@ describe("GET /tiles/:z/:x/:y.png — hit, miss, store", () => {
     expect(res.headers["cache-control"]).toBe("public, max-age=86400");
     expect(res.headers["content-type"]).toContain("image/png");
     expect(urls).toEqual(["https://basemaps.cartocdn.com/dark_all/3/4/2@2x.png?key=test-key"]);
-    expect(new Uint8Array(await readFile(join(dir, "3", "4", "2.png")))).toEqual(png(1));
+    expect(new Uint8Array(await readFile(join(dir, "carto", "static", "3", "4", "2.png")))).toEqual(png(1));
 
     const again = await app.inject({ method: "GET", url: "/tiles/3/4/2.png" });
     expect(again.statusCode).toBe(200);
@@ -179,17 +187,20 @@ describe("concurrent stores of the same tile (unique tmp names)", () => {
     const cache = makeCache({ dir, fetchImpl, log: (m) => logs.push(m) });
     await cache.init();
 
-    const [a, b] = await Promise.all([cache.tile("3", "1", "1"), cache.tile("3", "1", "1")]);
+    const [a, b] = await Promise.all([
+      cache.tile("carto", undefined, "3", "1", "1", "png"),
+      cache.tile("carto", undefined, "3", "1", "1", "png"),
+    ]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
     expect(logs.join("\n")).not.toContain("store failed"); // no ENOENT loser
 
     // The promoted file is one of the two bodies whole, never a tear of both.
-    const disk = await readFile(join(dir, "3", "1", "1.png"));
+    const disk = await readFile(join(dir, "carto", "static", "3", "1", "1.png"));
     const intact = Buffer.compare(disk, Buffer.from(png(1, 40))) === 0 || Buffer.compare(disk, Buffer.from(png(2, 60))) === 0;
     expect(intact).toBe(true);
 
-    const files = await readdir(join(dir, "3", "1"));
+    const files = await readdir(join(dir, "carto", "static", "3", "1"));
     expect(files.filter((f) => f !== "1.png")).toEqual([]); // no tmp strays
   });
 });
@@ -277,7 +288,7 @@ describe("GET /tiles/:z/:x/:y.png — upstream failures", () => {
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: "/tiles/2/1/0.png" });
     expect(res.statusCode).toBe(502);
-    expect(await existsFile(join(dir, "2", "1", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "2", "1", "0.png"))).toBe(false);
     await app.close();
   });
 
@@ -289,7 +300,7 @@ describe("GET /tiles/:z/:x/:y.png — upstream failures", () => {
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: "/tiles/2/0/1.png" });
     expect(res.statusCode).toBe(502);
-    expect(await existsFile(join(dir, "2", "0", "1.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "2", "0", "1.png"))).toBe(false);
     await app.close();
   });
 
@@ -305,7 +316,7 @@ describe("GET /tiles/:z/:x/:y.png — upstream failures", () => {
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: "/tiles/2/2/2.png" });
     expect(res.statusCode).toBe(502);
-    expect(await existsFile(join(dir, "2", "2", "2.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "2", "2", "2.png"))).toBe(false);
     await app.close();
   });
 });
@@ -328,13 +339,13 @@ describe("atime-LRU eviction", () => {
     await get(COORDS[0]); // touch-on-hit: 1/0/0 becomes the most recent
     expect((await get(COORDS[3])).statusCode).toBe(200); // 4th tile evicts 1/0/1
     expect(cache.status()).toMatchObject({ bytes: 120, files: 3 });
-    expect(await existsFile(join(dir, "1", "0", "1.png"))).toBe(false);
-    expect(await existsFile(join(dir, "1", "0", "0.png"))).toBe(true);
+    expect(await existsFile(join(dir, "carto", "static", "1", "0", "1.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "1", "0", "0.png"))).toBe(true);
 
     expect((await get(COORDS[4])).statusCode).toBe(200); // evicts 1/1/0 next
     expect(cache.status()).toMatchObject({ bytes: 120, files: 3 });
-    expect(await existsFile(join(dir, "1", "1", "0.png"))).toBe(false);
-    expect(await existsFile(join(dir, "1", "0", "0.png"))).toBe(true);
+    expect(await existsFile(join(dir, "carto", "static", "1", "1", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "1", "0", "0.png"))).toBe(true);
     await app.close();
   });
 
@@ -346,7 +357,7 @@ describe("atime-LRU eviction", () => {
     const app = await serve(cache);
     expect((await app.inject({ method: "GET", url: "/tiles/0/0/0.png" })).statusCode).toBe(200);
     expect(cache.status()).toMatchObject({ bytes: 40, files: 1 });
-    expect(await existsFile(join(dir, "0", "0", "0.png"))).toBe(true);
+    expect(await existsFile(join(dir, "carto", "static", "0", "0", "0.png"))).toBe(true);
     await app.close();
   });
 
@@ -356,8 +367,7 @@ describe("atime-LRU eviction", () => {
     await mkdir(join(dir, "4", "1"), { recursive: true });
     await writeFile(join(dir, "4", "0", "0.png"), png(1)); // older atime
     await writeFile(join(dir, "4", "1", "0.png"), png(2)); // newer atime
-    const base = new Date(Date.now() - 60_000).getTime();
-    const { utimes } = await import("node:fs/promises");
+    const base = Math.floor((Date.now() - 60_000) / 1000); // utimes takes SECONDS
     await utimes(join(dir, "4", "0", "0.png"), base, base);
     await utimes(join(dir, "4", "1", "0.png"), base + 1, base + 1);
     const { fetchImpl } = upstream(() => ({ ok: true, body: png(9) }));
@@ -567,13 +577,13 @@ describe("failed stores leave no tmp strays", () => {
     const cache = makeCache({ dir, fetchImpl, log: (m) => logs.push(m) });
     await cache.init();
     // A directory sitting at the cache path makes every rename into it fail.
-    await mkdir(join(dir, "3", "1", "1.png"), { recursive: true });
-    const res = await cache.tile("3", "1", "1");
+    await mkdir(join(dir, "carto", "static", "3", "1", "1.png"), { recursive: true });
+    const res = await cache.tile("carto", undefined, "3", "1", "1", "png");
     // A failed store still serves the freshly fetched bytes...
     expect(res.status).toBe(200);
     expect(logs.some((l) => l.includes("store failed"))).toBe(true);
     // ...but must not leave the unique tmp behind.
-    const left = await readdir(join(dir, "3", "1"));
+    const left = await readdir(join(dir, "carto", "static", "3", "1"));
     expect(left).toEqual(["1.png"]); // no *.tmp-* residue
   });
 });
@@ -592,12 +602,540 @@ describe("zero-byte cache entries are misses", () => {
       };
     }) as unknown as typeof fetch;
     const cache = makeCache({ dir, fetchImpl, log: () => {} });
-    await mkdir(join(dir, "4", "2"), { recursive: true });
-    await writeFile(join(dir, "4", "2", "3.png"), Buffer.alloc(0)); // crash residue
+    await mkdir(join(dir, "carto", "static", "4", "2"), { recursive: true });
+    await writeFile(join(dir, "carto", "static", "4", "2", "3.png"), Buffer.alloc(0)); // crash residue
     await cache.init();
-    const res = await cache.tile("4", "2", "3");
+    const res = await cache.tile("carto", undefined, "4", "2", "3", "png");
     expect(res.status).toBe(200);
     expect(calls).toBe(1); // refetched, not served empty
     if (res.status === 200) expect(res.body.length).toBeGreaterThan(0);
+  });
+});
+
+describe("GET /tiles/:source/... — the source registry", () => {
+  it("serves carto through the namespaced route with the legacy upstream URL and layout", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    const res = await app.inject({ method: "GET", url: "/tiles/carto/3/4/2.png" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("image/png");
+    expect(urls).toEqual(["https://basemaps.cartocdn.com/dark_all/3/4/2@2x.png?key=test-key"]);
+    expect(new Uint8Array(await readFile(join(dir, "carto", "static", "3", "4", "2.png")))).toEqual(png(1));
+    await app.close();
+  });
+
+  it("the legacy and namespaced spellings share one cache entry", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    expect((await app.inject({ method: "GET", url: "/tiles/3/4/2.png" })).statusCode).toBe(200);
+    const again = await app.inject({ method: "GET", url: "/tiles/carto/3/4/2.png" });
+    expect(again.statusCode).toBe(200);
+    expect(urls).toHaveLength(1); // the namespaced hit found the carto entry
+    expect(cache.status().files).toBe(1);
+    await app.close();
+  });
+
+  it("404s an unknown source (dated or undated) without fetching", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    for (const url of ["/tiles/nosuch/1/0/0.jpg", "/tiles/nosuch/2026-11-30/1/0/0.jpg"]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(404);
+    }
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("shape 400 still beats the unknown-source 404", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/nosuch/a/0/0.jpg" });
+    expect(res.statusCode).toBe(400);
+    await app.close();
+  });
+
+  it("404s a wrong extension — never sniffed, upstream never asked", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    for (const url of [
+      "/tiles/gibs/2026-11-30/1/0/0.png", // gibs is jpg
+      "/tiles/carto/0/0/0.jpg", // carto is png
+      "/tiles/cloudless/1/0/0.png", // cloudless is jpg
+    ]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(404);
+    }
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("400s an extensionless or malformed yfile segment", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    for (const url of ["/tiles/carto/1/0/0", "/tiles/carto/1/0/x.png", "/tiles/carto/1/0/0."]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("the key gate is per source: a keyless carto still answers gibs and cloudless", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl, key: "" });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/carto/0/0/0.png" })).statusCode).toBe(503);
+    expect((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/tiles/cloudless/1/0/0.jpg" })).statusCode).toBe(200);
+    await app.close();
+  });
+});
+
+describe("GET /tiles/gibs/:date/... — dated true color", () => {
+  const URL_TODAY = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/2026-11-30/GoogleMapsCompatible_Level9";
+
+  it("builds the researched epsg3857 URL with row before col (TMS order)", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    // z=2, x=1, y=0 → the template's {row}/{col} is 0/1 — a swapped pair here
+    // would silently fetch the wrong tile forever.
+    const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/2/1/0.jpg" });
+    expect(res.statusCode).toBe(200);
+    expect(urls).toEqual([`${URL_TODAY}/2/0/1.jpg`]);
+    expect(res.headers["content-type"]).toContain("image/jpeg");
+    expect(new Uint8Array(await readFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5));
+    await app.close();
+  });
+
+  it("serves jpg tiles back with the source content-type and cache headers", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
+    expect(res.headers["cache-control"]).toBe("public, max-age=86400");
+    const again = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
+    expect(new Uint8Array(again.rawPayload)).toEqual(png(5));
+    await app.close();
+  });
+
+  it("502s and stores nothing when a jpg source answers a non-jpeg type", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/png", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
+    expect(res.statusCode).toBe(502);
+    expect(await existsFile(join(dir, "gibs", "2026-11-30", "1", "0", "0.jpg"))).toBe(false);
+    await app.close();
+  });
+
+  it("enforces z<=9 server-side: z9 answers, z10+ 404s without an upstream hit", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/9/0/0.jpg" })).statusCode).toBe(200);
+    for (const url of ["/tiles/gibs/2026-11-30/10/0/0.jpg", "/tiles/gibs/2026-11-30/19/0/0.jpg"]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(404);
+    }
+    expect(urls).toHaveLength(1); // the maxzoom 404s never reached upstream
+    await app.close();
+  });
+
+  const badDates = [
+    "/tiles/gibs/1/0/0.jpg", // dated source, no date segment
+    "/tiles/gibs/31-11-2026/1/0/0.jpg",
+    "/tiles/gibs/2026-2-30/1/0/0.jpg",
+    "/tiles/gibs/2026-02-30/1/0/0.jpg", // regex-shaped but not a real date
+    "/tiles/gibs/today/1/0/0.jpg",
+    "/tiles/gibs/2026-11-30T00:00:00Z/1/0/0.jpg", // daily layers only
+  ];
+  it.each(badDates)("rejects %s with 400 and no upstream fetch", async (url) => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url });
+    expect(res.statusCode).toBe(400);
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe("GET /tiles/cloudless/... — static Sentinel-2 mosaic", () => {
+  it("builds the researched EOX s2cloudless-2025 URL with row before col", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(6) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    const res = await app.inject({ method: "GET", url: "/tiles/cloudless/2/1/0.jpg" });
+    expect(res.statusCode).toBe(200);
+    expect(urls).toEqual(["https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/2/0/1.jpg"]);
+    expect(new Uint8Array(await readFile(join(dir, "cloudless", "static", "2", "1", "0.jpg")))).toEqual(png(6));
+    await app.close();
+  });
+
+  it("enforces z<=14 server-side (z14 answers, z15 404s without an upstream hit)", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(6) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/cloudless/14/0/0.jpg" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/tiles/cloudless/15/0/0.jpg" })).statusCode).toBe(404);
+    expect(urls).toHaveLength(1);
+    await app.close();
+  });
+
+  it("400s a date segment on a static source", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(6) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/cloudless/2026-11-30/1/0/0.jpg" });
+    expect(res.statusCode).toBe(400);
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("400s a date segment on carto", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/carto/2026-11-30/0/0/0.png" });
+    expect(res.statusCode).toBe(400);
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe("cache isolation across sources and dates", () => {
+  it("the same z/x/y in three spellings is three files, three entries, three bodies", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream((url) => ({
+      ok: true,
+      contentType: url.endsWith(".jpg") ? "image/jpeg" : "image/png",
+      body: png(url.includes("2026-11-29") ? 13 : url.includes("2026-11-30") ? 12 : 11),
+    }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    const carto = await app.inject({ method: "GET", url: "/tiles/7/1/1.png" });
+    const today = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/7/1/1.jpg" });
+    const older = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-29/7/1/1.jpg" });
+    expect(new Uint8Array(carto.rawPayload)).toEqual(png(11));
+    expect(new Uint8Array(today.rawPayload)).toEqual(png(12));
+    expect(new Uint8Array(older.rawPayload)).toEqual(png(13));
+    expect(cache.status()).toMatchObject({ files: 3, bytes: 120 });
+    expect(await existsFile(join(dir, "carto", "static", "7", "1", "1.png"))).toBe(true);
+    expect(await existsFile(join(dir, "gibs", "2026-11-30", "7", "1", "1.jpg"))).toBe(true);
+    expect(await existsFile(join(dir, "gibs", "2026-11-29", "7", "1", "1.jpg"))).toBe(true);
+
+    // Re-hits are cross-contaminated by neither source nor date.
+    expect(new Uint8Array((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-29/7/1/1.jpg" })).rawPayload)).toEqual(png(13));
+    expect(new Uint8Array((await app.inject({ method: "GET", url: "/tiles/7/1/1.png" })).rawPayload)).toEqual(png(11));
+    expect(urls).toHaveLength(3);
+    await app.close();
+  });
+
+  it("all sources share one byte cap", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream((url) => ({
+      ok: true,
+      contentType: url.endsWith(".jpg") ? "image/jpeg" : "image/png",
+      body: png(url.length),
+    }));
+    const cache = makeCache({ dir, fetchImpl, maxBytes: 80 }); // two 40-byte tiles
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/1/0/0.png" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" })).statusCode).toBe(200);
+    expect(cache.status()).toMatchObject({ bytes: 80, files: 2 });
+    expect((await app.inject({ method: "GET", url: "/tiles/cloudless/1/0/1.jpg" })).statusCode).toBe(200);
+    expect(cache.status()).toMatchObject({ bytes: 80, files: 2 }); // the oldest (carto) made room
+    await app.close();
+  });
+});
+
+describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
+  it("serves init-adopted flat files through both the legacy and namespaced route", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "3", "1"), { recursive: true });
+    await writeFile(join(dir, "3", "1", "1.png"), png(1));
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 40 });
+    const app = await serve(cache);
+
+    const viaLegacy = await app.inject({ method: "GET", url: "/tiles/3/1/1.png" });
+    expect(new Uint8Array(viaLegacy.rawPayload)).toEqual(png(1));
+    const viaNamespaced = await app.inject({ method: "GET", url: "/tiles/carto/3/1/1.png" });
+    expect(new Uint8Array(viaNamespaced.rawPayload)).toEqual(png(1));
+    expect(urls).toHaveLength(0); // both spellings hit the adopted file
+    await app.close();
+  });
+
+  it("counts adopted files toward the cap and evicts them from their flat path", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "4", "0"), { recursive: true });
+    await writeFile(join(dir, "4", "0", "0.png"), png(1));
+    const base = Math.floor((Date.now() - 60_000) / 1000); // utimes takes SECONDS
+    await utimes(join(dir, "4", "0", "0.png"), base, base);
+    const { fetchImpl } = upstream(() => ({ ok: true, body: png(2) }));
+    // Wall clock here: the adopted file's atime is a real timestamp, and a
+    // tick-counter `now` would make it look the newest tile on disk.
+    const cache = makeCache({ dir, fetchImpl, maxBytes: 60, now: () => Date.now() }); // adopted 40 + new 40 = 80
+    await cache.init();
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 40 });
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/1/1/1.png" })).statusCode).toBe(200);
+    expect(cache.status()).toMatchObject({ files: 1, bytes: 40 }); // the adopted tile was evicted
+    expect(await existsFile(join(dir, "4", "0", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "1", "1", "1.png"))).toBe(true);
+    await app.close();
+  });
+
+  it("new fetches land in the namespaced layout, never the flat root", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/9/1/0.png" })).statusCode).toBe(200);
+    expect(await existsFile(join(dir, "9", "1", "0.png"))).toBe(false);
+    expect(await existsFile(join(dir, "carto", "static", "9", "1", "0.png"))).toBe(true);
+    await app.close();
+  });
+
+  it("scans the namespaced tree too (adoption does not replace the real scan)", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "gibs", "2026-11-30", "2", "1"), { recursive: true });
+    await writeFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg"), png(3));
+    await mkdir(join(dir, "4", "0"), { recursive: true }); // legacy, same tree
+    await writeFile(join(dir, "4", "0", "0.png"), png(1));
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    expect(cache.status()).toMatchObject({ files: 2, bytes: 80 });
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/2/1/0.jpg" });
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(3));
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("skips garbage directories and files without failing the scan", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "unnoted", "0", "0"), { recursive: true });
+    await writeFile(join(dir, "unnoted", "0", "0", "0.png"), png(1));
+    await mkdir(join(dir, "carto", "static", "0", "0"), { recursive: true });
+    await writeFile(join(dir, "carto", "static", "0", "0", "0.png"), png(2));
+    await writeFile(join(dir, "carto", "static", "0", "stray.png"), png(3)); // not a dir
+    await mkdir(join(dir, "gibs", "not-a-date", "0", "0"), { recursive: true });
+    await writeFile(join(dir, "gibs", "not-a-date", "0", "0", "0.jpg"), png(4));
+    const cache = makeCache({ dir, fetchImpl: throwingFetch() });
+    await cache.init();
+    expect(cache.status()).toEqual({ state: "ready", files: 1, bytes: 40 });
+  });
+});
+
+describe("GET /tiles/probe/:source — per-source health probe", () => {
+  it("200s for a reachable keyless source with one date-stamped sample tile, storing nothing", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    const res = await app.inject({ method: "GET", url: "/tiles/probe/gibs" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toMatch(
+      /^https:\/\/gibs\.earthdata\.nasa\.gov\/wmts\/epsg3857\/best\/MODIS_Terra_CorrectedReflectance_TrueColor\/default\/\d{4}-\d{2}-\d{2}\/GoogleMapsCompatible_Level9\/1\/0\/0\.jpg$/,
+    );
+    expect(cache.status()).toMatchObject({ bytes: 0, files: 0 }); // probes never store
+    await app.close();
+  });
+
+  it("never calls a reachable keyless source a placeholder (identical bytes are fine)", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(7) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe/cloudless" });
+    expect(res.statusCode).toBe(200); // cloudless answers the same bytes everywhere
+    await app.close();
+  });
+
+  it("builds the cloudless sample from the researched URL", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/probe/cloudless" })).statusCode).toBe(200);
+    expect(urls).toEqual(["https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/1/0/0.jpg"]);
+    await app.close();
+  });
+
+  it("503s network:true when the sample is not ok or the fetch throws", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: false, status: 404, body: new Uint8Array() }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe/gibs" });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ ok: false, network: true });
+    await app.close();
+
+    const dir2 = await tmpDir();
+    const cache2 = makeCache({ dir: dir2, fetchImpl: throwingFetch() });
+    await cache2.init();
+    const app2 = await serve(cache2);
+    expect((await app2.inject({ method: "GET", url: "/tiles/probe/gibs" })).statusCode).toBe(503);
+    await app2.close();
+  });
+
+  it("counts probe bytes at the traffic edge", async () => {
+    const dir = await tmpDir();
+    const count = vi.fn();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl, traffic: { count } });
+    await cache.init();
+    const app = await serve(cache);
+    await app.inject({ method: "GET", url: "/tiles/probe/cloudless" });
+    expect(count).toHaveBeenCalledWith("in", png(5).length);
+    await app.close();
+  });
+
+  it("probe/carto reproduces the legacy two-tile byte compare (key required)", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream((url) => ({
+      ok: true,
+      body: png(url.includes("/0/0/0") ? 1 : 2),
+    }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe/carto" });
+    expect(res.statusCode).toBe(200);
+    expect(urls).toContain("https://basemaps.cartocdn.com/dark_all/0/0/0.png?key=test-key");
+    expect(urls).toContain("https://basemaps.cartocdn.com/dark_all/5/17/11.png?key=test-key");
+
+    const dir2 = await tmpDir();
+    const cache2 = makeCache({ dir: dir2, fetchImpl: throwingFetch(), key: "" });
+    await cache2.init();
+    const app2 = await serve(cache2);
+    const nope = await app2.inject({ method: "GET", url: "/tiles/probe/carto" });
+    expect(nope.statusCode).toBe(502); // no key stays definitive for carto
+    await app.close();
+    await app2.close();
+  });
+
+  it("an empty carto key does not disable keyless sources' probes", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl, key: "" });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/probe/gibs" })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it("404s an unknown source", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/probe/nosuch" });
+    expect(res.statusCode).toBe(404);
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe("source registry wiring", () => {
+  it("defaultSources carries the three wave-14 sources with their contracts", () => {
+    const src = defaultSources("k");
+    expect(Object.keys(src)).toEqual(["carto", "gibs", "cloudless"]);
+    expect(src.carto).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
+    expect(src.carto.cacheDates).toBeUndefined();
+    expect(src.gibs).toMatchObject({ ext: "jpg", maxzoom: 9, cacheDates: true });
+    expect("key" in src.gibs).toBe(false); // keyless: never gated, never placeholder-probed
+    expect(src.cloudless).toMatchObject({ ext: "jpg", maxzoom: 14 });
+    expect(src.cloudless.cacheDates).toBeUndefined();
+  });
+
+  it("the source url builders match the researched templates", () => {
+    expect(cartoSource("k").url(3, 4, 2)).toBe("https://basemaps.cartocdn.com/dark_all/3/4/2@2x.png?key=k");
+    expect(gibsSource.url(2, 1, 0, "2026-11-30")).toBe(
+      "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/2026-11-30/GoogleMapsCompatible_Level9/2/0/1.jpg",
+    );
+    expect(cloudlessSource.url(2, 1, 0)).toBe(
+      "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/2/0/1.jpg",
+    );
+  });
+});
+
+describe("date and source segments cannot traverse", () => {
+  const nasty = [
+    "/tiles/gibs/..%2F..%2Fetc/1/0/0.jpg",
+    "/tiles/gibs/%2e%2e/1/0/0.jpg",
+    "/tiles/%2e%2e/1/0/0.png",
+    "/tiles/gibs/2026-11-30/..%2F..%2F9/0.jpg",
+  ];
+  it.each(nasty)("rejects %s with 400/404 and no upstream fetch", async (url) => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url });
+    expect([400, 404]).toContain(res.statusCode);
+    expect(urls).toHaveLength(0);
+    await app.close();
   });
 });

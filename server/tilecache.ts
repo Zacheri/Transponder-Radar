@@ -1,35 +1,107 @@
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import type { TrafficCounter } from "./traffic.js";
 
-// Wave 13 §B — offline basemap tile cache. The browser never talks to the
-// Carto CDN: GET /tiles/{z}/{x}/{y}.png streams through this cache
-// (data/tiles/{z}/{x}/{y}.png), so once a viewport has loaded it reloads
-// without internet, and the API key never ships to the client. Eviction is
-// byte-cap LRU adapted from HistoryRecorder.evict — atime touch-on-hit,
-// delete-oldest to fit.
+// Wave 13 §B — offline basemap tile cache; wave 14 §A/§B — generalized from one
+// upstream to a source registry (carto, gibs, cloudless). The browser never
+// talks to an upstream: GET /tiles/<source>/[<date>/]<z>/<x>/<y>.<ext> streams
+// through the cache at data/tiles/<source>/<date|static>/<z>/<x>/<y>.<ext>, so
+// a viewport that has loaded once reloads without internet and API keys never
+// ship to the client. One shared atime-LRU index and byte cap for every source
+// (HistoryRecorder.evict pattern). Pre-wave-14 flat files (<z>/<x>/<y>.png)
+// are adopted into the index as carto/static at init — no on-disk migration;
+// new writes always land in the namespaced layout.
 
-const UPSTREAM = "https://basemaps.cartocdn.com/dark_all";
-// Two zoom levels, different content: the "API KEY REQUIRED" placeholder is
-// byte-identical at every coordinate, real tiles are not (probe compares).
+export interface TileSource {
+  /** Upstream tile URL; validated date passed for cacheDates sources. */
+  url: (z: number, x: number, y: number, date?: string) => string;
+  /** Served extension; a request carrying a different one is 404 — never sniffed. */
+  ext: "png" | "jpg";
+  /** Above this the source has no tiles: 404 like a missing tile, upstream untouched. */
+  maxzoom: number;
+  /** true → tiles are addressed by a URL date and cached under it (GIBS). */
+  cacheDates?: boolean;
+  /** Present = the upstream needs a key; empty key → 503/off, never fetched. */
+  key?: string;
+  /**
+   * Health-probe URLs. Two or more compare bytes: identical means placeholder
+   * (Carto's "API KEY REQUIRED" tile is byte-identical at every coordinate —
+   * wave 13 contract). Keyless sources use one sample tile: reachable → ok,
+   * placeholder is not a concept. `today` is the wall-clock UTC date.
+   */
+  probeUrls?: (today: string) => string[];
+}
+
+const CARTO_ROOT = "https://basemaps.cartocdn.com/dark_all";
+// Two zoom levels, different content: the placeholder is byte-identical at
+// every coordinate, real tiles are not (probe compares). Plain tiles here,
+// @2x on the tile route — wave 13's exact URLs stay pinned.
 const PROBE_COORDS = ["0/0/0", "5/17/11"];
-const MAX_Z = 19;
+
+export function cartoSource(key: string): TileSource {
+  return {
+    url: (z, x, y) => `${CARTO_ROOT}/${z}/${x}/${y}@2x.png?key=${key}`,
+    ext: "png",
+    maxzoom: 19,
+    key,
+    probeUrls: () => PROBE_COORDS.map((c) => `${CARTO_ROOT}/${c}.png?key=${key}`),
+  };
+}
+
+// NASA GIBS WMTS REST (research 2026-11-30): epsg3857 endpoint so MapLibre
+// globe reprojects these exactly like the Carto tiles; MODIS Terra true color,
+// GoogleMapsCompatible_Level9 (256 px, z≤9). The path is row-before-col
+// (TMS) — ${y} then ${x}; swapping them silently fetches the wrong tile.
+const GIBS_URL = (z: number, x: number, y: number, date?: string): string =>
+  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${date}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+
+export const gibsSource: TileSource = {
+  url: GIBS_URL,
+  ext: "jpg",
+  maxzoom: 9,
+  cacheDates: true,
+  probeUrls: (today) => [GIBS_URL(1, 0, 0, today)],
+};
+
+// EOX Sentinel-2 cloudless 2025 annual mosaic (research 2026-11-30): also
+// row-before-col, z≤14, jpg, keyless static path.
+const CLOUDLESS_URL = (z: number, x: number, y: number): string =>
+  `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
+
+export const cloudlessSource: TileSource = {
+  url: CLOUDLESS_URL,
+  ext: "jpg",
+  maxzoom: 14,
+  probeUrls: () => [CLOUDLESS_URL(1, 0, 0)],
+};
+
+export function defaultSources(cartoKey = ""): Record<string, TileSource> {
+  return { carto: cartoSource(cartoKey), gibs: gibsSource, cloudless: cloudlessSource };
+}
+
+const MAX_Z = 19; // global shape cap (>= every source's maxzoom)
 export const TILE_CACHE_MAX_BYTES_DEFAULT = 524_288_000; // 500 MB
 const CACHE_CONTROL = "public, max-age=86400";
 const COORD_RE = /^\d+$/; // no signs, decimals or traversal
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SEGMENT_RE = /^(?:static|\d{4}-\d{2}-\d{2})$/; // cache-path segment under a source
+const YFILE_RE = /^(\d+)\.([a-z0-9]+)$/; // "<y>.<ext>" route segment
+const IMAGE_TYPE: Record<TileSource["ext"], string> = { png: "image/png", jpg: "image/jpeg" };
+const LEGACY_SOURCE = "carto";
+const STATIC_SEGMENT = "static";
 
 export type TileCacheState = "ready" | "downloading" | "failed" | "off";
 
 export interface TileCacheStatus {
-  state: TileCacheState; // off = no key; failed = last fetch/scan failed
-  bytes: number; // cache footprint (index sum)
+  state: TileCacheState; // off = no carto key; failed = last fetch/scan failed
+  bytes: number; // cache footprint (index sum, all sources)
   files: number;
 }
 
 export type TileResult =
-  | { status: 200; body: Buffer }
-  | { status: 400 | 502 | 503; error: string };
+  | { status: 200; body: Buffer; contentType: string }
+  | { status: 400 | 404 | 502 | 503; error: string };
 
 /**
  * Probe outcomes (fix wave 2026-11-28): "placeholder" is definitive — the
@@ -37,25 +109,26 @@ export type TileResult =
  * key), so the client switches to OpenFreeMap for good. "network" is not
  * definitive — the upstream could not be reached, so the client must replay
  * its persisted basemap choice instead of falling back (offline reloads can
- * still use the tile cache).
+ * still use the tile cache). "unknown" = source not in the registry (404).
  */
-export type ProbeOutcome = "ok" | "placeholder" | "network";
+export type ProbeOutcome = "ok" | "placeholder" | "network" | "unknown";
 
 export interface TileCache {
   /** Scan the cache dir into the LRU index, then evict a backlog to cap. Never throws. */
   init(): Promise<void>;
-  /** Validation order: shape → key → cache → upstream. Never throws. */
-  tile(zRaw: string, xRaw: string, yRaw: string): Promise<TileResult>;
-  /** Two-tile byte-compare upstream key check (placeholder detection). */
-  probe(): Promise<ProbeOutcome>;
+  /** Validation order: shape → source-known → ext → date → maxzoom → key → cache → upstream. Never throws. */
+  tile(source: string, dateRaw: string | undefined, zRaw: string, xRaw: string, yRaw: string, extRaw: string): Promise<TileResult>;
+  /** Probe one source (default carto = the legacy /tiles/probe contract). Never throws. */
+  probe(source?: string): Promise<ProbeOutcome>;
   /** Never throws. */
   status(): TileCacheStatus;
 }
 
 export interface TileCacheOpts {
   dir: string;
+  /** Source registry keyed by URL segment; default: carto with no key (wave 13 shape). */
+  sources?: Record<string, TileSource>;
   fetchImpl?: typeof fetch;
-  key?: string;
   maxBytes?: number;
   log?: (msg: string) => void;
   now?: () => number;
@@ -75,21 +148,37 @@ function parseTile(zRaw: string, xRaw: string, yRaw: string): { z: number; x: nu
   return { z, x, y };
 }
 
+// Regex-shaped but impossible (2026-02-30) dates are rejected too — the client
+// date picker is a user, not a validator.
+function realDate(s: string): boolean {
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function createTileCache(opts: TileCacheOpts): TileCache {
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const key = opts.key ?? "";
+  const sources = new Map(Object.entries(opts.sources ?? defaultSources()));
   const maxBytes = opts.maxBytes ?? TILE_CACHE_MAX_BYTES_DEFAULT;
   const now = opts.now ?? Date.now;
   const log = opts.log ?? (() => {});
 
-  // id "z/x/y" → footprint + last-access clock, the LRU index (HistoryRecorder
-  // pattern: authoritative in memory, rebuilt from disk by init()).
-  const index = new Map<string, { size: number; atime: number }>();
+  // id "<source>/<segment>/<z>/<x>/<y>" → on-disk path (relative; adopted
+  // pre-wave-14 flat files differ from their id), footprint + last-access
+  // clock — the LRU index (HistoryRecorder pattern: authoritative in memory,
+  // rebuilt from disk by init()).
+  const index = new Map<string, { path: string; size: number; atime: number }>();
   let inflight = 0;
   let lastFailed = false;
   let scanFailed = false;
+
+  const needsMissingKey = (src: TileSource): boolean => "key" in src && !src.key;
+  const cartoKeyless = (): boolean => {
+    const carto = sources.get(LEGACY_SOURCE);
+    return carto !== undefined && needsMissingKey(carto);
+  };
 
   const totalBytes = (): number => {
     let t = 0;
@@ -99,10 +188,10 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 
   // Files can be evicted between readdir and stat; anything unreadable is
   // skipped rather than failing the scan.
-  async function scanFile(id: string): Promise<void> {
+  async function scanFile(id: string, relPath: string): Promise<void> {
     try {
-      const st = await stat(join(opts.dir, `${id}.png`));
-      index.set(id, { size: st.size, atime: st.atimeMs || st.mtimeMs || 0 });
+      const st = await stat(join(opts.dir, relPath));
+      index.set(id, { path: relPath, size: st.size, atime: st.atimeMs || st.mtimeMs || 0 });
     } catch {
       /* raced eviction or unreadable — skip */
     }
@@ -118,42 +207,77 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     log(`tiles: scan failed — ${errText(e)}`);
   }
 
+  // Walk <z>/<x>/<y>.<ext> under `segs` (absolute below opts.dir), indexing
+  // files as `${idPrefix}<z>/<x>/<y>`.
+  async function scanXDirs(segs: string[], idPrefix: string, pngOnly: boolean): Promise<void> {
+    let xdirs;
+    try {
+      xdirs = await readdir(join(opts.dir, ...segs), { withFileTypes: true });
+    } catch (e) {
+      markScanFailure(e);
+      return;
+    }
+    for (const xd of xdirs) {
+      if (!xd.isDirectory() || !COORD_RE.test(xd.name)) continue;
+      let yfiles;
+      try {
+        yfiles = await readdir(join(opts.dir, ...segs, xd.name));
+      } catch (e) {
+        markScanFailure(e);
+        continue;
+      }
+      for (const yf of yfiles) {
+        const m = YFILE_RE.exec(yf);
+        if (!m || (pngOnly && m[2] !== "png")) continue;
+        const id = `${idPrefix}${segs[segs.length - 1]}/${xd.name}/${m[1]}`;
+        await scanFile(id, [...segs, xd.name, yf].join("/"));
+      }
+    }
+  }
+
   async function init(): Promise<void> {
     index.clear();
     scanFailed = false;
-    let zdirs;
+    let top;
     try {
-      zdirs = await readdir(opts.dir, { withFileTypes: true });
+      top = await readdir(opts.dir, { withFileTypes: true });
     } catch (e) {
       // A missing dir is an empty cache; anything else is a real failure.
       markScanFailure(e);
       return;
     }
-    for (const zd of zdirs) {
-      if (!zd.isDirectory() || !COORD_RE.test(zd.name)) continue;
-      const z = Number(zd.name);
-      if (!Number.isSafeInteger(z) || z > MAX_Z) continue;
-      let xdirs;
+    for (const t of top) {
+      if (!t.isDirectory()) continue;
+      if (COORD_RE.test(t.name)) {
+        // Legacy flat tree: digits-named z-dir → adopt as carto/static (only
+        // carto could have written it; without a carto source nobody can).
+        if (!sources.has(LEGACY_SOURCE) || !validZ(t.name)) continue;
+        await scanXDirs([t.name], `${LEGACY_SOURCE}/${STATIC_SEGMENT}/`, true);
+        continue;
+      }
+      const src = sources.get(t.name);
+      if (!src) continue; // unknown dirs are skipped like unknown files always were
+      let segs;
       try {
-        xdirs = await readdir(join(opts.dir, zd.name), { withFileTypes: true });
+        segs = await readdir(join(opts.dir, t.name), { withFileTypes: true });
       } catch (e) {
         markScanFailure(e);
         continue;
       }
-      for (const xd of xdirs) {
-        if (!xd.isDirectory() || !COORD_RE.test(xd.name)) continue;
-        let yfiles;
+      for (const seg of segs) {
+        // Lenient: any static-or-date segment counts toward the cap, even if
+        // this source's cacheDates flag changed between runs.
+        if (!seg.isDirectory() || !SEGMENT_RE.test(seg.name)) continue;
+        let zdirs;
         try {
-          yfiles = await readdir(join(opts.dir, zd.name, xd.name));
+          zdirs = await readdir(join(opts.dir, t.name, seg.name), { withFileTypes: true });
         } catch (e) {
           markScanFailure(e);
           continue;
         }
-        for (const yf of yfiles) {
-          if (!yf.endsWith(".png")) continue;
-          const y = yf.slice(0, -4);
-          if (!COORD_RE.test(y)) continue;
-          await scanFile(`${z}/${xd.name}/${y}`);
+        for (const zd of zdirs) {
+          if (!zd.isDirectory() || !validZ(zd.name)) continue;
+          await scanXDirs([t.name, seg.name, zd.name], `${t.name}/${seg.name}/`, false);
         }
       }
     }
@@ -161,6 +285,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     // lowered between runs) — evict to fit now, not lazily on first fetch.
     await evict();
   }
+
+  const validZ = (name: string): boolean =>
+    COORD_RE.test(name) && Number.isSafeInteger(Number(name)) && Number(name) <= MAX_Z;
 
   /**
    * Delete the least-recently-used entries until the footprint fits (copied
@@ -180,9 +307,10 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         }
       }
       if (oldestId === null) break;
+      const victim = index.get(oldestId)!;
       index.delete(oldestId);
       // The file may already be gone — ignore the error.
-      await unlink(join(opts.dir, `${oldestId}.png`)).catch(() => {});
+      await unlink(join(opts.dir, victim.path)).catch(() => {});
     }
   }
 
@@ -191,8 +319,8 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   // race — the loser's rename ENOENTs (the winner already promoted it) and
   // interleaved writes can even promote torn bytes forever.
   let storeSeq = 0;
-  async function store(id: string, body: Buffer): Promise<boolean> {
-    const p = join(opts.dir, `${id}.png`);
+  async function store(id: string, ext: TileSource["ext"], body: Buffer): Promise<boolean> {
+    const p = join(opts.dir, `${id}.${ext}`);
     const tmp = `${p}.tmp-${process.pid}-${++storeSeq}`;
     try {
       await mkdir(dirname(p), { recursive: true });
@@ -209,29 +337,65 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
-  async function tile(zRaw: string, xRaw: string, yRaw: string): Promise<TileResult> {
-    const c = parseTile(zRaw, xRaw, yRaw);
+  async function tile(
+    sourceName: string,
+    dateRaw: string | undefined,
+    zRaw: string,
+    xRaw: string,
+    yRaw: string,
+    extRaw: string,
+  ): Promise<TileResult> {
+    const c = parseTile(zRaw, xRaw, yRaw); // 400 class unchanged from wave 13
     if (!c) return { status: 400, error: "invalid tile" };
-    if (!key) return { status: 503, error: "no carto key" };
-    const id = `${c.z}/${c.x}/${c.y}`;
+    const src = sources.get(sourceName);
+    if (!src) return { status: 404, error: "unknown source" };
+    if (extRaw !== src.ext) return { status: 404, error: "no such tile" }; // wrong URL for this source's art — never sniff
+    let date: string | undefined;
+    if (src.cacheDates) {
+      if (!dateRaw || !DATE_RE.test(dateRaw) || !realDate(dateRaw)) return { status: 400, error: "invalid date" };
+      date = dateRaw;
+    } else if (dateRaw !== undefined) {
+      return { status: 400, error: "source takes no date" };
+    }
+    if (c.z > src.maxzoom) return { status: 404, error: "no such tile" }; // above the source's ladder
+    if (needsMissingKey(src)) return { status: 503, error: `no ${sourceName} key` };
+    const id = `${sourceName}/${src.cacheDates ? date : STATIC_SEGMENT}/${c.z}/${c.x}/${c.y}`;
+    const rel = `${id}.${src.ext}`;
+    const contentType = IMAGE_TYPE[src.ext];
 
-    try {
-      const body = await readFile(join(opts.dir, `${id}.png`));
-      // A zero-byte read is never a real tile (crash residue, or macOS
-      // happily "reading" a stray directory) — treat it as a miss and let
-      // the store below overwrite or fail honestly instead of serving an
-      // empty 200 forever.
-      if (body.length > 0) {
-        index.set(id, { size: body.length, atime: now() }); // touch-on-hit
-        return { status: 200, body };
+    const known = index.get(id);
+    if (known) {
+      // Adopted flat files live at their scanned path, not the canonical one.
+      try {
+        const body = await readFile(join(opts.dir, known.path));
+        // A zero-byte read is never a real tile (crash residue, or macOS
+        // happily "reading" a stray directory) — treat it as a miss and let
+        // the store below overwrite or fail honestly instead of serving an
+        // empty 200 forever.
+        if (body.length > 0) {
+          index.set(id, { ...known, atime: now() }); // touch-on-hit
+          return { status: 200, body, contentType };
+        }
+      } catch {
+        /* raced eviction — fall through to a refetch */
       }
-    } catch {
-      /* miss */
+    }
+    if (!known || known.path !== rel) {
+      // Canonical file dropped in post-init (or adopted path differs).
+      try {
+        const body = await readFile(join(opts.dir, rel));
+        if (body.length > 0) {
+          index.set(id, { path: rel, size: body.length, atime: now() });
+          return { status: 200, body, contentType };
+        }
+      } catch {
+        /* miss */
+      }
     }
 
     inflight++;
     try {
-      const res = await fetchImpl(`${UPSTREAM}/${c.z}/${c.x}/${c.y}@2x.png?key=${key}`);
+      const res = await fetchImpl(src.url(c.z, c.x, c.y, date));
       if (!res.ok) {
         lastFailed = true;
         log(`tiles: upstream ${res.status} for ${id}`);
@@ -240,18 +404,18 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       const ctype = res.headers.get("content-type") ?? "";
       const body = Buffer.from(await res.arrayBuffer());
       opts.traffic?.count("in", body.length);
-      if (!ctype.startsWith("image/png")) {
+      if (!ctype.startsWith(contentType)) {
         lastFailed = true;
         log(`tiles: upstream served ${ctype || "unknown type"} for ${id}`);
         return { status: 502, error: "upstream failed" };
       }
-      if (await store(id, body)) {
-        index.set(id, { size: body.length, atime: now() });
+      if (await store(id, src.ext, body)) {
+        index.set(id, { path: rel, size: body.length, atime: now() });
         lastFailed = false;
         await evict();
       }
       // Even when the store failed the bytes are valid — serve them.
-      return { status: 200, body };
+      return { status: 200, body, contentType };
     } catch (e) {
       lastFailed = true;
       log(`tiles: ${id} fetch failed — ${errText(e)}`);
@@ -261,22 +425,29 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
-  async function probe(): Promise<ProbeOutcome> {
-    // No key is definitive: carto can never work here, so the client should
-    // switch to OpenFreeMap and remember it.
-    if (!key) return "placeholder";
+  async function probe(sourceName = "carto"): Promise<ProbeOutcome> {
+    const src = sources.get(sourceName);
+    if (!src) return "unknown";
+    // No key is definitive: this source can never work here, so the client
+    // should switch to OpenFreeMap and remember it (carto only — keyless
+    // sources carry no key property).
+    if (needsMissingKey(src)) return "placeholder";
+    // The probe sample is a health check, not LRU-booked time: wall clock.
+    const today = new Date().toISOString().slice(0, 10);
+    const urls = src.probeUrls ? src.probeUrls(today) : [src.url(1, 0, 0, today)];
     try {
-      const [resA, resB] = await Promise.all(
-        PROBE_COORDS.map((c) => fetchImpl(`${UPSTREAM}/${c}.png?key=${key}`)),
-      );
+      const res = await Promise.all(urls.map((u) => fetchImpl(u)));
       // A non-2xx upstream means the outcome is unknown (rate-limited, down,
       // ...), not that the key is bad — the client replays its sticky choice.
-      if (!resA.ok || !resB.ok) return "network";
-      const a = Buffer.from(await resA.arrayBuffer());
-      const b = Buffer.from(await resB.arrayBuffer());
-      opts.traffic?.count("in", a.length);
-      opts.traffic?.count("in", b.length);
-      return a.equals(b) ? "placeholder" : "ok";
+      if (res.some((r) => !r.ok)) return "network";
+      const bodies: Buffer[] = [];
+      for (const r of res) {
+        const b = Buffer.from(await r.arrayBuffer());
+        opts.traffic?.count("in", b.length);
+        bodies.push(b);
+      }
+      if (bodies.length >= 2 && bodies.every((b) => b.equals(bodies[0]))) return "placeholder";
+      return "ok";
     } catch {
       return "network";
     }
@@ -284,7 +455,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 
   function status(): TileCacheStatus {
     let state: TileCacheState = "ready";
-    if (!key) state = "off";
+    if (cartoKeyless()) state = "off";
     else if (inflight > 0) state = "downloading";
     else if (lastFailed || scanFailed) state = "failed";
     return { state, bytes: totalBytes(), files: index.size };
@@ -298,22 +469,54 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
  * (same order rule as /icons/*) so GET /tiles/* is always answered by the API.
  */
 export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void {
+  const sendTile = (reply: FastifyReply, r: TileResult): unknown => {
+    if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
+    reply.header("Cache-Control", CACHE_CONTROL);
+    return reply.type(r.contentType).send(r.body);
+  };
+
+  const sendProbe = (reply: FastifyReply, outcome: ProbeOutcome): unknown => {
+    if (outcome === "ok") return reply.code(200).send({ ok: true });
+    if (outcome === "network") return reply.code(503).send({ ok: false, network: true });
+    if (outcome === "placeholder") return reply.code(502).send({ ok: false });
+    return reply.code(404).send({ error: "unknown source" });
+  };
+
   // Server-side key probe. 200 = real tiles. 502 = definitive placeholder or
   // no key (client switches to OpenFreeMap and persists it). 503 = network
   // failure — nothing was proven about the key, so the client replays its
   // persisted basemap choice instead of falling back (offline-reload fix).
-  app.get("/tiles/probe", async (_req, reply) => {
-    const outcome = await tiles.probe();
-    if (outcome === "ok") return reply.code(200).send({ ok: true });
-    if (outcome === "network") return reply.code(503).send({ ok: false, network: true });
-    return reply.code(502).send({ ok: false });
+  app.get("/tiles/probe", async (_req, reply) => sendProbe(reply, await tiles.probe()));
+
+  // Per-source health probe (wave 14): keyless sources answer 200 whenever one
+  // sample tile fetch succeeds — they have no placeholder failure mode — and
+  // 503 network:true when unreachable. The carto probe above keeps its exact
+  // two-tile byte-compare contract.
+  app.get("/tiles/probe/:source", async (req, reply) => {
+    const p = req.params as { source: string };
+    return sendProbe(reply, await tiles.probe(p.source));
+  });
+
+  // Namespaced tile route. A true optional :date is find-my-way-unfriendly
+  // mid-path, so the dated and undated spellings are two registrations over
+  // one handler pair; yfile is "<y>.<ext>" and the ext is checked against the
+  // source's own (wrong ext = 404, never sniffed).
+  const serveYfile = (reply: FastifyReply, source: string, date: string | undefined, z: string, x: string, yfile: string) => {
+    const m = YFILE_RE.exec(yfile);
+    if (!m) return reply.code(400).send({ error: "invalid tile" });
+    return tiles.tile(source, date, z, x, m[1], m[2]).then((r) => sendTile(reply, r));
+  };
+  app.get("/tiles/:source/:date/:z/:x/:yfile", async (req, reply) => {
+    const p = req.params as { source: string; date: string; z: string; x: string; yfile: string };
+    return serveYfile(reply, p.source, p.date, p.z, p.x, p.yfile);
+  });
+  app.get("/tiles/:source/:z/:x/:yfile", async (req, reply) => {
+    const p = req.params as { source: string; z: string; x: string; yfile: string };
+    return serveYfile(reply, p.source, undefined, p.z, p.x, p.yfile);
   });
 
   app.get("/tiles/:z/:x/:y.png", async (req, reply) => {
     const p = req.params as { z: string; x: string; y: string };
-    const r = await tiles.tile(p.z, p.x, p.y);
-    if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
-    reply.header("Cache-Control", CACHE_CONTROL);
-    return reply.type("image/png").send(r.body);
+    return sendTile(reply, await tiles.tile(LEGACY_SOURCE, undefined, p.z, p.x, p.y, "png"));
   });
 }

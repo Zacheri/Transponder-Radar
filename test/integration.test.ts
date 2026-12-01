@@ -1458,3 +1458,64 @@ describe("hot-zone boost wiring (zones.config frame + status)", () => {
     ws.close();
   });
 });
+
+describe("tile sources (wave 14 §A wiring)", () => {
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "radar-tiles-it-"));
+    const noPoller = {
+      feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
+      setPollInterval: () => {},
+      start: () => {},
+      stop: () => {},
+    } as unknown as OpenSkyPoller;
+    const noAis = {
+      isConnected: false,
+      feedStatus: { lastError: null, lastMessageAt: null },
+      start: () => {},
+      stop: () => {},
+    } as unknown as AisClient;
+    // Default tile-cache construction: the source registry (carto + gibs +
+    // cloudless) beside the settings dir, upstreams the offline test fetch.
+    app = await buildApp({
+      store: new CraftStore(),
+      opensky: noPoller,
+      ais: noAis,
+      recorder: null,
+      faa: null,
+      iconPack: null,
+      fetchImpl: offline,
+      settingsFile: join(dir, "settings.json"),
+      pinFile: join(dir, "pins.json"),
+      log: () => {},
+    });
+  });
+
+  afterAll(async () => {
+    await app.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("routes per-source tiles: verdicts before upstream, then the offline 502", async () => {
+    const code = async (url: string) => (await app.app.inject({ url })).statusCode;
+    expect(await code("/tiles/nosuch/1/0/0.jpg")).toBe(404); // unknown source
+    expect(await code("/tiles/gibs/1/0/0.jpg")).toBe(400); // dated source, no date
+    expect(await code("/tiles/gibs/2026-02-30/1/0/0.jpg")).toBe(400); // not a real date
+    expect(await code("/tiles/gibs/2026-11-30/1/0/0.png")).toBe(404); // wrong ext, not sniffed
+    expect(await code("/tiles/gibs/2026-11-30/10/0/0.jpg")).toBe(404); // z>9 never touches upstream
+    expect(await code("/tiles/gibs/2026-11-30/1/0/0.jpg")).toBe(502); // well-formed → offline upstream
+  });
+
+  it("legacy flat route and per-source probes stay wired end-to-end", async () => {
+    // carto still gates on the server key (environment-dependent): either
+    // verdict is pre-upstream.
+    const legacy = await app.app.inject({ url: "/tiles/2/1/0.png" });
+    expect([502, 503]).toContain(legacy.statusCode);
+    const gibs = await app.app.inject({ url: "/tiles/probe/gibs" });
+    expect(gibs.statusCode).toBe(503); // offline fetch: not definitive, network:true
+    expect(gibs.json()).toEqual({ ok: false, network: true });
+    expect((await app.app.inject({ url: "/tiles/probe/nosuch" })).statusCode).toBe(404);
+  });
+});
