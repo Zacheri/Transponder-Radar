@@ -170,6 +170,7 @@ function setup(
     blend?: number;
     cartoAvailable?: boolean;
   } = {},
+  air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
 ) {
   const root = new FakeEl("div");
   Object.assign(globalThis as object, { localStorage: storage });
@@ -197,6 +198,11 @@ function setup(
     blendInitial: mapDisplay.blend ?? 100,
     onBlend: vi.fn(),
     ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
+    air3dOn: air3d.on ?? true,
+    setAir3d: vi.fn(),
+    air3dExag: air3d.exag ?? "auto",
+    setAir3dExag: vi.fn(),
+    globeInitial: air3d.globe ?? true,
   };
   const ui = createSettings(root as unknown as HTMLElement, opts);
   const setLive = (cfg: ZonesCfg): void => {
@@ -253,6 +259,10 @@ function setup(
         `${label} button`,
       ),
     blendSlider: () => byAria("Satellite blend", "input"),
+    air3dCb: () => byAria("3D altitude view", "input"),
+    exagAuto: () => byAria("Auto exaggeration", "input"),
+    exagSlider: () => byAria("Altitude exaggeration", "input"),
+    air3dHint: () => must(byClass(root, "settings-air3d-hint"), "3D hint"),
   };
 }
 
@@ -1004,5 +1014,135 @@ describe("settings Map display group", () => {
     // Stays locked when a satellite view is picked without carto available.
     const off = setup(true, undefined, DEFAULT_CFG, { basemap: "cloudless", cartoAvailable: false });
     expect(disabled(off.blendSlider())).toBe(true);
+  });
+});
+
+// Wave 15 §C: the Display group's 3D rows — globe-only gating (R3), the
+// exaggeration pair disabled while 3D is off, and the auto/manual split.
+describe("settings 3D altitude view rows", () => {
+  const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
+  const dim = (el: FakeEl) => {
+    // Checkboxes live inside their label; the dim class sits on the row.
+    let row: FakeEl | null = el.parent;
+    while (row && !row.className.split(" ").includes("settings-row")) row = row.parent;
+    return row !== null && row.className.split(" ").includes("settings-row-disabled");
+  };
+
+  it("renders the checkbox + auto checkbox + 1–20 slider in the Display group", () => {
+    const { root, air3dCb, exagAuto, exagSlider } = setup();
+    const titles = allByClass(root, "settings-group-title").map((t) => t.textContent);
+    expect(titles).toContain("Display");
+    expect(air3dCb().type).toBe("checkbox");
+    expect(exagAuto().type).toBe("checkbox");
+    const props = exagSlider() as unknown as Record<string, string>;
+    expect([exagSlider().type, props.min, props.max, props.step]).toEqual(["range", "1", "20", "1"]);
+  });
+
+  it("seeds from opts: on/exag number lands checked and positioned", () => {
+    const { air3dCb, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, {
+      on: true,
+      exag: 8,
+      globe: true,
+    });
+    expect(air3dCb().checked).toBe(true);
+    expect(exagAuto().checked).toBe(false);
+    expect(exagSlider().value).toBe("8");
+    const auto = setup(true, undefined, DEFAULT_CFG, {}, { on: false, exag: "auto", globe: true });
+    expect(auto.air3dCb().checked).toBe(false);
+    expect(auto.exagAuto().checked).toBe(true);
+    expect(auto.exagSlider().value).toBe("5"); // auto seeds the slider at 5
+  });
+
+  it("checkbox change emits setAir3d with the new value", () => {
+    const { opts, air3dCb } = setup(true, undefined, DEFAULT_CFG, {}, { on: false });
+    air3dCb().checked = true;
+    air3dCb().fire("change");
+    expect(opts.setAir3d).toHaveBeenCalledTimes(1);
+    expect(opts.setAir3d).toHaveBeenCalledWith(true);
+  });
+
+  it("mercator disables the 3D checkbox with the hint; setGlobe restores it live", () => {
+    const { ui, air3dCb, air3dHint } = setup(true, undefined, DEFAULT_CFG, {}, { globe: false });
+    expect(disabledOf(air3dCb())).toBe(true);
+    expect(attr(air3dCb(), "aria-disabled")).toBe("true");
+    expect(air3dHint().textContent).toBe("Switch to globe to enable");
+    expect(dim(air3dCb())).toBe(true);
+    // The stored wish stays visible under the disabled control.
+    expect(air3dCb().checked).toBe(true);
+    ui.setGlobe(true);
+    expect(disabledOf(air3dCb())).toBe(false);
+    expect(air3dHint().textContent).toBe("");
+    expect(dim(air3dCb())).toBe(false);
+    ui.setGlobe(false);
+    expect(disabledOf(air3dCb())).toBe(true);
+    expect(air3dHint().textContent).toBe("Switch to globe to enable");
+  });
+
+  it("exag pair is disabled while 3D is off, live on the checkbox toggle", () => {
+    const { air3dCb, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, { on: false });
+    expect(disabledOf(exagAuto())).toBe(true);
+    expect(disabledOf(exagSlider())).toBe(true);
+    expect(dim(exagAuto())).toBe(true);
+    expect(dim(exagSlider())).toBe(true);
+    air3dCb().checked = true;
+    air3dCb().fire("change");
+    expect(disabledOf(exagAuto())).toBe(false);
+    // Auto is on → the slider stays individually disabled while the row dims.
+    expect(disabledOf(exagSlider())).toBe(true);
+    expect(dim(exagSlider())).toBe(true);
+    exagAuto().checked = false;
+    exagAuto().fire("change");
+    expect(disabledOf(exagSlider())).toBe(false);
+    expect(dim(exagSlider())).toBe(false);
+  });
+
+  it("mercator disables the exag pair even with the 3D wish stored on", () => {
+    const { exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, {
+      on: true,
+      exag: 5,
+      globe: false,
+    });
+    expect(disabledOf(exagAuto())).toBe(true);
+    expect(disabledOf(exagSlider())).toBe(true);
+  });
+
+  it("auto-off emits the slider number; auto-on emits 'auto'", () => {
+    const { opts, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, { on: true, exag: "auto" });
+    expect(exagSlider().value).toBe("5"); // auto seeds 5
+    exagAuto().checked = false;
+    exagAuto().fire("change");
+    expect(opts.setAir3dExag).toHaveBeenCalledTimes(1);
+    expect(opts.setAir3dExag).toHaveBeenLastCalledWith(5);
+    exagAuto().checked = true;
+    exagAuto().fire("change");
+    expect(opts.setAir3dExag).toHaveBeenLastCalledWith("auto");
+  });
+
+  it("slider emits a clamped rounded number and updates its readout", () => {
+    const { opts, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, { on: true, exag: 5 });
+    exagAuto().checked = false; // manual mode
+    const s = exagSlider();
+    s.value = "12.6";
+    s.fire("input");
+    expect(s.value).toBe("13");
+    expect(opts.setAir3dExag).toHaveBeenLastCalledWith(13);
+    const val = must(find(s.parent!, (el) => el.className.split(" ").includes("settings-value")), "× span");
+    expect(val.textContent).toBe("13 ×");
+    s.value = "0.2";
+    s.fire("input");
+    expect(s.value).toBe("1");
+    expect(opts.setAir3dExag).toHaveBeenLastCalledWith(1);
+    s.value = "99";
+    s.fire("input");
+    expect(s.value).toBe("20");
+    expect(opts.setAir3dExag).toHaveBeenLastCalledWith(20);
+  });
+
+  it("slider emits nothing while auto is checked (guard parity)", () => {
+    const { opts, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, { on: true, exag: "auto" });
+    expect(exagAuto().checked).toBe(true);
+    exagSlider().value = "9";
+    exagSlider().fire("input");
+    expect(opts.setAir3dExag).not.toHaveBeenCalled();
   });
 });

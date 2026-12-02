@@ -37,6 +37,10 @@ import {
 } from "./data/basemap-cfg.js";
 import { applyBasemap, effectiveSatelliteBlend, needsBasemapReload, setSatelliteBlend } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
+import { createAir3dLayer } from "./map/air3d.js";
+import { createAir3dWiring } from "./map/air3d-wiring.js";
+import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
+import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
 import { addRegionLayers, createRegionDrawer, setRegionData } from "./map/regions.js";
@@ -108,6 +112,12 @@ let filters: { setCounts(c: Map<CraftKind, number>): void } | null = null;
 // drawer owns the row, main owns the flag, persistence and the repaint tick.
 let motionOn = loadMotion(localStorage);
 let stopMotion: (() => void) | null = null;
+// 3D altitude view (wave 15): boot-restored like radar.motion (default off),
+// exaggeration "auto" or a manual 1–20. Main owns persistence and the apply
+// glue (air3d-wiring); the Display rows only edit. Globe-only (R3): on
+// mercator the layer stays out of the style and the rows go disabled.
+let air3dOn = loadAir3dEnabled(localStorage);
+let air3dExag: "auto" | number = loadAir3dExag(localStorage);
 // Map sections (spec 2026-11-26 §B): main owns the persisted list and the
 // live draw drawer; the settings drawer renders rows and forwards arm/remove
 // clicks. Armed state lives here — the drawer can also end from Escape, blur
@@ -175,6 +185,18 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     // refresh that started motion-ON can never land after this OFF rebuild
     refreshRun.flush();
   },
+  air3dOn,
+  setAir3d: (on) => {
+    saveAir3dEnabled(on, localStorage);
+    applyAir3d(on);
+  },
+  air3dExag,
+  setAir3dExag: (v) => {
+    // The live layer reads this through its getter closure — no re-apply.
+    air3dExag = v;
+    saveAir3dExag(v, localStorage);
+  },
+  globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
   removeRegion: (id) => {
     regions = dropRegion(regions, id, localStorage);
@@ -253,6 +275,38 @@ let lastRegistered: ReadonlySet<string> | undefined;
 // defaults (KINDS[].color).
 let iconColorState: IconColorState = loadIconColors(localStorage);
 const iconColorFor = (kind: CraftKind): string => effectiveColor(kind, iconColorState);
+// 3D altitude view glue (wave 15). The layer's exaggeration and zoom are
+// read through live closures at render, so a settings change needs no
+// re-apply; the instance itself is created fresh per enable (air3d-wiring).
+// Globe truth: the inline style carries the projection at creation, so
+// getProjection() answers once the style applies — pre-apply it serializes
+// nothing (controls.ts header), and the stored wish is exactly what the map
+// will boot on, so it stands in honestly for the pre-apply window. (Function
+// declaration: createSettings reads it before this line runs.)
+function isGlobeProjection(): boolean {
+  return (map.getProjection()?.type ?? loadProjection(localStorage)) === "globe";
+}
+const air3d = createAir3dWiring({
+  map,
+  isGlobe: isGlobeProjection,
+  colorFor: (kind) => iconColorFor(kind as CraftKind),
+  createLayer: () =>
+    createAir3dLayer({
+      exag: () => air3dExag,
+      zoom: () => map.getZoom(),
+      pixelRatio: () => map.getPixelRatio(),
+    }),
+});
+function applyAir3d(on: boolean): void {
+  air3dOn = on;
+  const was = air3d.active();
+  air3d.apply(on);
+  // Newly live: seed it NOW (coalesced) — the next store update could be a
+  // poll-cycle away, and flat data already exists to map. (Boot call runs
+  // pre-style, so it never reaches the refreshRun reference.)
+  if (air3d.active() && !was) refreshRun.request();
+}
+applyAir3d(air3dOn); // boot restore — deferred until craft-icons exists
 // Playback engine, created at module scope after the timeline; the rewind
 // gates read it as null until then.
 let engine: PlaybackApi | null = null;
@@ -343,7 +397,11 @@ async function refresh(): Promise<void> {
   const opts: FeatureBuildOpts = { iconRegistered: registered, colorFor: iconColorFor };
   // Motion on live frames only (gated in rewind); one shared nowMs per pass.
   if (motionOn && !replay.rewound) opts.motion = { nowMs: Date.now() };
-  setCraftData(map, buildFeatureCollection(crafts, opts));
+  const fc = buildFeatureCollection(crafts, opts);
+  setCraftData(map, fc);
+  // The 3D layer consumes the SAME effective positions (a no-op when the
+  // layer is absent, so the flat path pays nothing).
+  air3d.feed(fc);
   let air = 0;
   let sea = 0;
   const counts = new Map<CraftKind, number>();
@@ -376,7 +434,9 @@ let lastCountFrame = 0;
 
 function onFrame(crafts: Craft[], t: number): void {
   lastPlayFrame = new Map(crafts.map((c) => [c.id, c]));
-  setCraftData(map, buildFeatureCollection(crafts, lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : undefined));
+  const fc = buildFeatureCollection(crafts, lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : undefined);
+  setCraftData(map, fc);
+  air3d.feed(fc); // rewind paints replayed altitudes (spec §C)
   // Thumb tracks every frame; HUD and counts are throttled.
   timeline.setCursor(t);
   const nowMs = performance.now();
@@ -669,6 +729,11 @@ function setupStyleLayers(): void {
   addAisTileLayers(map); // after hotzone: lands above it, below craft-icons
   addRegionLayers(map); // after the ais-tile outlines: on top of them, below craft-icons
   paintRegions(); // boot-restored sections (spec §B restore)
+  // Wave 15: re-apply the 3D layer after every style build (R3 — a rebuild
+  // drops custom layers without asking) and re-sync the Display rows'
+  // globe gating (a rebuild can land on either projection).
+  applyAir3d(air3dOn);
+  settingsUi.setGlobe(isGlobeProjection());
   if (engine != null && engine.state !== "idle") setPlaybackMode(map, true);
   if (trailId) {
     // Selected craft: re-anchor trail, prediction and dest marker from the
@@ -903,7 +968,11 @@ filters = createFilters(
     // filter built from it when the style first loads.
     if (!map.getLayer("craft-icons")) return;
     const f = buildIconFilter(v);
-    map.setFilter("craft-icons", f);
+    // Single writer of the craft-icons filter (contracts §2.2): the wiring
+    // re-composes the air-hide predicate on top when 3D is live, so a
+    // filter edit during 3D never reveals the hidden air subset. Labels
+    // carry air AND sea text and keep the raw kind filter (spec §B).
+    air3d.setIconFilter(f);
     map.setFilter("craft-labels", f);
     map.setFilter("craft-sublabels", f);
   },
@@ -939,19 +1008,55 @@ map.on("click", "craft-icons", (e) => {
 });
 map.on("click", (e) => {
   if (regionArmed) return;
+  // Wave 15 §B: a 3D pick wins before the flat query — air icons are hidden
+  // while the layer is live, but sea craft still arrive here through the
+  // unfiltered flat path. A miss (or an unknown id) falls through untouched.
+  const hit = air3d.hitTest(e.point.x, e.point.y);
+  if (hit != null) {
+    const craft = lastPlayFrame?.get(hit) ?? store.get(hit);
+    if (craft) {
+      panel.show(craft);
+      beginTrail(craft);
+      return;
+    }
+  }
   const features = map.queryRenderedFeatures(e.point, { layers: ["craft-icons"] });
   if (!features.length) {
     panel.hide();
     clearTrail();
   }
 });
+// Hover cursor (wave 15 §B): craft-icons enter/leave drive the flat path;
+// while 3D is live a map-level mousemove arbitrates both (the layer-scoped
+// events never fire for a custom layer, and the 3D pick can sit over a sea
+// icon). flatHover latches the last enter/leave so mousemove never stomps
+// the pointer the flat handlers just set.
+let flatHover = false;
+map.on("mousemove", (e) => {
+  if (regionArmed || !air3d.active()) return;
+  const hit = air3d.hitTest(e.point.x, e.point.y);
+  map.getCanvas().style.cursor = flatHover || hit != null ? "pointer" : "";
+});
 map.on("mouseenter", "craft-icons", () => {
   if (regionArmed) return;
+  flatHover = true;
   map.getCanvas().style.cursor = "pointer";
 });
 map.on("mouseleave", "craft-icons", () => {
   if (regionArmed) return;
+  flatHover = false;
   map.getCanvas().style.cursor = "";
+});
+
+// Projection changes (R3): the controls toggle's setProjection fires the
+// bundle's projectiontransition (Style#migrateProjection) without any
+// style.load — the only hook that needs nothing from controls.ts. Re-apply
+// the 3D posture (globe → layer back, mercator → layer out + filter back)
+// and re-gate the Display rows. Internal globe↔mercator renders fire it
+// too; the posture recompute is idempotent there.
+map.on("projectiontransition", () => {
+  applyAir3d(air3dOn);
+  settingsUi.setGlobe(isGlobeProjection());
 });
 
 // aiscast follow tile: push the settled viewport center, 1 s debounce,

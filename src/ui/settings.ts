@@ -9,6 +9,7 @@ import {
   todayIso,
   type BasemapChoice,
 } from "../data/basemap-cfg.js";
+import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
 import {
   AUTO_CREATE_MAX,
   AUTO_CREATE_MIN,
@@ -64,6 +65,9 @@ export interface SettingsApi {
   // Re-arm the satellite-date input's committed baseline from outside
   // (main's corrupt→today heal); never emits.
   setSatelliteDate: (iso: string) => void;
+  // Pushed from main on every projection change (wave 15 R3): mercator
+  // disables the 3D rows with the honest hint; never emits.
+  setGlobe: (on: boolean) => void;
   feedRates: HTMLElement
 }
 
@@ -125,6 +129,15 @@ export function createSettings(
     clearHome: () => void;
     motionOn: boolean;
     setMotion: (on: boolean) => void;
+    // 3D altitude view (wave 15 §C): boot values + change sinks (main owns
+    // persistence and the apply glue). Exaggeration is "auto" (zoom-driven)
+    // or a manual 1–20. globeInitial seeds the mercator-disabled posture;
+    // live flips arrive via setGlobe.
+    air3dOn: boolean;
+    setAir3d: (on: boolean) => void;
+    air3dExag: "auto" | number;
+    setAir3dExag: (v: "auto" | number) => void;
+    globeInitial: boolean;
     onArmRegion: (kind: RegionKind | null) => void;
     removeRegion: (id: string) => void;
     // Traffic boost (spec 2026-11-27 §F): boot value for the auto controls,
@@ -271,7 +284,91 @@ export function createSettings(
   motionText.textContent = "Smooth motion";
   motionLabel.append(motionInput, motionText);
   motionRow.appendChild(motionLabel);
-  displayGroup.append(displayTitle, motionRow);
+
+  // 3D altitude view (wave 15 §C): globe-only (R3) — every row here goes
+  // disabled with the honest hint while mercator, and the exaggeration pair
+  // additionally while 3D is off. The 3D checkbox keeps the stored wish as
+  // its check state even when disabled, so the toggle survives a flat detour.
+  const air3dRow = document.createElement("div");
+  air3dRow.className = "settings-row";
+  const air3dLabel = document.createElement("label");
+  const air3dCb = document.createElement("input");
+  air3dCb.type = "checkbox";
+  air3dCb.checked = opts.air3dOn;
+  air3dCb.setAttribute("aria-label", "3D altitude view");
+  const air3dText = document.createElement("span");
+  air3dText.textContent = "3D altitude view";
+  air3dLabel.append(air3dCb, air3dText);
+  const air3dHint = document.createElement("div");
+  air3dHint.className = "settings-line settings-air3d-hint";
+  air3dRow.append(air3dLabel, air3dHint);
+  air3dCb.addEventListener("change", () => {
+    opts.setAir3d(air3dCb.checked);
+    syncAir3dRows();
+  });
+
+  const exagAutoRow = document.createElement("div");
+  exagAutoRow.className = "settings-row";
+  const exagAutoLabel = document.createElement("label");
+  const exagAutoCb = document.createElement("input");
+  exagAutoCb.type = "checkbox";
+  exagAutoCb.checked = opts.air3dExag === "auto";
+  exagAutoCb.setAttribute("aria-label", "Auto exaggeration");
+  const exagAutoText = document.createElement("span");
+  exagAutoText.textContent = "Auto exaggeration";
+  exagAutoLabel.append(exagAutoCb, exagAutoText);
+  exagAutoRow.appendChild(exagAutoLabel);
+  exagAutoCb.addEventListener("change", () => {
+    // Turning auto OFF emits the slider's current number; the drawer cannot
+    // know the zoom-driven auto value, so a one-step flip is the honest seed.
+    const n = Number(exagInput.value);
+    opts.setAir3dExag(exagAutoCb.checked ? "auto" : Number.isFinite(n) ? n : 5);
+    syncAir3dRows();
+  });
+
+  const exagRow = document.createElement("div");
+  exagRow.className = "settings-row";
+  const exagLabel = document.createElement("label");
+  exagLabel.textContent = "Altitude exaggeration";
+  const exagInput = document.createElement("input");
+  exagInput.type = "range";
+  exagInput.min = String(EXAG_MIN);
+  exagInput.max = String(EXAG_MAX);
+  exagInput.step = "1";
+  exagInput.value = String(typeof opts.air3dExag === "number" ? opts.air3dExag : 5);
+  exagInput.setAttribute("aria-label", "Altitude exaggeration");
+  const exagVal = document.createElement("span");
+  exagVal.className = "settings-value";
+  exagVal.textContent = `${exagInput.value} ×`;
+  exagInput.addEventListener("input", () => {
+    // Disabled inputs fire nothing in a real browser; guard for parity.
+    if (exagAutoCb.checked) return;
+    const n = Number(exagInput.value);
+    if (!Number.isFinite(n)) return;
+    const v = Math.min(EXAG_MAX, Math.max(EXAG_MIN, Math.round(n)));
+    exagInput.value = String(v);
+    exagVal.textContent = `${v} ×`;
+    opts.setAir3dExag(v);
+  });
+  exagRow.append(exagLabel, exagInput, exagVal);
+
+  let globeOn = opts.globeInitial;
+  function syncAir3dRows(): void {
+    const dead = !globeOn;
+    const off = dead || !air3dCb.checked;
+    const disable = (ctl: HTMLInputElement, row: HTMLElement, isOff: boolean): void => {
+      ctl.disabled = isOff;
+      ctl.setAttribute("aria-disabled", String(isOff));
+      row.classList.toggle("settings-row-disabled", isOff);
+    };
+    disable(air3dCb, air3dRow, dead);
+    air3dHint.textContent = dead ? "Switch to globe to enable" : "";
+    disable(exagAutoCb, exagAutoRow, off);
+    disable(exagInput, exagRow, off || exagAutoCb.checked);
+  }
+
+  displayGroup.append(displayTitle, motionRow, air3dRow, exagAutoRow, exagRow);
+  syncAir3dRows();
 
   // Map display (spec 2026-11-30 §C): basemap select (the drawer's only
   // select, stand-down idiom), satellite date (commit-on-enter + day arrows
@@ -868,5 +965,10 @@ export function createSettings(
     dateInput.value = iso;
   }
 
-  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, feedRates: feedGroup };
+  function setGlobe(on: boolean): void {
+    globeOn = on;
+    syncAir3dRows();
+  }
+
+  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, setGlobe, feedRates: feedGroup };
 }
