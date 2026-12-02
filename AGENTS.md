@@ -11,8 +11,9 @@ Local, single-user web app: live world map of **aircraft** (OpenSky ADS-B) and
 click-to-open detail panel (FAA type/year/owner for US-registered aircraft),
 model-driven aircraft shape-family icons (see Aircraft icons below),
 kind filter drawer, live aircraft poll-rate slider, timeline rewind, a status
-HUD, a live traffic monitor panel, a globe/flat projection toggle, and
-user-drawn ADS-B/AIS map sections.
+HUD, a live traffic monitor panel, a globe/flat projection toggle, a
+globe-only 3D aircraft altitude view, and user-drawn ADS-B/AIS map
+sections.
 
 ## Commands
 
@@ -387,6 +388,63 @@ Counting caveats (verified Nov 2026):
 - The device series is machine-wide by construction: other apps' traffic
   dilutes the radar-vs-device comparison (that is the point of the panel).
 
+## 3D aircraft view — wave 15 (`src/map/air3d.ts`, `src/map/air3d-wiring.ts`, `src/data/air3d-cfg.ts`)
+
+Globe-only altitude view. Settings → Display: "3D altitude view" checkbox
+(`radar.air3d`, default **off**) + exaggeration (`radar.air3dExag`: "auto"
+— zoom-driven, ≈40 px at FL350, clamped [1,20] — or manual 1–20). While on,
+the custom layer `air-3d` (renderingMode `"3d"`, anchored
+`addLayer(air3d, "craft-icons")`) draws air craft as altitude-placed
+silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
+art comes from a lazily rebuilt texture atlas packed from the exact
+`map.getImage(...)` rasters already registered (family + pack, mixed
+48/96 px — image registration has no events, so the diff sits at the
+settled `setCraft` seam). The flat `craft-icons` air subset hides via
+`["!=",["get","domain"],"air"]` composed on top of the kind filter
+(features carry `domain`; `air3d-wiring` is the sole composer of the
+craft-icons filter — a kind-filter edit during 3D re-composes the hide
+predicate, never reveals air). Altitude is feet end-to-end (geo-preferred,
+baro-fallback); the feet→meters conversion happens only inside the layer.
+On mercator the layer stays out of the style, flat icons keep the full set,
+and the controls render disabled with a "Switch to globe to enable" hint.
+Re-applied on every style build and every `projectiontransition`. Hit
+testing is CPU: `queryRenderedFeatures` is blind to custom layers, so each
+frame projects the craft through a JS mirror of the shader prelude math
+into a live mark-sweep cache (pure-globe only — during the ~300 ms
+globe↔flat morph drawn positions blend, so picks can transiently diverge;
+accepted), and click/hover route through the 3D pick ahead of the flat
+query. A throwing `render()` self-disables with one `console.warn`: flat
+icons restore immediately, the checkbox mirrors reality, nothing persists —
+`radar.air3d` keeps the ON wish (settings = wish, restore = reality; a
+reload retries, one click revives). Browser-pending: sphere placement,
+occlusion, pick feel, FPS.
+
+MapLibre 5.24.1 custom-layer contract (bundle-verified,
+`ML_Docs/research/w15-contracts.md`):
+
+- `render(gl, options)` receives **exactly** `{farZ, nearZ, fov,
+  modelViewProjectionMatrix, projectionMatrix, shaderData:{variantName,
+  vertexShaderPrelude, define}, defaultProjectionData}` and nothing else
+  (no `sourceData`, no `programVariables` — v6-era); called in the
+  translucent pass only, GL state may be left dirty.
+- `projectTileFor3D(pos, elevation)` is **GLSL inside
+  `shaderData.vertexShaderPrelude`** (globe: radial lift
+  `spherePos*(1+elevation/6371008.8)`), not a JS method; the prelude has no
+  version header — custom shaders carry their own `#version 300 es` +
+  precision. Programs cache per `variantName`, compiled lazily at each
+  variant's first render.
+- `renderingMode:"3d"` shares fill-extrusion depth (LEQUAL ReadWrite) and
+  gets the painter's one-shot globe depth prepass for free — occlusion
+  behind the sphere's limb comes free; side effect: 2D layers drawn after
+  ours in the pass are depth-disabled.
+- `addLayer` skips style-spec validation for custom layers (only
+  id/render/renderingMode are checked) and `getStyle()` drops them — so
+  `validateStyleMin` **REJECTS** `type:"custom"` and
+  `test/style-validation.test.ts` excludes `air-3d` (the layer is instead
+  pinned by its own addLayer-contract tests).
+- `setProjection` survives layers; a projection change fires
+  `projectiontransition`, **not** `style.load` — that is the re-apply hook.
+
 ## Architecture at a glance
 
 - `shared/craft.ts` — `Craft` type, 14 `KINDS` (air: commercial, business,
@@ -492,7 +550,11 @@ Counting caveats (verified Nov 2026):
   passes the `motion` opt only while `motionOn && !replay.rewound` (playback
   frames never do), a 200 ms repaint tick (`startMotionTick`) armed/disposed
   around rewind via `syncMotionTick` at every gate flip, drawer toggle flips
-  the flag + persists + rebuilds immediately),
+  the flag + persists + rebuilds immediately; 3D altitude view (wave 15) —
+  restores `radar.air3d`/`radar.air3dExag` at boot, re-runs `applyAir3d`
+  on every style build + `projectiontransition`, feeds the layer from both
+  settled seams, routes click/hover through the 3D pick while live, and a
+  self-disable flips the checkbox without persisting),
   `map/` (basemap probe, map creation, icon rasterization, `icon-urls.ts` =
   13 air family + 10 sea SVG imports = 23 entries, `pack-icons.ts` = lazy
   pack‑icon loader (fetch `GET /icons/*` → transform → 96×96 raster →
@@ -510,6 +572,9 @@ Counting caveats (verified Nov 2026):
   `craft-icons`),
   `motion.ts` = dead-reckoning `effectivePosition` (air-only, 150 s cap,
   exclusions pass the raw fix) + `startMotionTick` throw-giving loop,
+  `air3d.ts` = the wave 15 3D altitude engine (custom layer `air-3d` — see
+  3D aircraft view above) + `air3d-wiring.ts` = its map glue (enable /
+  globe gating / craft-icons filter composition / hit test; no GL),
   `regions.ts` = user-region fill/outline + preview layers
   + `region-walls` (fill-extrusion rings to 50 km — `wallRing` pure math:
   outer + inset hole, degenerate→footprint — on a dedicated
@@ -522,6 +587,8 @@ Counting caveats (verified Nov 2026):
   `replay.ts` =
   client-side update suppression gate for rewind, `motion-cfg.ts` =
   `radar.motion` load/save ("1"/"0"; absent/corrupt/throw → on),
+  `air3d-cfg.ts` = `radar.air3d` ("1"/"0", default off) + `radar.air3dExag`
+  ("auto" | number clamped [1,20]; corrupt/throw → default),
   `browser-tx.ts` = 5 s resource-timing harvest of external-origin WAN
   downloads (transferSize only, name+startTime dedupe) reported via
   `traffic.report`), `ui/` (panel (FAA info
@@ -549,7 +616,10 @@ Counting caveats (verified Nov 2026):
   while connected with none seen yet; visible only while
   `secondary.enabled && connected`); the settings drawer has an "AIS fill"
   home-tile park/clear control (posts `settings.update {homeRegion}`) and a
-  "Smooth motion" checkbox (Display group → `opts.setMotion`); the park
+  "Smooth motion" checkbox (Display group → `opts.setMotion`) + the wave 15
+  3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
+  `opts.setAir3d`/`setAir3dExag` — all disabled with the hint on mercator,
+  the exaggeration pair also while 3D is off); the park
   button renders disabled as "Needs AISCAST_API_KEY" while status
   `secondary.enabled === false` — server-sourced truth re-applied on every
   `setStats`, legacy frames without the field treated as enabled; the
@@ -639,5 +709,5 @@ Counting caveats (verified Nov 2026):
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 65 files, 1452 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1533 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.

@@ -118,3 +118,34 @@ correctness, occlusion, pick feel, FPS at load, motion smoothness, rewind.
 5. Exaggeration defaults to Auto (scale-proportional); manual override exists
    because data-lovers will want 20×.
 6. GOES/other backlog unaffected.
+
+## Shipped deviations (2026-12-02)
+
+Where the implementation landed vs the plan's text above (all reviewed in):
+
+- **R1 shipped lazier**: programs compile per `variantName` at that
+  variant's FIRST render (and draw in that same frame — no frame ever draws
+  with a missing program), rather than eagerly compiling both variants at
+  the first render. The morph contract holds either way.
+- **"QUADS" ships as `gl.TRIANGLES`**: WebGL2 has no QUADS primitive; a
+  quad is two triangles (6 vertices from `QUAD_CORNERS`, BL-BR-TR /
+  BL-TR-TL).
+- **`buildAir3dBuffers` gained a third optional `atlas` param**
+  (`Pick<AtlasLayout, "size" | "uv">`): omitted → lines-only buffers (an
+  icon name with no atlas cell drops its quad but keeps its leader line).
+- **Self-disable keeps the stored toggle ON** (plan R5's "restores flat
+  icons" refined): the dead layer is torn down and flat icons restore
+  immediately, the checkbox mirrors reality via `setAir3dChecked`, and
+  NOTHING persists — `radar.air3d` keeps its ON wish, so a reload retries
+  3D and one click revives it here (settings = wish, restore = reality).
+- The CPU hit-test mirror (`projectCraftToScreen`) mirrors the **pure
+  globe** shader path only. While a globe↔fallback morph runs the shader
+  blends the two projections (`u_projection_transition` mid), so hit
+  positions can transiently diverge from drawn positions for the ~300 ms
+  transition — accepted (review M1): the divergence is transient and the
+  layer is globe-only; the mirror implements exactly the settled-globe
+  contract.
+- Auto-exaggeration **seeds the manual slider at 5** when flipping off Auto
+  (the slider displays 5 while Auto is on; the flip passes the slider's
+  displayed value to `setAir3dExag`, so a prior manual value survives an
+  Auto round-trip).
