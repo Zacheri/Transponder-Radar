@@ -68,6 +68,9 @@ export interface SettingsApi {
   // Pushed from main on every projection change (wave 15 R3): mercator
   // disables the 3D rows with the honest hint; never emits.
   setGlobe: (on: boolean) => void;
+  // Mirrors a self-disable into the checkbox without persisting (R5
+  // restore: the stored wish survives); never emits.
+  setAir3dChecked: (on: boolean) => void;
   feedRates: HTMLElement
 }
 
@@ -970,5 +973,12 @@ export function createSettings(
     syncAir3dRows();
   }
 
-  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, setGlobe, feedRates: feedGroup };
+  // R5 self-disable restore: mirror reality into the checkbox without
+  // emitting anything — the persisted wish (radar.air3d) stays untouched.
+  function setAir3dChecked(on: boolean): void {
+    air3dCb.checked = on;
+    syncAir3dRows();
+  }
+
+  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, setGlobe, setAir3dChecked, feedRates: feedGroup };
 }

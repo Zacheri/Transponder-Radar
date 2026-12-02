@@ -237,6 +237,7 @@ export function buildAir3dBuffers(
   let qp = 0;
   let qu = 0;
   let qc = 0;
+  let qs = 0;
   for (const c of quaded) {
     const uv = atlas!.uv.get(c.icon)!;
     const x = mercatorX(c.lon);
@@ -260,7 +261,7 @@ export function buildAir3dBuffers(
       quadColors[qc++] = g;
       quadColors[qc++] = b;
       quadColors[qc++] = 1;
-      quadSizes[v] = halfSize; // per-quad constant, filled 6×
+      quadSizes[qs++] = halfSize; // per-quad constant, filled 6×
     }
   }
   return { linePositions, lineColors, quadPositions, quadUvs, quadColors, quadSizes };
@@ -270,7 +271,13 @@ export function buildAir3dBuffers(
 // screen projection (hit-test CPU mirror of the shader prelude)
 // ---------------------------------------------------------------------------
 
-export type ProjectedCraft = { x: number; y: number; altFt: number | null };
+export type ProjectedCraft = {
+  x: number;
+  y: number;
+  altFt: number | null;
+  /** Internal: last-frame stamp for the live cache's mark-and-sweep reuse. */
+  frame?: number;
+};
 
 function transformVec4(m: ArrayLike<number>, x: number, y: number, z: number, w: number): [number, number, number, number] {
   return [
@@ -288,6 +295,13 @@ function transformVec4(m: ArrayLike<number>, x: number, y: number, z: number, w:
  * defaultProjectionData.mainMatrix → clipSpaceToPixelsMatrix. Null behind
  * the camera (w ≤ 0) or on non-finite input. Mercator is the flat path:
  * elevation rides z through the matrix (matching projectTileFor3D there).
+ *
+ * Honesty note (wave 15 review): this mirrors the PURE-globe shader path,
+ * NOT the morph blend. While a globe↔fallback morph runs the bundle shades
+ * a blend of the two projections (`u_projection_transition` ≤ 0.999), so
+ * hit positions can diverge from drawn positions for the ~300 ms of the
+ * transition. Accepted: the divergence is transient, and the layer is
+ * globe-only — the mirror implements exactly the settled-globe contract.
  */
 export function projectCraftToScreen(
   c: Air3dCraft,
@@ -456,6 +470,9 @@ export function createAir3dLayer(deps: {
   exag: () => "auto" | number;
   zoom: () => number;
   pixelRatio?: () => number;
+  /** R5 restore hook: fired exactly once from the first throwing render,
+   * right after the one log line — the owner tears the layer down. */
+  onSelfDisable?: () => void;
 }): Air3dLayer {
   let map: Air3dMap | null = null;
   let disposed = false;
@@ -481,7 +498,13 @@ export function createAir3dLayer(deps: {
   let texture: WebGLTexture | null = null;
   const buffers = new Map<string, WebGLBuffer>();
   const vaos = new Map<ProgramKind, WebGLVertexArrayObject>();
+  // The hit-test cache is a LIVE map reused across frames (20k craft × 5 Hz
+  // must not allocate a Map + an object per craft every frame): entries are
+  // mutated in place and a per-entry `frame` stamp marks the survivors;
+  // unswept ids (removed craft, points that fell behind the camera) are
+  // deleted after each pass. getProjected() hands out this same map.
   let projected = new Map<string, ProjectedCraft>();
+  let frame = 0;
 
   function requireBuffer(name: string): WebGLBuffer {
     let b = buffers.get(name);
@@ -694,18 +717,31 @@ export function createAir3dLayer(deps: {
   }
 
   function rebuildProjected(variant: string, pd: ProjectionDataLike, exag: number): void {
-    const next = new Map<string, ProjectedCraft>();
+    // Pure-globe CPU mirror per projectCraftToScreen's honesty note: during
+    // the globe↔fallback morph the drawn positions blend, so these can
+    // transiently diverge (~300 ms, accepted).
+    frame++;
     const c2p = map?.transform?.clipSpaceToPixelsMatrix;
     if (!c2p) {
-      projected = next;
+      projected.clear();
       return;
     }
     const isGlobe = variant === "globe";
     for (const c of craft) {
       const p = projectCraftToScreen(c, exag, isGlobe, pd.mainMatrix, c2p);
-      if (p) next.set(c.id, { x: p.x, y: p.y, altFt: c.altFt });
+      if (!p) continue;
+      let e = projected.get(c.id);
+      if (e) {
+        e.x = p.x;
+        e.y = p.y;
+        e.altFt = c.altFt;
+      } else {
+        e = { x: p.x, y: p.y, altFt: c.altFt };
+        projected.set(c.id, e);
+      }
+      e.frame = frame;
     }
-    projected = next;
+    for (const [id, e] of projected) if (e.frame !== frame) projected.delete(id);
   }
 
   function dispose(): void {
@@ -723,7 +759,7 @@ export function createAir3dLayer(deps: {
     vaos.clear();
     if (texture) gl.deleteTexture(texture);
     texture = null;
-    projected = new Map();
+    projected.clear();
   }
 
   return {
@@ -756,6 +792,7 @@ export function createAir3dLayer(deps: {
       } catch (err) {
         disabled = true; // R5: one log, then a silent nothing-layer
         console.warn("air-3d: render failed, 3D altitude view disabled", err);
+        deps.onSelfDisable?.(); // once: `disabled` short-circuits every later frame
       }
     },
 

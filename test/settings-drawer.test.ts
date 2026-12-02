@@ -1078,6 +1078,19 @@ describe("settings 3D altitude view rows", () => {
     expect(air3dHint().textContent).toBe("Switch to globe to enable");
   });
 
+  it("setAir3dChecked flips the checkbox without persisting (R5 self-disable restore)", () => {
+    const { ui, opts, air3dCb, exagAuto } = setup();
+    expect(air3dCb().checked).toBe(true);
+    ui.setAir3dChecked(false);
+    expect(air3dCb().checked).toBe(false);
+    expect(opts.setAir3d).not.toHaveBeenCalled(); // the stored wish stays untouched
+    expect(disabledOf(exagAuto())).toBe(true); // dependent rows follow, live
+    ui.setAir3dChecked(true);
+    expect(air3dCb().checked).toBe(true);
+    expect(disabledOf(exagAuto())).toBe(false);
+    expect(opts.setAir3d).not.toHaveBeenCalled();
+  });
+
   it("exag pair is disabled while 3D is off, live on the checkbox toggle", () => {
     const { air3dCb, exagAuto, exagSlider } = setup(true, undefined, DEFAULT_CFG, {}, { on: false });
     expect(disabledOf(exagAuto())).toBe(true);

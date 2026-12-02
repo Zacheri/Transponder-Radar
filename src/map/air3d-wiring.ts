@@ -52,7 +52,11 @@ export function createAir3dWiring(deps: {
   map: Air3dWiringMap;
   isGlobe: () => boolean;
   colorFor: (kind: string) => string;
-  createLayer: () => Air3dLayer;
+  /** The host builds the engine layer, handing it the self-disable handler
+   * (R5): a throwing render lands in `selfDisabled` below. */
+  createLayer: (onSelfDisable: () => void) => Air3dLayer;
+  /** Called after a self-disable teardown (host flips its checkbox, warns). */
+  onSelfDisabled?: () => void;
 }): Air3dWiring {
   const { map } = deps;
   let enabled = false;
@@ -72,7 +76,7 @@ export function createAir3dWiring(deps: {
     const want = enabled && deps.isGlobe() && map.getLayer(CRAFT_ICONS) != null;
     if (want && layer === null) {
       baseFilter = map.getFilter(CRAFT_ICONS);
-      layer = deps.createLayer();
+      layer = deps.createLayer(selfDisabled);
       map.addLayer(layer, CRAFT_ICONS);
       map.setFilter(CRAFT_ICONS, composeAirHiddenFilter(baseFilter));
     } else if (!want && layer !== null) {
@@ -81,6 +85,18 @@ export function createAir3dWiring(deps: {
       layer = null;
       if (map.getLayer(CRAFT_ICONS) != null) map.setFilter(CRAFT_ICONS, baseFilter);
     }
+  }
+
+  // R5 restore: the engine caught a throwing render and will never draw
+  // again — tear down exactly like a user disable (drop the dead reference
+  // so active() goes false and its frozen projected cache is unreachable,
+  // restore the captured flat filter) and stay down until the user re-
+  // enables. Persisting is the host's business, and it persists nothing:
+  // the stored wish survives a reload, one click revives 3D here.
+  function selfDisabled(): void {
+    enabled = false;
+    sync();
+    deps.onSelfDisabled?.();
   }
 
   return {

@@ -195,6 +195,9 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     // The live layer reads this through its getter closure — no re-apply.
     air3dExag = v;
     saveAir3dExag(v, localStorage);
+    // With motion off and the feeds quiet no frame may be coming: nudge one
+    // so the exaggeration change lands while the map otherwise sits still.
+    map.triggerRepaint();
   },
   globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
@@ -290,12 +293,22 @@ const air3d = createAir3dWiring({
   map,
   isGlobe: isGlobeProjection,
   colorFor: (kind) => iconColorFor(kind as CraftKind),
-  createLayer: () =>
+  createLayer: (onSelfDisable) =>
     createAir3dLayer({
       exag: () => air3dExag,
       zoom: () => map.getZoom(),
       pixelRatio: () => map.getPixelRatio(),
+      onSelfDisable,
     }),
+  onSelfDisabled: () => {
+    // R5 restore: the wiring tore the dead layer down and the flat icons are
+    // back immediately. Flip the checkbox to match — and persist NOTHING:
+    // radar.air3d keeps its stored ON wish, so a reload retries 3D and one
+    // click revives it here.
+    air3dOn = false;
+    settingsUi.setAir3dChecked(false);
+    console.warn("air-3d: render failed — 3D view turned off, flat icons restored");
+  },
 });
 function applyAir3d(on: boolean): void {
   air3dOn = on;

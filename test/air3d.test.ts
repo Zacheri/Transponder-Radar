@@ -206,6 +206,35 @@ describe("buildAir3dBuffers", () => {
     expect(b.quadSizes[2]).toBeCloseTo(24, 12);
   });
 
+  it("writes each craft's quad size into its OWN six slots (running cursor, C1)", () => {
+    // 3 quad-bearing crafts with mixed raster sizes + one unregistered icon:
+    // a per-corner loop index (instead of a cursor) lands every craft's size
+    // in slots 0-5 and leaves the rest zero — craft 2..N render as dots.
+    const images: Record<string, ReturnType<typeof raster>> = {
+      narrowbody: raster(96),
+      piston: raster(48),
+      widebody: raster(96),
+    };
+    const atlas = layoutAtlas(["narrowbody", "piston", "widebody"], (n) => images[n]);
+    const b = buildAir3dBuffers(
+      [
+        craft({ id: "a", icon: "narrowbody" }), // 96 px → CSS half 24
+        craft({ id: "b", icon: "piston" }), // 48 px → CSS half 12
+        craft({ id: "c", icon: "widebody" }), // 96 px → CSS half 24
+        craft({ id: "d", icon: "unregistered" }), // no atlas cell → no slots
+      ],
+      1,
+      atlas,
+    );
+    expect(b.quadSizes.length).toBe(18); // exactly 3 quaded crafts × 6
+    for (let v = 0; v < 6; v++) {
+      expect(b.quadSizes[v]).toBeCloseTo(24, 9);
+      expect(b.quadSizes[6 + v]).toBeCloseTo(12, 9);
+      expect(b.quadSizes[12 + v]).toBeCloseTo(24, 9);
+    }
+    expect(Array.from(b.quadSizes).some((s) => s === 0)).toBe(false); // nothing left unwritten
+  });
+
   it("drops the quad but keeps the line when the icon name has no atlas cell", () => {
     const b = buildAir3dBuffers([craft({ altFt: 5000 })], 1, { size: 64, uv: new Map() });
     expect(b.linePositions.length).toBe(6);
@@ -642,6 +671,57 @@ describe("createAir3dLayer — GL stub", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("onSelfDisable fires exactly once from the throwing render, never on later frames (R5 restore hook)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const onSelfDisable = vi.fn();
+      const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5, onSelfDisable });
+      const gl = fakeGl({ drawThrows: new Error("context loss") });
+      layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+      setCraftTwo(layer);
+      layer.render(gl as never, renderOptions("globe") as never);
+      expect(onSelfDisable).toHaveBeenCalledTimes(1);
+      layer.render(gl as never, renderOptions("globe") as never);
+      layer.render(gl as never, renderOptions("mercator") as never);
+      expect(onSelfDisable).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("onSelfDisable never fires while renders stay healthy", () => {
+    const onSelfDisable = vi.fn();
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5, onSelfDisable });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(onSelfDisable).not.toHaveBeenCalled();
+  });
+
+  it("reuses the projected map and per-craft entries across frames (M3: no per-frame allocation churn)", () => {
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    const first = layer.getProjected();
+    const entryA = first.get("a")!;
+    const yBefore = entryA.y;
+
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    expect(layer.getProjected()).toBe(first); // the same live map, not a fresh one
+    expect(layer.getProjected().get("a")).toBe(entryA); // entry mutated in place, not re-allocated
+
+    // New data rewrites the SAME entry objects, and vanished craft are swept.
+    layer.setCraft([craft({ id: "a", altFt: 35000, icon: "narrowbody", lat: 10 })]);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    expect(first.size).toBe(1);
+    expect(layer.getProjected().get("a")).toBe(entryA);
+    expect(entryA.y).not.toBe(yBefore); // rewritten with the new position
   });
 
   it("onRemove deletes the GL resources; renders after removal are silent", () => {

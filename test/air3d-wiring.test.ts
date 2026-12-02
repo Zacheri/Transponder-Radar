@@ -51,7 +51,13 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
     getProjected: () => projected,
     dispose: vi.fn(),
   };
-  return { layer: layer as unknown as Air3dLayer & { setCraft: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }, fed };
+  return {
+    layer: layer as unknown as Air3dLayer & { setCraft: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> },
+    fed,
+    // Wiring hands createLayer the self-disable handler it wants the engine
+    // to fire when a render throws; tests invoke it to play that death.
+    selfDisable: null as (() => void) | null,
+  };
 }
 
 function setup(opts: { globe?: boolean; map?: ReturnType<typeof fakeWiringMap>; projected?: ReadonlyMap<string, ProjectedCraft> } = {}) {
@@ -63,8 +69,9 @@ function setup(opts: { globe?: boolean; map?: ReturnType<typeof fakeWiringMap>; 
     map: m.map,
     isGlobe,
     colorFor,
-    createLayer: () => {
+    createLayer: (onSelfDisable) => {
       const f = fakeLayer(opts.projected);
+      f.selfDisable = onSelfDisable;
       made.push(f);
       return f.layer;
     },
@@ -314,5 +321,47 @@ describe("hit-test routing", () => {
     wiring.apply(true);
     wiring.apply(false);
     expect(wiring.hitTest(101, 99)).toBeNull();
+  });
+});
+
+describe("self-disable restore (R5)", () => {
+  it("the handler wired into the engine tears down like a disable: inactive, filter restored, hit test inert", () => {
+    const { m, wiring, made } = setup();
+    wiring.apply(true);
+    expect(typeof made[0].selfDisable).toBe("function");
+    made[0].selfDisable!();
+    expect(wiring.active()).toBe(false);
+    expect(m.removeLayer).toHaveBeenCalledWith(AIR3D_LAYER_ID);
+    expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(m.currentFilter.value).toBe(KIND_FILTER); // captured base restored by reference
+    expect(wiring.hitTest(101, 99)).toBeNull(); // the dead projected cache is unreachable
+  });
+
+  it("notifies the host once; stays down across syncs until the user re-enables", () => {
+    const onSelfDisabled = vi.fn();
+    const m = fakeWiringMap();
+    const made: ReturnType<typeof fakeLayer>[] = [];
+    const wiring = createAir3dWiring({
+      map: m.map,
+      isGlobe: () => true,
+      colorFor: () => "#fff",
+      createLayer: (onSelfDisable) => {
+        const f = fakeLayer();
+        f.selfDisable = onSelfDisable;
+        made.push(f);
+        return f.layer;
+      },
+      onSelfDisabled,
+    });
+    wiring.apply(true);
+    made[0].selfDisable!();
+    expect(onSelfDisabled).toHaveBeenCalledTimes(1);
+    wiring.sync(); // projection/style churn must not resurrect the dead layer
+    expect(wiring.active()).toBe(false);
+    expect(made.length).toBe(1);
+    wiring.apply(true); // the user's one click: fresh instance, air hidden again
+    expect(wiring.active()).toBe(true);
+    expect(made.length).toBe(2);
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
   });
 });
