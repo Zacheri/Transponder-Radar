@@ -399,15 +399,23 @@ silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
 art comes from a lazily rebuilt texture atlas packed from the exact
 `map.getImage(...)` rasters already registered (family + pack, mixed
 48/96 px — image registration has no events, so the diff sits at the
-settled `setCraft` seam). The flat `craft-icons` air subset hides via
-`["!=",["get","domain"],"air"]` composed on top of the kind filter
-(features carry `domain`; `air3d-wiring` is the sole composer of the
-craft-icons filter — a kind-filter edit during 3D re-composes the hide
-predicate, never reveals air). Altitude is feet end-to-end (geo-preferred,
+settled `setCraft` seam). The flat air subset hides via
+`["!=",["get","domain"],"air"]` composed on top of the kind filter on
+**all three craft layers** — `craft-icons`, `craft-labels`,
+`craft-sublabels` (features carry `domain`; `air3d-wiring` is the sole
+composer of the three layer filters and the single map-side writer — the
+filters drawer forwards every kind-filter edit to `setKindFilter`, and an
+edit during 3D re-composes the hide predicate without ever revealing air;
+labels hide with the icons because ground-anchored air label text under a
+lifted silhouette is a visible artifact — wave 15 final review M-2).
+Altitude is feet end-to-end (geo-preferred,
 baro-fallback); the feet→meters conversion happens only inside the layer.
 On mercator the layer stays out of the style, flat icons keep the full set,
 and the controls render disabled with a "Switch to globe to enable" hint.
-Re-applied on every style build and every `projectiontransition`. Hit
+Re-applied on every style build and every `projectiontransition`. Enabling
+(or re-adding after a projection flip) while rewound seeds the layer from
+the LAST REPLAY FRAME, never the live store, and `refresh()` never feeds
+the 3D layer while rewound (spec §C). Hit
 testing is CPU: `queryRenderedFeatures` is blind to custom layers, so each
 frame projects the craft through a JS mirror of the shader prelude math
 into a live mark-sweep cache (pure-globe only — during the ~300 ms
@@ -439,9 +447,10 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   ours in the pass are depth-disabled.
 - `addLayer` skips style-spec validation for custom layers (only
   id/render/renderingMode are checked) and `getStyle()` drops them — so
-  `validateStyleMin` **REJECTS** `type:"custom"` and
-  `test/style-validation.test.ts` excludes `air-3d` (the layer is instead
-  pinned by its own addLayer-contract tests).
+  `validateStyleMin` **REJECTS** `type:"custom"`: the style-validation
+  fixtures are static stylesheets and structurally can't carry the
+  runtime-created `air-3d`; the layer is pinned instead by its own
+  addLayer-contract tests (`test/air3d.test.ts`).
 - `setProjection` survives layers; a projection change fires
   `projectiontransition`, **not** `style.load` — that is the re-apply hook.
 

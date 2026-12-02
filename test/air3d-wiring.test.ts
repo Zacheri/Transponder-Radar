@@ -17,10 +17,18 @@ import type { CraftFeature, FeatureCollection } from "../src/data/features.js";
 // wiring must capture/restore it BY REFERENCE, never rebuild it).
 const KIND_FILTER = ["all", ["in", ["get", "kind"], ["literal", ["commercial", "cargo"]]]];
 
+// addCraftLayers creates all three craft layers together, all filtered by
+// the same kind filter (layers.ts) — the fake mirrors that coupling.
+const CRAFT_LAYER_IDS = ["craft-icons", "craft-labels", "craft-sublabels"];
+
 function fakeWiringMap(opts: { withCraftIcons?: boolean; filter?: unknown } = {}) {
   const layers = new Set<string>();
-  if (opts.withCraftIcons !== false) layers.add("craft-icons");
-  const currentFilter: { value: unknown } = { value: opts.filter === undefined ? KIND_FILTER : opts.filter };
+  const boxes = new Map<string, { value: unknown }>();
+  if (opts.withCraftIcons !== false) for (const id of CRAFT_LAYER_IDS) layers.add(id);
+  for (const id of CRAFT_LAYER_IDS) boxes.set(id, { value: opts.filter === undefined ? KIND_FILTER : opts.filter });
+  const currentFilter = boxes.get("craft-icons")!;
+  const labelFilter = boxes.get("craft-labels")!;
+  const sublabelFilter = boxes.get("craft-sublabels")!;
   const added: Array<{ id: string; before?: string }> = [];
   const addLayer = vi.fn((layer: { id: string }, before?: string) => {
     layers.add(layer.id);
@@ -28,16 +36,17 @@ function fakeWiringMap(opts: { withCraftIcons?: boolean; filter?: unknown } = {}
   });
   const removeLayer = vi.fn((id: string) => layers.delete(id));
   const setFilter = vi.fn((id: string, f: unknown) => {
-    if (id === "craft-icons") currentFilter.value = f;
+    const box = boxes.get(id);
+    if (box && layers.has(id)) box.value = f;
   });
   const map: Air3dWiringMap = {
     getLayer: (id) => (layers.has(id) ? { id } : undefined),
     addLayer,
     removeLayer,
-    getFilter: (id) => (id === "craft-icons" ? currentFilter.value : undefined),
+    getFilter: (id) => (layers.has(id) ? boxes.get(id)?.value : undefined),
     setFilter,
   };
-  return { map, layers, currentFilter, added, addLayer, removeLayer, setFilter };
+  return { map, layers, currentFilter, labelFilter, sublabelFilter, added, addLayer, removeLayer, setFilter };
 }
 
 function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
@@ -60,15 +69,30 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
   };
 }
 
-function setup(opts: { globe?: boolean; map?: ReturnType<typeof fakeWiringMap>; projected?: ReadonlyMap<string, ProjectedCraft> } = {}) {
+function setup(opts: {
+  globe?: boolean;
+  map?: ReturnType<typeof fakeWiringMap>;
+  projected?: ReadonlyMap<string, ProjectedCraft>;
+  rewound?: boolean;
+  hasReplayFrame?: boolean;
+} = {}) {
   const m = opts.map ?? fakeWiringMap();
   const made: ReturnType<typeof fakeLayer>[] = [];
-  const isGlobe = vi.fn(() => opts.globe ?? true);
+  let globe = opts.globe ?? true;
+  const isGlobe = vi.fn(() => globe);
   const colorFor = vi.fn((kind: string) => (kind === "military" ? "#ff1122" : "#4fc3f7"));
+  const isRewound = vi.fn(() => opts.rewound ?? false);
+  const hasReplayFrame = vi.fn(() => opts.hasReplayFrame ?? false);
+  const seedLive = vi.fn();
+  const seedReplay = vi.fn();
   const wiring = createAir3dWiring({
     map: m.map,
     isGlobe,
     colorFor,
+    isRewound,
+    hasReplayFrame,
+    seedLive,
+    seedReplay,
     createLayer: (onSelfDisable) => {
       const f = fakeLayer(opts.projected);
       f.selfDisable = onSelfDisable;
@@ -76,7 +100,18 @@ function setup(opts: { globe?: boolean; map?: ReturnType<typeof fakeWiringMap>; 
       return f.layer;
     },
   });
-  return { m, wiring, made, isGlobe, colorFor };
+  return {
+    m,
+    wiring,
+    made,
+    isGlobe,
+    colorFor,
+    seedLive,
+    seedReplay,
+    setGlobe: (v: boolean) => {
+      globe = v;
+    },
+  };
 }
 
 const airFeature = (
@@ -135,7 +170,7 @@ describe("apply on/off", () => {
     wiring.apply(true);
     wiring.apply(true);
     expect(m.addLayer).toHaveBeenCalledTimes(1);
-    expect(m.setFilter).toHaveBeenCalledTimes(1);
+    expect(m.setFilter).toHaveBeenCalledTimes(3); // one per craft layer, once
     expect(m.layers.has(AIR3D_LAYER_ID)).toBe(true);
   });
 
@@ -149,7 +184,7 @@ describe("apply on/off", () => {
     expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
     wiring.apply(false); // off-when-off: nothing further happens
     expect(m.removeLayer).toHaveBeenCalledTimes(1);
-    expect(m.setFilter).toHaveBeenCalledTimes(2); // hide + restore, nothing more
+    expect(m.setFilter).toHaveBeenCalledTimes(6); // hide + restore × 3 layers, nothing more
   });
 
   it("re-enable builds a fresh instance (a disposed one is never re-added)", () => {
@@ -179,14 +214,18 @@ describe("apply on/off", () => {
     const map = fakeWiringMap();
     const { wiring, made } = setup({ map });
     wiring.apply(true);
-    // Full setStyle: both layers gone, craft-icons re-created with the
-    // plain kind filter — nothing asked the wiring first.
+    // Full setStyle: both layers gone, the three craft layers re-created by
+    // addCraftLayers with the plain kind filter — nothing asked the wiring first.
     map.layers.delete(AIR3D_LAYER_ID);
     map.currentFilter.value = KIND_FILTER;
+    map.labelFilter.value = KIND_FILTER;
+    map.sublabelFilter.value = KIND_FILTER;
     wiring.sync();
     expect(made.length).toBe(2);
     expect(map.layers.has(AIR3D_LAYER_ID)).toBe(true);
     expect(map.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+    expect(map.labelFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+    expect(map.sublabelFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
     expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
   });
 });
@@ -210,6 +249,10 @@ describe("mercator posture (R3)", () => {
       map: m.map,
       isGlobe,
       colorFor: () => "#fff",
+      isRewound: () => false,
+      hasReplayFrame: () => false,
+      seedLive: () => {},
+      seedReplay: () => {},
       createLayer: () => {
         const f = fakeLayer();
         made.push(f);
@@ -237,29 +280,79 @@ describe("mercator posture (R3)", () => {
   });
 });
 
-describe("setIconFilter (single writer)", () => {
+describe("setKindFilter (single writer for all three craft layers)", () => {
   it("while active, composes the new base; the flat path forwards raw", () => {
     const { m, wiring } = setup();
     wiring.apply(true);
     const next = ["all", ["in", ["get", "kind"], ["literal", ["cargo"]]]];
-    wiring.setIconFilter(next);
+    wiring.setKindFilter(next);
     expect(m.currentFilter.value).toEqual(["all", next, ["!=", ["get", "domain"], "air"]]);
     // The air-hide stays composed across filter edits.
     wiring.apply(false);
-    wiring.setIconFilter(KIND_FILTER);
+    wiring.setKindFilter(KIND_FILTER);
     expect(m.currentFilter.value).toBe(KIND_FILTER);
   });
 
   it("before the style exists, records without touching the map", () => {
     const map = fakeWiringMap({ withCraftIcons: false });
     const { m, wiring } = setup({ map });
-    wiring.setIconFilter(KIND_FILTER);
+    wiring.setKindFilter(KIND_FILTER);
     expect(m.setFilter).not.toHaveBeenCalled();
     map.layers.add("craft-icons");
     map.currentFilter.value = KIND_FILTER;
     wiring.apply(true);
     // The recorded base — not the style's stale filter — gets composed.
     expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+});
+
+describe("label layers hide the air subset with the icons (final review M-2)", () => {
+  it("enable composes the air-hide filter on all three craft layers", () => {
+    const { m, wiring } = setup();
+    wiring.apply(true);
+    expect(m.labelFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+    expect(m.sublabelFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+
+  it("disable restores each label base filter by reference", () => {
+    const { m, wiring } = setup();
+    wiring.apply(true);
+    wiring.apply(false);
+    expect(m.labelFilter.value).toBe(KIND_FILTER);
+    expect(m.sublabelFilter.value).toBe(KIND_FILTER);
+  });
+
+  it("a kind-filter edit during 3D re-composes all three and never reveals", () => {
+    const { m, wiring } = setup();
+    wiring.apply(true);
+    const next = ["all", ["in", ["get", "kind"], ["literal", ["general"]]]];
+    wiring.setKindFilter(next);
+    const composed = ["all", next, ["!=", ["get", "domain"], "air"]];
+    expect(m.currentFilter.value).toEqual(composed);
+    expect(m.labelFilter.value).toEqual(composed);
+    expect(m.sublabelFilter.value).toEqual(composed);
+  });
+
+  it("while 3D is off, edits forward the raw filter to all three (drawer path)", () => {
+    const { m, wiring } = setup();
+    const next = ["all", ["in", ["get", "kind"], ["literal", ["cargo"]]]];
+    wiring.setKindFilter(next);
+    expect(m.currentFilter.value).toBe(next);
+    expect(m.labelFilter.value).toBe(next);
+    expect(m.sublabelFilter.value).toBe(next);
+  });
+
+  it("layers absent from the style are skipped, not written", () => {
+    const map = fakeWiringMap();
+    map.layers.delete("craft-labels");
+    map.layers.delete("craft-sublabels");
+    const { m, wiring } = setup({ map });
+    wiring.apply(true);
+    const ids = m.setFilter.mock.calls.map((c) => c[0]);
+    expect(ids).not.toContain("craft-labels");
+    expect(ids).not.toContain("craft-sublabels");
+    wiring.apply(false);
+    expect(m.currentFilter.value).toBe(KIND_FILTER);
   });
 });
 
@@ -307,6 +400,10 @@ describe("hit-test routing", () => {
       map: m.map,
       isGlobe: () => true,
       colorFor: () => "#fff",
+      isRewound: () => false,
+      hasReplayFrame: () => false,
+      seedLive: () => {},
+      seedReplay: () => {},
       createLayer: () => fakeLayer(projected).layer,
     });
     wiring.apply(true);
@@ -334,6 +431,8 @@ describe("self-disable restore (R5)", () => {
     expect(m.removeLayer).toHaveBeenCalledWith(AIR3D_LAYER_ID);
     expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
     expect(m.currentFilter.value).toBe(KIND_FILTER); // captured base restored by reference
+    expect(m.labelFilter.value).toBe(KIND_FILTER); // …on all three craft layers
+    expect(m.sublabelFilter.value).toBe(KIND_FILTER);
     expect(wiring.hitTest(101, 99)).toBeNull(); // the dead projected cache is unreachable
   });
 
@@ -345,6 +444,10 @@ describe("self-disable restore (R5)", () => {
       map: m.map,
       isGlobe: () => true,
       colorFor: () => "#fff",
+      isRewound: () => false,
+      hasReplayFrame: () => false,
+      seedLive: () => {},
+      seedReplay: () => {},
       createLayer: (onSelfDisable) => {
         const f = fakeLayer();
         f.selfDisable = onSelfDisable;
@@ -363,5 +466,45 @@ describe("self-disable restore (R5)", () => {
     expect(wiring.active()).toBe(true);
     expect(made.length).toBe(2);
     expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+});
+
+describe("seeding a freshly created layer (final review I-1)", () => {
+  it("live enable seeds a live refresh, never the replay seed", () => {
+    const { wiring, seedLive, seedReplay } = setup();
+    wiring.apply(true);
+    expect(seedLive).toHaveBeenCalledTimes(1);
+    expect(seedReplay).not.toHaveBeenCalled();
+  });
+
+  it("enable while rewound seeds from the replay frame — the live store stays out", () => {
+    const { wiring, seedLive, seedReplay } = setup({ rewound: true, hasReplayFrame: true });
+    wiring.apply(true);
+    expect(seedReplay).toHaveBeenCalledTimes(1);
+    expect(seedLive).not.toHaveBeenCalled();
+  });
+
+  it("rewind with no replay frame yet seeds nothing (silence until the next frame)", () => {
+    const { wiring, seedLive, seedReplay } = setup({ rewound: true, hasReplayFrame: false });
+    wiring.apply(true);
+    expect(seedLive).not.toHaveBeenCalled();
+    expect(seedReplay).not.toHaveBeenCalled();
+  });
+
+  it("a projection-change re-add re-seeds the fresh layer", () => {
+    const { wiring, setGlobe, seedLive } = setup({ globe: false });
+    wiring.apply(true);
+    expect(seedLive).not.toHaveBeenCalled(); // flat: layer never created
+    setGlobe(true);
+    wiring.sync();
+    expect(seedLive).toHaveBeenCalledTimes(1);
+  });
+
+  it("disable then re-enable seeds again (seeding is a create-event)", () => {
+    const { wiring, seedLive } = setup();
+    wiring.apply(true);
+    wiring.apply(false);
+    wiring.apply(true);
+    expect(seedLive).toHaveBeenCalledTimes(2);
   });
 });

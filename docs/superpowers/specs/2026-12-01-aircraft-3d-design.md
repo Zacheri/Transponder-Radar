@@ -149,3 +149,9 @@ Where the implementation landed vs the plan's text above (all reviewed in):
   (the slider displays 5 while Auto is on; the flip passes the slider's
   displayed value to `setAir3dExag`, so a prior manual value survives an
   Auto round-trip).
+- **Labels hide the air subset with the icons** (final review M-2 ruling):
+  while 3D is live the `craft-labels`/`craft-sublabels` layers carry the
+  same air-hide predicate composed on top of their kind filter — ground-
+  anchored air label text under a lifted silhouette is a visible artifact.
+  §F ruling 4 only named `craft-icons`; §F has no ruling 7 (a comment that
+  cited one was removed).

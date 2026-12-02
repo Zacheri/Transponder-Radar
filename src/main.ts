@@ -293,6 +293,21 @@ const air3d = createAir3dWiring({
   map,
   isGlobe: isGlobeProjection,
   colorFor: (kind) => iconColorFor(kind as CraftKind),
+  // Seed policy at layer creation (final review I-1): the live store must
+  // never paint under the REPLAY badge, so a rewound enable seeds from the
+  // last replay frame instead of a live refresh.
+  isRewound: () => replay.rewound,
+  hasReplayFrame: () => lastPlayFrame !== null,
+  seedLive: () => refreshRun.request(),
+  seedReplay: () => {
+    if (!lastPlayFrame) return;
+    air3d.feed(
+      buildFeatureCollection(
+        [...lastPlayFrame.values()],
+        lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : undefined,
+      ),
+    );
+  },
   createLayer: (onSelfDisable) =>
     createAir3dLayer({
       exag: () => air3dExag,
@@ -312,12 +327,10 @@ const air3d = createAir3dWiring({
 });
 function applyAir3d(on: boolean): void {
   air3dOn = on;
-  const was = air3d.active();
+  // Seeding the fresh layer is the wiring's create-step (replay-aware —
+  // final review I-1). The boot call runs pre-style, so the layer is never
+  // created and no seed closure (refreshRun/lastPlayFrame/replay) is touched.
   air3d.apply(on);
-  // Newly live: seed it NOW (coalesced) — the next store update could be a
-  // poll-cycle away, and flat data already exists to map. (Boot call runs
-  // pre-style, so it never reaches the refreshRun reference.)
-  if (air3d.active() && !was) refreshRun.request();
 }
 applyAir3d(air3dOn); // boot restore — deferred until craft-icons exists
 // Playback engine, created at module scope after the timeline; the rewind
@@ -413,8 +426,10 @@ async function refresh(): Promise<void> {
   const fc = buildFeatureCollection(crafts, opts);
   setCraftData(map, fc);
   // The 3D layer consumes the SAME effective positions (a no-op when the
-  // layer is absent, so the flat path pays nothing).
-  air3d.feed(fc);
+  // layer is absent, so the flat path pays nothing). Never while rewound:
+  // refresh() is built from the live store, and the spec (§C) pins the 3D
+  // layer to replayed frames — its own onFrame feed covers the replay.
+  if (!replay.rewound) air3d.feed(fc);
   let air = 0;
   let sea = 0;
   const counts = new Map<CraftKind, number>();
@@ -981,13 +996,13 @@ filters = createFilters(
     // filter built from it when the style first loads.
     if (!map.getLayer("craft-icons")) return;
     const f = buildIconFilter(v);
-    // Single writer of the craft-icons filter (contracts §2.2): the wiring
-    // re-composes the air-hide predicate on top when 3D is live, so a
-    // filter edit during 3D never reveals the hidden air subset. Labels
-    // carry air AND sea text and keep the raw kind filter (spec §B).
-    air3d.setIconFilter(f);
-    map.setFilter("craft-labels", f);
-    map.setFilter("craft-sublabels", f);
+    // Single writer of the base filter (contracts §2.2): the wiring owns the
+    // map-side writes on all three craft layers and re-composes the air-hide
+    // predicate on top while 3D is live, so a filter edit during 3D never
+    // reveals the hidden air subset — on the labels too (final review M-2:
+    // ground-anchored air label text under a lifted silhouette is a visible
+    // artifact; the spec's §F rulings predate that, see Shipped deviations).
+    air3d.setKindFilter(f);
   },
   {
     getColor: (k) => effectiveColor(k, iconColorState),
