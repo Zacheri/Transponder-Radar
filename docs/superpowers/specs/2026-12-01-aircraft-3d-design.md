@@ -2,17 +2,43 @@
 
 Spec: 2026-12-01. Feasibility: `ML_Docs/research/elevation-rendering.md` — MapLibre
 5.24.1 has no native z (geojson-vt drops it; no model layer), but the custom-layer
-`render()` gives `projectTileFor3D(pos, elevation)` — radial meters-above-sphere on
-globe — which is exactly "true vertical". Hybrid CPU-offset symbols are rejected
+vertex prelude provides `projectTileFor3D(pos, elevation)` — radial meters-above-sphere
+on globe — which is exactly "true vertical". Hybrid CPU-offset symbols are rejected
 (no pitch-aware icon-offset; leader lines would hug the sphere).
+
+Bundle-verified contract corrections (2026-12-02 contracts survey,
+`ML_Docs/research/w15-contracts.md` — all quotes against the installed 5.24.1 dist):
+
+- `render(gl, options)` receives exactly `{farZ, nearZ, fov, modelViewProjectionMatrix,
+  projectionMatrix, shaderData:{variantName, vertexShaderPrelude, define},
+  defaultProjectionData}`. No `sourceData`, no `programVariables` (v6-era). Our
+  shaders prepend `#version 300 es` and include the provided prelude;
+  `projectTileFor3D` is **GLSL inside `vertexShaderPrelude`** (globe variant:
+  `spherePos*(1.0+elevation/6371008.8)`), not a JS method. Compile both mercator +
+  globe variants (compile under both `variantName`s — a morph would otherwise
+  crash on a missing program).
+- `renderingMode:"3d"` gets real depth (LEQUAL ReadWrite, shared with
+  fill-extrusion), and globe occlusion comes FREE: the painter runs a one-shot
+  globe-surface depth prepass (`_renderTilesDepthBuffer`) before the first 3D
+  layer. Side effect: 2D layers drawn after ours are depth-disabled (harmless).
+- `addLayer` custom layers skip style-spec validation (id/render/renderingMode
+  only) and `getStyle()` silently drops them — so `validateStyleMin` REJECTS
+  `type:"custom"`: style-validation tests must exclude `air-3d`.
+  `setProjection` doesn't touch layers — the layer survives the morph.
+- MVP is world-space 0..1 mercator (no camera-relative pitfall). No JS
+  elevation projection helper exists: the hit test mirrors the prelude math in
+  JS × `defaultProjectionData.mainMatrix`, then `transform.clipSpaceToPixelsMatrix`.
 
 ## §A — Architecture (one custom layer, honest division of labor)
 
 `src/map/air3d.ts` — a MapLibre custom layer `air-3d` (renderingMode `"3d"`),
 inserted with the same bottom-of-chain rule as basemaps is NOT: it belongs between
 the overlay rects and `craft-icons`… **ruling**: it replaces nothing — when 3D is
-on, the flat `craft-icons` **air subset hides** (filter `["!=",["get","air"],true]`
-keeps sea icons) and the custom layer draws air craft; vessels stay native.
+on, the flat `craft-icons` **air subset hides** (filter
+`["!=",["get","domain"],"air"]` — features carry `domain`, there is no `air`
+property) and the custom layer draws air craft; vessels stay native. Anchor:
+`addLayer(air3d, "craft-icons")` — stays above `flight-trail`, preserving the
+basemap bottom-anchor invariant.
 
 Per-frame draws (2 draw calls, world-space, rebuilt only on data tick — camera
 moves cost nothing):
@@ -21,8 +47,12 @@ moves cost nothing):
    null → craft renders at ground with a 0-length stub, never skipped).
 2. **Icon quads at altitude**: the same silhouettes via a **texture atlas** built
    from the exact `map.getImage(...)` rasters already registered (family + pack
-   icons), 96 px sources; atlas rebuild subscribes to icon registration batches
-   (icon/pack registrars already emit ready events — hook, don't patch).
+   icons); atlas covers BOTH raster sizes (96 px pack rasters, 48 px family SVGs).
+   No icon-registration events exist (survey §5.2 — the registrars are
+   promise-returning `ensure()` calls, no ready signal; `styleimagemissing` is
+   the inverse): the honest hook is the **settled data seam** — `setCraft()`
+   diffs the referenced icon-name set and rebuilds the atlas lazily when names
+   are missing.
 
 Camera-relative work: the layer uses the shader's 3D projection; occlusion behind
 the globe comes free from the depth buffer + horizon plane (verify in-browser).
@@ -77,7 +107,9 @@ correctness, occlusion, pick feel, FPS at load, motion smoothness, rewind.
 
 1. Globe-only; mercator shows flat icons even when the toggle is on (control
    disabled with a "switch to globe" hint).
-2. Altitude = baro altitude (only one we have); null → ground, honest.
+2. Altitude = the feature `altitude` property — **geo-preferred, baro-fallback,
+   in FEET** (normalize.ts); the 3D layer converts feet→meters (×0.3048) for
+   `projectTileFor3D`; null → ground, honest.
 3. Custom layer draws air icons (atlas) — the alternative (lines only, icons
    stay at ground) fails the user's explicit ask, so it's the fallback only if
    atlas hooking balloons the wave.
