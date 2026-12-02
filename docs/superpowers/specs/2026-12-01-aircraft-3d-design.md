@@ -1,0 +1,88 @@
+# Wave 15 — 3D aircraft: altitude-placed icons with leader lines (globe)
+
+Spec: 2026-12-01. Feasibility: `ML_Docs/research/elevation-rendering.md` — MapLibre
+5.24.1 has no native z (geojson-vt drops it; no model layer), but the custom-layer
+`render()` gives `projectTileFor3D(pos, elevation)` — radial meters-above-sphere on
+globe — which is exactly "true vertical". Hybrid CPU-offset symbols are rejected
+(no pitch-aware icon-offset; leader lines would hug the sphere).
+
+## §A — Architecture (one custom layer, honest division of labor)
+
+`src/map/air3d.ts` — a MapLibre custom layer `air-3d` (renderingMode `"3d"`),
+inserted with the same bottom-of-chain rule as basemaps is NOT: it belongs between
+the overlay rects and `craft-icons`… **ruling**: it replaces nothing — when 3D is
+on, the flat `craft-icons` **air subset hides** (filter `["!=",["get","air"],true]`
+keeps sea icons) and the custom layer draws air craft; vessels stay native.
+
+Per-frame draws (2 draw calls, world-space, rebuilt only on data tick — camera
+moves cost nothing):
+1. **Leader lines**: ground fix → altitude point, thin (1.5 px), color = the craft's
+   domain color at 70 % alpha, altitude from `Craft.altitude` (baro; honest about
+   null → craft renders at ground with a 0-length stub, never skipped).
+2. **Icon quads at altitude**: the same silhouettes via a **texture atlas** built
+   from the exact `map.getImage(...)` rasters already registered (family + pack
+   icons), 96 px sources; atlas rebuild subscribes to icon registration batches
+   (icon/pack registrars already emit ready events — hook, don't patch).
+
+Camera-relative work: the layer uses the shader's 3D projection; occlusion behind
+the globe comes free from the depth buffer + horizon plane (verify in-browser).
+
+## §B — Interaction parity
+
+- **Click/hover**: `queryRenderedFeatures` is blind to custom layers. Screen-space
+  hit test: on click/mousemove, project each *visible airborne* craft's ALTITUDE
+  position with the cached MVP (rebuild on `render`) and pick nearest within the
+  icon radius (≤ 24 px), ground-position tiebreak. Feeds the existing selection/
+  hover paths in `main.ts` behind the same callbacks — panel, trails, traffic
+  stay geo-true by construction (they read the store, not the map).
+- Cursor/pointer parity for hover; the armed-region drawer's early-returns apply.
+
+## §C — Controls + motion semantics
+
+- Settings → Display: **"3D altitude view"** checkbox (`radar.air3d`, default
+  **off**) + **vertical exaggeration** row: "Auto" checkbox (default on —
+  scale-proportional so FL350 is ~visible at any zoom, per research the true
+  scale is ≈2 px at z5) with manual slider 1–20× under it; both disabled
+  honestly while projection is mercator (this is a **globe-only** feature —
+  the user's standing ruling that altitude mapping belongs to globe mode).
+- Toggle on/off = add/remove the custom layer + flip the `craft-icons` air filter
+  — one idempotent `applyAir3d(on)`; projection morphs re-apply (survives
+  style.load guards).
+- Smooth motion keeps working: the tick already rebuilds features at 5 Hz — the
+  3D layer consumes the SAME effective positions (its data source is the last
+  built air feature collection + altitude from the store), so glide continues.
+- Rewind/playback: history snapshots carry altitude (verified in research) —
+  replay frames feed the layer like live frames; while rewound the layer paints
+  the replayed altitudes.
+- Craft cap: if the store exceeds 25 000 airborne (never happens today, guard
+  anyway), altitude lift applies to the nearest-N to camera… **ruled out as
+  YAGNI**: draw all; perf evidence says 20 k lines + quads is noise.
+
+## §D — Performance budget + degradation
+
+Budget: < 2 ms/frame custom draw on M-series at 20 k craft; data rebuild ≤ 3 ms
+at the 200 ms tick (typed-array writes, no per-frame allocation churn). If
+`render()` throws (context loss), the layer disables itself with one log line and
+restores flat icons (self-disable posture like the motion tick).
+
+## §E — Testing
+
+Node-side (pure, no WebGL): the vertex/quad builder (craft list + camera-free
+inputs → Float32 buffers) incl. null-altitude, sea exclusion, atlas UVs; the hit
+test (screen-space math with a synthetic MVP incl. tie-break + radius); filter
+flip logic; persistence + disabled-state matrix. In-browser (user): sphere
+correctness, occlusion, pick feel, FPS at load, motion smoothness, rewind.
+
+## §F — Rulings
+
+1. Globe-only; mercator shows flat icons even when the toggle is on (control
+   disabled with a "switch to globe" hint).
+2. Altitude = baro altitude (only one we have); null → ground, honest.
+3. Custom layer draws air icons (atlas) — the alternative (lines only, icons
+   stay at ground) fails the user's explicit ask, so it's the fallback only if
+   atlas hooking balloons the wave.
+4. `craft-icons` air subset hides while 3D is on (single source of truth for
+   air icon hit-testing while 3D is on = our screen-space test).
+5. Exaggeration defaults to Auto (scale-proportional); manual override exists
+   because data-lovers will want 20×.
+6. GOES/other backlog unaffected.
