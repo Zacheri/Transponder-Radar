@@ -93,8 +93,9 @@ describe("createTracks — sources and merge", () => {
 
     const reply = await svc.get("abc123", true);
     expect(reply.source).toBe("both");
+    // OpenSky baroAlt is METERS; TrackPoint.alt is FEET end-to-end (m→ft at ingest)
     expect(reply.path).toEqual([
-      { t: T + 4000, lat: 1.5, lon: 2.5, alt: 100, onGround: false },
+      { t: T + 4000, lat: 1.5, lon: 2.5, alt: 100 / 0.3048, onGround: false },
       { t: T + 60_000, lat: 3.5, lon: 4.5, alt: null, onGround: true },
     ]);
     expect(reply.fetchedAt).toBe(clock);
@@ -109,7 +110,19 @@ describe("createTracks — sources and merge", () => {
     expect(reply.source).toBe("opensky");
     expect(reply.path.length).toBe(FIXTURE_UNIQ);
     expect(reply.path[0]).toEqual(FIXTURE_P0);
-    expect(reply.path[FIXTURE_UNIQ - 1]).toEqual({ t: 1_795_299_948_000, lat: 41.2826, lon: -83.5078, alt: 609, onGround: false });
+    expect(reply.path[FIXTURE_UNIQ - 1]).toEqual({ t: 1_795_299_948_000, lat: 41.2826, lon: -83.5078, alt: 609 / 0.3048, onGround: false });
+  });
+
+  it("converts OpenSky baroAlt meters to FEET at ingest (TrackPoint.alt is feet end-to-end)", async () => {
+    const T = 1_795_000_000_000;
+    always = jsonRes(osBody([
+      [T / 1000, 1, 2, 304.8, 0, false], // 304.8 m = exactly 1000 ft
+      [T / 1000 + 60, 1, 2, null, 0, false], // missing baro stays null
+      [T / 1000 + 120, 1, 2, "457", 0, false], // non-number (garbage) → null
+    ]));
+    const svc = make({ recorder: null });
+    const reply = await svc.get("abc123", true);
+    expect(reply.path.map((p) => p.alt)).toEqual([1000, null, null]);
   });
 
   it("history-only when OpenSky answers HTTP 500 (failure logged)", async () => {

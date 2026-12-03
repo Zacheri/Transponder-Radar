@@ -1,5 +1,5 @@
 import { AIR3D_LAYER_ID, hitTestAir3d } from "./air3d.js";
-import type { Air3dCraft, Air3dLayer } from "./air3d.js";
+import type { Air3dCraft, Air3dLayer, Air3dTrailPoint } from "./air3d.js";
 import type { FeatureCollection } from "../data/features.js";
 
 // Wave 15 T2 — the air-3d glue: idempotent enable (add/remove below
@@ -14,6 +14,9 @@ import type { FeatureCollection } from "../data/features.js";
 // onRemove and dispose is terminal, so a removed instance is never re-added.
 
 const CRAFT_ICONS = "craft-icons";
+// The native flat trail: while the 3D layer draws the lifted one, the flat
+// layer is hidden (never removed — a visibility flip can't lose the source).
+const TRAIL_LAYER = "flight-trail";
 
 /**
  * The three craft layers share one kind filter (layers.ts builds all three
@@ -41,6 +44,7 @@ export type Air3dWiringMap = {
   removeLayer(id: string): void;
   getFilter(id: string): unknown;
   setFilter(id: string, filter: unknown): void;
+  setLayoutProperty(id: string, property: string, value: unknown): void;
 };
 
 export type Air3dWiring = {
@@ -50,6 +54,11 @@ export type Air3dWiring = {
   sync(): void;
   /** Push the freshly built feature collection (both settled seams). */
   feed(fc: FeatureCollection): void;
+  /** Push the selected flight's trail for the lifted (3D) pass. No-op with
+   * no layer — main always feeds both flat and 3D, zero cost while off. */
+  feedTrail(points: readonly Air3dTrailPoint[]): void;
+  /** Drop the lifted trail (selection closed). */
+  clearTrail(): void;
   /** The desired base filter for the three craft layers (the single writer
    * forwards it here; the wiring owns the map-side writes). */
   setKindFilter(filter: unknown): void;
@@ -74,6 +83,10 @@ export function createAir3dWiring(deps: {
   hasReplayFrame: () => boolean;
   seedLive: () => void;
   seedReplay: () => void;
+  /** Trail seed, invoked whenever a layer is CREATED: the host re-plays the
+   * currently selected trail into the fresh layer (a just-created layer has
+   * no trail until the next selection, so this is a create-event handshake). */
+  seedTrail: () => void;
 }): Air3dWiring {
   const { map } = deps;
   let enabled = false;
@@ -103,6 +116,10 @@ export function createAir3dWiring(deps: {
       for (const id of FILTERED_LAYERS) {
         if (map.getLayer(id) != null) map.setFilter(id, composeAirHiddenFilter(baseFilters.get(id)));
       }
+      // Flat + lifted never draw the same trail: hide the native layer while
+      // this one lives. Guarded — a style rebuild re-adds flight-trail only
+      // once addTrackLayers has run (it does before every apply/sync).
+      if (map.getLayer(TRAIL_LAYER) != null) map.setLayoutProperty(TRAIL_LAYER, "visibility", "none");
       // Seed the fresh layer NOW — the next data tick could be a poll cycle
       // away. While rewound the live store is the wrong picture (spec §C:
       // the layer paints replayed altitudes), so seed from the last replay
@@ -112,6 +129,7 @@ export function createAir3dWiring(deps: {
       } else {
         deps.seedLive();
       }
+      deps.seedTrail();
     } else if (!want && layer !== null) {
       map.removeLayer(AIR3D_LAYER_ID);
       layer.dispose();
@@ -119,6 +137,7 @@ export function createAir3dWiring(deps: {
       for (const id of FILTERED_LAYERS) {
         if (map.getLayer(id) != null && baseFilters.has(id)) map.setFilter(id, baseFilters.get(id));
       }
+      if (map.getLayer(TRAIL_LAYER) != null) map.setLayoutProperty(TRAIL_LAYER, "visibility", "visible");
     }
   }
 
@@ -158,6 +177,16 @@ export function createAir3dWiring(deps: {
         });
       }
       layer.setCraft(list);
+    },
+
+    feedTrail(points: readonly Air3dTrailPoint[]): void {
+      if (layer === null) return; // 3D off → zero cost (main always feeds both)
+      layer.setTrail(points);
+    },
+
+    clearTrail(): void {
+      if (layer === null) return;
+      layer.setTrail([]);
     },
 
     setKindFilter(filter: unknown): void {

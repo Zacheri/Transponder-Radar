@@ -8,7 +8,7 @@ export interface TrackPoint {
   t: number; // epoch ms (server clock)
   lat: number;
   lon: number;
-  alt: number | null;
+  alt: number | null; // FEET (history stores feet; OpenSky meters are converted at ingest)
   onGround: boolean;
 }
 
@@ -122,6 +122,13 @@ export function createTracks(opts: TracksOpts): TracksService {
   const finite = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) ? v : null;
 
+  // OpenSky /tracks baroAlt is METERS while TrackPoint.alt is FEET end-to-end
+  // (history.trackFor stores Craft.altitude, feet) — convert at ingest, never after.
+  const feet = (meters: unknown): number | null => {
+    const m = finite(meters);
+    return m === null ? null : m / 0.3048;
+  };
+
   async function openskyPath(hex: string): Promise<TrackPoint[]> {
     const url = `${opts.tracksAllUrl ?? TRACKS_ALL_URL}?icao24=${encodeURIComponent(hex)}&time=0`;
     const provider = opts.tokenProvider;
@@ -151,7 +158,7 @@ export function createTracks(opts: TracksOpts): TracksService {
       const eLat = finite(lat);
       const eLon = finite(lon);
       if (typeof sec !== "number" || !Number.isFinite(sec) || eLat === null || eLon === null) continue;
-      path.push({ t: sec * 1000, lat: eLat, lon: eLon, alt: finite(baroAlt), onGround: onGround === true });
+      path.push({ t: sec * 1000, lat: eLat, lon: eLon, alt: feet(baroAlt), onGround: onGround === true });
     }
     return path;
   }

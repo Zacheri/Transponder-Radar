@@ -5,6 +5,7 @@ import {
   GLOBE_RADIUS,
   autoExaggeration,
   buildAir3dBuffers,
+  buildTrailBuffers,
   layoutAtlas,
   projectCraftToScreen,
   hitTestAir3d,
@@ -252,6 +253,52 @@ describe("buildAir3dBuffers", () => {
 });
 
 // ---------------------------------------------------------------------------
+// buildTrailBuffers — the selected flight's trail lifted to its real altitudes
+// ---------------------------------------------------------------------------
+
+const tp = (lon: number, lat: number, altFt: number | null) => ({ lon, lat, altFt });
+
+describe("buildTrailBuffers", () => {
+  it("empty list → empty buffers", () => {
+    const b = buildTrailBuffers([], 1, "#4fc3f7");
+    expect(b.trailPositions.length).toBe(0);
+    expect(b.trailColors.length).toBe(0);
+  });
+
+  it("lifts each point to feet→metres × exaggeration; null/negative altitudes ride the ground", () => {
+    const b = buildTrailBuffers([tp(90, 45, 35000), tp(0, 0, null), tp(10, 10, -10)], 2, "#4fc3f7");
+    expect(b.trailPositions.length).toBe(9); // LINE_STRIP: one vertex per point
+    expect(b.trailPositions[0]).toBeCloseTo(0.75, 6);
+    expect(b.trailPositions[1]).toBeCloseTo(y45, 6);
+    expect(b.trailPositions[2]).toBeCloseTo(35000 * 0.3048 * 2, 2);
+    expect(b.trailPositions[3]).toBeCloseTo(0.5, 6);
+    expect(b.trailPositions[5]).toBe(0); // null alt → ground
+    expect(b.trailPositions[8]).toBe(0); // negative alt → ground
+  });
+
+  it("colors every vertex with the trail color premultiplied at the native 0.9 opacity", () => {
+    const b = buildTrailBuffers([tp(0, 0, 1000), tp(1, 1, 2000)], 1, "#4fc3f7");
+    const r = 0x4f / 255;
+    const g = 0xc3 / 255;
+    const bl = 0xf7 / 255;
+    expect(b.trailColors.length).toBe(8);
+    expect(b.trailColors[0]).toBeCloseTo(r * 0.9, 6);
+    expect(b.trailColors[1]).toBeCloseTo(g * 0.9, 6);
+    expect(b.trailColors[2]).toBeCloseTo(bl * 0.9, 6);
+    expect(b.trailColors[3]).toBeCloseTo(0.9, 6);
+    expect(Array.from(b.trailColors.slice(4, 8))).toEqual(Array.from(b.trailColors.slice(0, 4)));
+  });
+
+  it("garbage color falls back to black (visible, never invisible)", () => {
+    const b = buildTrailBuffers([tp(0, 0, 100)], 1, "banana");
+    expect(b.trailColors[0]).toBe(0);
+    expect(b.trailColors[1]).toBe(0);
+    expect(b.trailColors[2]).toBe(0);
+    expect(b.trailColors[3]).toBeCloseTo(0.9, 6);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // projectCraftToScreen — CPU mirror of projectToSphere × lift × mainMatrix × c2p
 // ---------------------------------------------------------------------------
 
@@ -387,6 +434,7 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     ARRAY_BUFFER: 0x8892,
     DYNAMIC_DRAW: 0x88e8,
     LINES: 1,
+    LINE_STRIP: 3,
     TRIANGLES: 4,
     TEXTURE0: 0x84c0,
     TEXTURE_2D: 0x0de1,
@@ -836,5 +884,98 @@ describe("maplibre getImage() wrapper shapes (browser contract — the planes-go
     layer.render(gl as never, renderOptions("globe") as never);
     expect(warn.mock.calls.filter((c) => String(c[0]).includes("atlas")).length).toBe(1);
     warn.mockRestore();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// lifted trail (wave-15 follow-on): the selected flight's trail drawn at its
+// real altitudes — third pass, line program, between leader lines and icons
+// ---------------------------------------------------------------------------
+
+describe("createAir3dLayer — lifted trail", () => {
+  it("setTrail draws a third pass (line → trail → icons), LINE_STRIP with one vertex per point", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.setTrail([tp(0, 0, 1000), tp(1, 1, 2000), tp(2, 2, null)]);
+    layer.render(gl as never, renderOptions("globe") as never);
+
+    const draws = gl.calls.filter((c) => c.op === "drawArrays");
+    expect(draws.length).toBe(3);
+    expect(draws[0].args[0]).toBe(gl.LINES);
+    expect(draws[1].args[0]).toBe(gl.LINE_STRIP);
+    expect(draws[1].args[2]).toBe(3); // one vertex per trail point
+    expect(draws[2].args[0]).toBe(gl.TRIANGLES);
+
+    // Same depth rule as the leader lines: depth-test, never write, restored
+    // before the icon draw.
+    const ops = gl.calls.map((c) => c.op);
+    const masks = gl.calls.filter((c) => c.op === "depthMask");
+    expect(masks.map((m) => m.args[0])).toEqual([false, true]);
+    const trailDraw = ops.lastIndexOf("drawArrays"); // TRIANGLES is last
+    expect(ops.indexOf("depthMask")).toBeLessThan(ops.indexOf("drawArrays"));
+    expect(ops.lastIndexOf("depthMask")).toBeLessThan(trailDraw);
+    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(ops.indexOf("drawArrays"));
+  });
+
+  it("the trail draws with no craft at all (independent pass)", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap() as never, gl as never);
+    layer.setTrail([tp(0, 0, 500), tp(1, 0, 1000)]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const draws = gl.calls.filter((c) => c.op === "drawArrays");
+    expect(draws.length).toBe(1);
+    expect(draws[0].args[0]).toBe(gl.LINE_STRIP);
+    expect(draws[0].args[2]).toBe(2);
+  });
+
+  it("a single trail point cannot form a line → no trail pass", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap() as never, gl as never);
+    layer.setTrail([tp(0, 0, 500)]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.calls.filter((c) => c.op === "drawArrays").length).toBe(0);
+  });
+
+  it("setTrail([]) clears the pass; settled renders never re-upload the trail", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.setTrail([tp(0, 0, 500), tp(1, 0, 1000)]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.LINE_STRIP).length).toBe(1);
+    const uploads = gl.count("bufferData");
+
+    layer.render(gl as never, renderOptions("globe") as never); // settled: no re-upload
+    expect(gl.count("bufferData")).toBe(uploads);
+    const stripOf = () => gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.LINE_STRIP).length;
+    const stripBefore = stripOf();
+    const drawsBefore = gl.calls.filter((c) => c.op === "drawArrays").length;
+
+    layer.setTrail([]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    // The pass is gone: this frame draws lines+icons only (no new strip).
+    const added = gl.calls.filter((c) => c.op === "drawArrays").slice(drawsBefore);
+    expect(added.map((d) => d.args[0])).toEqual([gl.LINES, gl.TRIANGLES]);
+    expect(stripOf()).toBe(stripBefore);
+  });
+
+  it("an exaggeration change rebuilds the trail buffers alongside the craft ones", () => {
+    let zoom = 5;
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => zoom });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.setTrail([tp(0, 0, 500), tp(1, 0, 1000)]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const uploads = gl.count("bufferData");
+    zoom = 7; // auto exag flips
+    layer.render(gl as never, renderOptions("globe") as never);
+    // 6 craft attribute buffers + 2 trail buffers re-uploaded
+    expect(gl.count("bufferData")).toBe(uploads + 8);
   });
 });

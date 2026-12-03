@@ -189,6 +189,8 @@ export type Air3dBuffers = {
 };
 
 const LINE_ALPHA = 0.7;
+// Matches the native flight-trail layer's line-opacity (trackLayers.ts).
+const TRAIL_ALPHA = 0.9;
 /** Registered rasters are all addImage({pixelRatio: 2}) — half of that is CSS px. */
 const RASTER_PIXEL_RATIO = 2;
 
@@ -292,6 +294,40 @@ export function buildAir3dBuffers(
     }
   }
   return { linePositions, lineColors, quadPositions, quadUvs, quadColors, quadSizes };
+}
+
+/** One trail vertex source: lon/lat + altitude in FEET (null → ground). */
+export type Air3dTrailPoint = { lon: number; lat: number; altFt: number | null };
+
+export type TrailBuffers = {
+  trailPositions: Float32Array; // (x, y, elevation m) per point (LINE_STRIP)
+  trailColors: Float32Array; // premultiplied rgba per point (native 0.9 opacity)
+};
+
+/**
+ * Trail points + exaggeration + color → line-program buffers. Feet→meters ×
+ * exag rides through the same elevationM as craft (R6); null/negative
+ * altitudes sit on the ground. One vertex per point — the pass draws
+ * LINE_STRIP (a < 2-point list draws nothing; the caller's guard).
+ */
+export function buildTrailBuffers(
+  points: readonly Air3dTrailPoint[],
+  exag: number,
+  color: string,
+): TrailBuffers {
+  const trailPositions = new Float32Array(points.length * 3);
+  const trailColors = new Float32Array(points.length * 4);
+  const [r, g, b] = parseHex(color);
+  points.forEach((p, i) => {
+    trailPositions[i * 3] = mercatorX(p.lon);
+    trailPositions[i * 3 + 1] = mercatorY(p.lat);
+    trailPositions[i * 3 + 2] = elevationM(p.altFt, exag);
+    trailColors[i * 4] = r * TRAIL_ALPHA;
+    trailColors[i * 4 + 1] = g * TRAIL_ALPHA;
+    trailColors[i * 4 + 2] = b * TRAIL_ALPHA;
+    trailColors[i * 4 + 3] = TRAIL_ALPHA;
+  });
+  return { trailPositions, trailColors };
 }
 
 // ---------------------------------------------------------------------------
@@ -420,6 +456,8 @@ export type Air3dLayer = {
   render(gl: WebGL2RenderingContext, options: RenderOptions): void;
   onRemove(map: Air3dMap | null, gl: WebGL2RenderingContext): void;
   setCraft(list: readonly Air3dCraft[]): void;
+  /** The selected flight's trail, lifted to its real altitudes. Empty clears. */
+  setTrail(points: readonly Air3dTrailPoint[]): void;
   getProjected(): ReadonlyMap<string, ProjectedCraft>;
   dispose(): void;
 };
@@ -436,6 +474,7 @@ const GL = {
   DYNAMIC_DRAW: 0x88e8,
   FLOAT: 0x1406,
   LINES: 1,
+  LINE_STRIP: 3,
   TRIANGLES: 4,
   TEXTURE0: 0x84c0,
   TEXTURE_2D: 0x0de1,
@@ -452,6 +491,9 @@ const GL = {
 } as const;
 
 type ProgramKind = "line" | "quad";
+/** Two programs, three VAOs: the lifted trail reuses the line program with
+ * its own buffer bindings, so it needs its own VAO. */
+type VaoKind = ProgramKind | "trail";
 
 function vertexSource(kind: ProgramKind, shader: ShaderData): string {
   // Explicit attrib locations: the per-kind VAO is built once but its pair
@@ -497,6 +539,10 @@ export function createAir3dLayer(deps: {
   exag: () => "auto" | number;
   zoom: () => number;
   pixelRatio?: () => number;
+  /** The selected trail's color (the kind color — same source as the native
+   * flight-trail's feature `color`). Read at rebuild; a trail re-feed always
+   * follows a selection change, so a color flip alone can never stale. */
+  trailColor?: () => string;
   /** R5 restore hook: fired exactly once from the first throwing render,
    * right after the one log line — the owner tears the layer down. */
   onSelfDisable?: () => void;
@@ -508,6 +554,13 @@ export function createAir3dLayer(deps: {
   let craft: readonly Air3dCraft[] = [];
   let dataDirty = true;
   let lastExag = Number.NaN;
+
+  // Lifted trail (line program, own VAO): rebuilt only when setTrail moved
+  // the data or the exaggeration flipped — the same dirty-flag posture as
+  // craft, camera moves cost nothing.
+  let trail: readonly Air3dTrailPoint[] = [];
+  let trailDirty = false;
+  let trailCount = 0;
 
   // Atlas: rebuilt only at the settled setCraft seam when the referenced
   // name set changed or a previously-missing name has since registered (R2).
@@ -525,7 +578,7 @@ export function createAir3dLayer(deps: {
   let gl: WebGL2RenderingContext | null = null;
   let texture: WebGLTexture | null = null;
   const buffers = new Map<string, WebGLBuffer>();
-  const vaos = new Map<ProgramKind, WebGLVertexArrayObject>();
+  const vaos = new Map<VaoKind, WebGLVertexArrayObject>();
   // The hit-test cache is a LIVE map reused across frames (20k craft × 5 Hz
   // must not allocate a Map + an object per craft every frame): entries are
   // mutated in place and a per-entry `frame` stamp marks the survivors;
@@ -544,7 +597,7 @@ export function createAir3dLayer(deps: {
     return b;
   }
 
-  function requireVao(kind: ProgramKind): WebGLVertexArrayObject {
+  function requireVao(kind: VaoKind): WebGLVertexArrayObject {
     let v = vaos.get(kind);
     if (!v) {
       v = gl!.createVertexArray();
@@ -599,6 +652,10 @@ export function createAir3dLayer(deps: {
     ["a_pos", 3, "linePositions"],
     ["a_color", 4, "lineColors"],
   ];
+  const TRAIL_ATTRS: [string, number, string][] = [
+    ["a_pos", 3, "trailPositions"],
+    ["a_color", 4, "trailColors"],
+  ];
   const QUAD_ATTRS: [string, number, string][] = [
     ["a_pos", 3, "quadPositions"],
     ["a_corner", 2, "corners"],
@@ -611,7 +668,7 @@ export function createAir3dLayer(deps: {
   let quadCount = 0;
   let cornersUploaded = false;
 
-  function bindAttribs(kind: ProgramKind, prog: Program): void {
+  function bindAttribs(kind: VaoKind, prog: Program): void {
     const g = gl!;
     if (kind === "quad" && !cornersUploaded) {
       g.bindBuffer(GL.ARRAY_BUFFER, requireBuffer("corners"));
@@ -619,7 +676,8 @@ export function createAir3dLayer(deps: {
       cornersUploaded = true;
     }
     g.bindVertexArray(requireVao(kind));
-    for (const [attr, size, buf] of kind === "line" ? LINE_ATTRS : QUAD_ATTRS) {
+    const attrs = kind === "line" ? LINE_ATTRS : kind === "trail" ? TRAIL_ATTRS : QUAD_ATTRS;
+    for (const [attr, size, buf] of attrs) {
       const loc = prog.attribs.get(attr) ?? -1;
       if (loc < 0) continue;
       g.bindBuffer(GL.ARRAY_BUFFER, requireBuffer(buf));
@@ -647,6 +705,14 @@ export function createAir3dLayer(deps: {
     quadCount = built.quadPositions.length / 3;
     dataDirty = false;
     atlasDirty = false;
+  }
+
+  function rebuildTrail(exag: number): void {
+    const built = buildTrailBuffers(trail, exag, deps.trailColor?.() ?? "#4fc3f7");
+    upload("trailPositions", built.trailPositions);
+    upload("trailColors", built.trailColors);
+    trailCount = built.trailPositions.length / 3;
+    trailDirty = false;
   }
 
   function currentExag(): number {
@@ -722,12 +788,14 @@ export function createAir3dLayer(deps: {
       pair = { line: compile("line", options.shaderData), quad: compile("quad", options.shaderData) };
       programs.set(variant, pair);
       bindAttribs("line", pair.line);
+      bindAttribs("trail", pair.line); // the lifted trail rides the line program
       bindAttribs("quad", pair.quad);
     }
     const exag = currentExag();
     if (!layout || atlasCheckNeeded) ensureAtlas();
     atlasCheckNeeded = false;
     if (dataDirty || atlasDirty || exag !== lastExag) rebuildData(exag);
+    if (trailDirty || (trail.length > 0 && exag !== lastExag)) rebuildTrail(exag);
     lastExag = exag;
     const pd = options.defaultProjectionData;
 
@@ -749,6 +817,12 @@ export function createAir3dLayer(deps: {
       g.lineWidth(1.5);
       g.bindVertexArray(vaos.get("line") ?? null);
       if (lineCount > 0) g.drawArrays(GL.LINES, 0, lineCount);
+      // Lifted trail after the leader lines, before the icons: same depth
+      // rule (depth-TEST, never WRITE) so it can occlude nothing either.
+      if (trailCount >= 2) {
+        g.bindVertexArray(vaos.get("trail") ?? null);
+        g.drawArrays(GL.LINE_STRIP, 0, trailCount);
+      }
     } finally {
       g.depthMask(true);
     }
@@ -829,10 +903,11 @@ export function createAir3dLayer(deps: {
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.LINEAR);
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE);
-      for (const name of ["linePositions", "lineColors", "quadPositions", "quadUvs", "quadColors", "quadSizes", "corners"]) {
+      for (const name of ["linePositions", "lineColors", "trailPositions", "trailColors", "quadPositions", "quadUvs", "quadColors", "quadSizes", "corners"]) {
         requireBuffer(name);
       }
       requireVao("line");
+      requireVao("trail");
       requireVao("quad");
     },
 
@@ -855,6 +930,11 @@ export function createAir3dLayer(deps: {
       craft = list;
       dataDirty = true;
       atlasCheckNeeded = true;
+    },
+
+    setTrail(points: readonly Air3dTrailPoint[]): void {
+      trail = points;
+      trailDirty = true;
     },
 
     getProjected(): ReadonlyMap<string, ProjectedCraft> {

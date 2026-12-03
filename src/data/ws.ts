@@ -92,7 +92,7 @@ export interface TrackPoint {
   t: number;
   lat: number;
   lon: number;
-  alt: number | null;
+  alt: number | null; // FEET end-to-end (see server/tracks.ts)
   onGround: boolean;
 }
 

@@ -21,7 +21,7 @@ const KIND_FILTER = ["all", ["in", ["get", "kind"], ["literal", ["commercial", "
 // the same kind filter (layers.ts) — the fake mirrors that coupling.
 const CRAFT_LAYER_IDS = ["craft-icons", "craft-labels", "craft-sublabels"];
 
-function fakeWiringMap(opts: { withCraftIcons?: boolean; filter?: unknown } = {}) {
+function fakeWiringMap(opts: { withCraftIcons?: boolean; withTrailLayer?: boolean; filter?: unknown } = {}) {
   const layers = new Set<string>();
   const boxes = new Map<string, { value: unknown }>();
   if (opts.withCraftIcons !== false) for (const id of CRAFT_LAYER_IDS) layers.add(id);
@@ -29,6 +29,9 @@ function fakeWiringMap(opts: { withCraftIcons?: boolean; filter?: unknown } = {}
   const currentFilter = boxes.get("craft-icons")!;
   const labelFilter = boxes.get("craft-labels")!;
   const sublabelFilter = boxes.get("craft-sublabels")!;
+  const withTrail = opts.withTrailLayer !== false;
+  if (withTrail) layers.add("flight-trail");
+  const trailVisibility: { value: unknown } = { value: "visible" };
   const added: Array<{ id: string; before?: string }> = [];
   const addLayer = vi.fn((layer: { id: string }, before?: string) => {
     layers.add(layer.id);
@@ -39,30 +42,53 @@ function fakeWiringMap(opts: { withCraftIcons?: boolean; filter?: unknown } = {}
     const box = boxes.get(id);
     if (box && layers.has(id)) box.value = f;
   });
+  const setLayoutProperty = vi.fn((id: string, prop: string, value: unknown) => {
+    if (id === "flight-trail" && prop === "visibility" && layers.has(id)) trailVisibility.value = value;
+  });
   const map: Air3dWiringMap = {
     getLayer: (id) => (layers.has(id) ? { id } : undefined),
     addLayer,
     removeLayer,
     getFilter: (id) => (layers.has(id) ? boxes.get(id)?.value : undefined),
     setFilter,
+    setLayoutProperty,
   };
-  return { map, layers, currentFilter, labelFilter, sublabelFilter, added, addLayer, removeLayer, setFilter };
+  return {
+    map,
+    layers,
+    currentFilter,
+    labelFilter,
+    sublabelFilter,
+    trailVisibility,
+    added,
+    addLayer,
+    removeLayer,
+    setFilter,
+    setLayoutProperty,
+  };
 }
 
 function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
   const fed: Air3dCraft[][] = [];
+  const trails: unknown[][] = [];
   const layer = {
     id: AIR3D_LAYER_ID,
     onAdd: () => {},
     onRemove: () => {},
     render: () => {},
     setCraft: vi.fn((list: readonly Air3dCraft[]) => fed.push([...list])),
+    setTrail: vi.fn((points: readonly unknown[]) => trails.push([...points])),
     getProjected: () => projected,
     dispose: vi.fn(),
   };
   return {
-    layer: layer as unknown as Air3dLayer & { setCraft: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> },
+    layer: layer as unknown as Air3dLayer & {
+      setCraft: ReturnType<typeof vi.fn>;
+      setTrail: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    },
     fed,
+    trails,
     // Wiring hands createLayer the self-disable handler it wants the engine
     // to fire when a render throws; tests invoke it to play that death.
     selfDisable: null as (() => void) | null,
@@ -85,6 +111,7 @@ function setup(opts: {
   const hasReplayFrame = vi.fn(() => opts.hasReplayFrame ?? false);
   const seedLive = vi.fn();
   const seedReplay = vi.fn();
+  const seedTrail = vi.fn();
   const wiring = createAir3dWiring({
     map: m.map,
     isGlobe,
@@ -93,6 +120,7 @@ function setup(opts: {
     hasReplayFrame,
     seedLive,
     seedReplay,
+    seedTrail,
     createLayer: (onSelfDisable) => {
       const f = fakeLayer(opts.projected);
       f.selfDisable = onSelfDisable;
@@ -108,6 +136,7 @@ function setup(opts: {
     colorFor,
     seedLive,
     seedReplay,
+    seedTrail,
     setGlobe: (v: boolean) => {
       globe = v;
     },
@@ -253,6 +282,7 @@ describe("mercator posture (R3)", () => {
       hasReplayFrame: () => false,
       seedLive: () => {},
       seedReplay: () => {},
+      seedTrail: () => {},
       createLayer: () => {
         const f = fakeLayer();
         made.push(f);
@@ -404,6 +434,7 @@ describe("hit-test routing", () => {
       hasReplayFrame: () => false,
       seedLive: () => {},
       seedReplay: () => {},
+      seedTrail: () => {},
       createLayer: () => fakeLayer(projected).layer,
     });
     wiring.apply(true);
@@ -448,6 +479,7 @@ describe("self-disable restore (R5)", () => {
       hasReplayFrame: () => false,
       seedLive: () => {},
       seedReplay: () => {},
+      seedTrail: () => {},
       createLayer: (onSelfDisable) => {
         const f = fakeLayer();
         f.selfDisable = onSelfDisable;
@@ -506,5 +538,91 @@ describe("seeding a freshly created layer (final review I-1)", () => {
     wiring.apply(false);
     wiring.apply(true);
     expect(seedLive).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("lifted trail feed", () => {
+  const trailPts = [
+    { lon: 0, lat: 0, altFt: 1000 },
+    { lon: 1, lat: 1, altFt: null },
+  ];
+
+  it("feedTrail passes points straight to the live layer", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.feedTrail(trailPts);
+    expect(made[0].trails.length).toBe(1);
+    expect(made[0].trails[0]).toEqual(trailPts);
+  });
+
+  it("clearTrail feeds an empty list (the engine clears the pass)", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.feedTrail(trailPts);
+    wiring.clearTrail();
+    expect(made[0].trails.length).toBe(2);
+    expect(made[0].trails[1]).toEqual([]);
+  });
+
+  it("no layer → feedTrail/clearTrail are zero-cost no-ops (3D off)", () => {
+    const { wiring, made } = setup();
+    wiring.feedTrail(trailPts);
+    wiring.clearTrail();
+    expect(made.length).toBe(0); // no layer created, nothing thrown
+    wiring.apply(true);
+    wiring.apply(false);
+    made.length = 0;
+    wiring.feedTrail(trailPts); // disabled again: still a no-op
+    expect(made.length).toBe(0);
+  });
+});
+
+describe("native trail visibility handshake", () => {
+  it("enable hides flight-trail; disable restores it", () => {
+    const { m, wiring } = setup();
+    wiring.apply(true);
+    expect(m.setLayoutProperty).toHaveBeenCalledWith("flight-trail", "visibility", "none");
+    expect(m.trailVisibility.value).toBe("none");
+    wiring.apply(false);
+    expect(m.trailVisibility.value).toBe("visible");
+  });
+
+  it("no flight-trail layer in the style → no visibility writes", () => {
+    const map = fakeWiringMap({ withTrailLayer: false });
+    const { m, wiring } = setup({ map });
+    wiring.apply(true);
+    expect(m.setLayoutProperty).not.toHaveBeenCalled();
+    wiring.apply(false);
+    expect(m.setLayoutProperty).not.toHaveBeenCalled();
+  });
+
+  it("a style rebuild re-hides the freshly re-added trail (create-event handshake)", () => {
+    const map = fakeWiringMap();
+    const { wiring, m } = setup({ map });
+    wiring.apply(true);
+    expect(m.trailVisibility.value).toBe("none");
+    // Full setStyle: the custom layer is gone; addTrackLayers re-created
+    // flight-trail at its default visibility without asking the wiring.
+    map.layers.delete(AIR3D_LAYER_ID);
+    m.trailVisibility.value = "visible";
+    wiring.sync();
+    expect(m.trailVisibility.value).toBe("none");
+  });
+
+  it("seedTrail fires on every layer creation (the fresh layer re-seeds its trail)", () => {
+    const { wiring, seedTrail } = setup();
+    wiring.apply(true);
+    expect(seedTrail).toHaveBeenCalledTimes(1);
+    wiring.apply(false);
+    expect(seedTrail).toHaveBeenCalledTimes(1); // teardown never re-seeds
+    wiring.apply(true);
+    expect(seedTrail).toHaveBeenCalledTimes(2);
+  });
+
+  it("the trail seed runs alongside the craft seeds (live and rewind policy)", () => {
+    const { wiring, seedTrail, seedLive } = setup();
+    wiring.apply(true);
+    expect(seedTrail).toHaveBeenCalledTimes(1);
+    expect(seedLive).toHaveBeenCalledTimes(1);
   });
 });

@@ -109,17 +109,32 @@ function setData(map: maplibregl.Map, id: string, data: TrackFC): void {
 // draws straight across the map. Shift each point by a multiple of 360 to
 // keep it within 180° of its predecessor (same algorithm as shared/geo
 // greatCircle); the first point is verbatim, so already-unwrapped paths pass
-// through untouched.
-export function unwrapLongitudes(points: readonly LonLat[]): LonLat[] {
-  const out: LonLat[] = [];
+// through untouched. Extra fields (the 3D feed's altFt) ride along.
+export function unwrapLongitudes<T extends LonLat>(points: readonly T[]): T[] {
+  const out: T[] = [];
   let prevLon: number | undefined;
   for (const p of points) {
     const lon =
       prevLon === undefined ? p.lon : p.lon + 360 * Math.round((prevLon - p.lon) / 360);
-    out.push({ lon, lat: p.lat });
+    out.push({ ...p, lon });
     prevLon = lon;
   }
   return out;
+}
+
+/**
+ * Keep only the CURRENT flight: drop everything up to and including the LAST
+ * on-ground point (the gate is exactly `onGround === true` — null/undefined/
+ * false are no gate). A path that never leaves the ground trims to nothing;
+ * a path with no gate passes through unchanged.
+ */
+export function trimToCurrentFlight<T extends { onGround?: boolean | null }>(
+  points: readonly T[],
+): T[] {
+  for (let i = points.length - 1; i >= 0; i--) {
+    if (points[i].onGround === true) return points.slice(i + 1);
+  }
+  return [...points];
 }
 
 export function setTrailData(map: maplibregl.Map, path: readonly LonLat[], color: string): void {

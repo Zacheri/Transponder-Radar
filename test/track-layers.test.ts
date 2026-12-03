@@ -11,6 +11,7 @@ import {
   setDestMarker,
   clearDestMarker,
   unwrapLongitudes,
+  trimToCurrentFlight,
 } from "../src/map/trackLayers.js";
 import { CRAFT_SOURCE_ID, CRAFT_TEXT_FONT, craftLayerDefs } from "../src/map/layers.js";
 import { buildIconFilter } from "../src/data/filter.js";
@@ -172,6 +173,51 @@ describe("unwrapLongitudes", () => {
       { lat: 40.7, lon: -111.9 },
     ];
     expect(unwrapLongitudes(pts)).toEqual(pts);
+  });
+  it("keeps extra point fields (the lifted trail carries altFt through the unwrap)", () => {
+    const out = unwrapLongitudes([
+      { lat: 34, lon: 170, altFt: 1000 },
+      { lat: 36, lon: -179, altFt: null },
+      { lat: 37, lon: -170, altFt: 35000 },
+    ]);
+    expect(out).toEqual([
+      { lat: 34, lon: 170, altFt: 1000 },
+      { lat: 36, lon: 181, altFt: null },
+      { lat: 37, lon: 190, altFt: 35000 },
+    ]);
+  });
+});
+
+describe("trimToCurrentFlight", () => {
+  const pt = (id: string, onGround?: boolean | null) => ({ id, onGround });
+
+  it("drops everything up to and including the LAST on-ground point", () => {
+    const path = [pt("a", true), pt("b", false), pt("c", true), pt("d", false), pt("e", false)];
+    expect(trimToCurrentFlight(path).map((p) => p.id)).toEqual(["d", "e"]);
+  });
+
+  it("onGround null/undefined/false are not gates — the whole path survives", () => {
+    const path = [pt("a", null), pt("b", undefined), pt("c", false), pt("d")];
+    expect(trimToCurrentFlight(path)).toEqual(path);
+  });
+
+  it("all-ground → empty", () => {
+    const path = [pt("a", true), pt("b", true), pt("c", true)];
+    expect(trimToCurrentFlight(path)).toEqual([]);
+  });
+
+  it("a trailing on-ground point empties the trail (just landed)", () => {
+    const path = [pt("a", false), pt("b", false), pt("c", true)];
+    expect(trimToCurrentFlight(path)).toEqual([]);
+  });
+
+  it("no on-ground point at all → unchanged", () => {
+    const path = [pt("a", false), pt("b", null), pt("c", false)];
+    expect(trimToCurrentFlight(path)).toEqual(path);
+  });
+
+  it("empty → empty", () => {
+    expect(trimToCurrentFlight([])).toEqual([]);
   });
 });
 

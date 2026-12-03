@@ -10,6 +10,8 @@ import {
   clearPredicted,
   setDestMarker,
   clearDestMarker,
+  trimToCurrentFlight,
+  unwrapLongitudes,
 } from "./map/trackLayers.js";
 import { addHotzoneLayer, setHotzones } from "./map/hotzone.js";
 import { addAisTileLayers, setAisTileBoxes } from "./map/aisTiles.js";
@@ -37,7 +39,7 @@ import {
 } from "./data/basemap-cfg.js";
 import { applyBasemap, effectiveSatelliteBlend, needsBasemapReload, setSatelliteBlend } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
-import { createAir3dLayer } from "./map/air3d.js";
+import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
@@ -308,11 +310,18 @@ const air3d = createAir3dWiring({
       ),
     );
   },
+  // The fresh layer starts with no trail; replay whatever selection is live
+  // (applyTrailLayers feeds both the flat source and the lifted pass, and
+  // no-ops when nothing is selected).
+  seedTrail: () => applyTrailLayers(),
   createLayer: (onSelfDisable) =>
     createAir3dLayer({
       exag: () => air3dExag,
       zoom: () => map.getZoom(),
       pixelRatio: () => map.getPixelRatio(),
+      // Same source as the native trail's feature color (kind color); the
+      // engine reads it at trail rebuild, and every selection change re-feeds.
+      trailColor: () => (trailKind == null ? "#4fc3f7" : iconColorFor(trailKind)),
       onSelfDisable,
     }),
   onSelfDisabled: () => {
@@ -585,18 +594,27 @@ function rewindCursor(): number | null {
   return eng && eng.state !== "idle" ? eng.cursor : lastSeekT;
 }
 
-// Redraw the three track layers for the selected trail: recorded path (sliced
-// to the rewind cursor while rewound) in the kind's icon color, predicted
-// geometry from the current position — great-circle to the arrival airport,
-// else a 20-minute heading stub (Craft.speed is knots).
+// Redraw the three track layers for the selected trail: recorded path of the
+// CURRENT FLIGHT only (trimToCurrentFlight — everything up to the last
+// on-ground point is the previous flight), sliced to the rewind cursor while
+// rewound, in the kind's icon color; the same trimmed points lift into the
+// 3D trail pass (air3d.feedTrail, a no-op while 3D is off). Predicted
+// geometry comes from the current position — great-circle to the arrival
+// airport, else a 20-minute heading stub (Craft.speed is knots).
 function applyTrailLayers(): void {
   if (trailId == null || trailKind == null) return;
   const cursor = rewindCursor();
   const pts: LonLat[] = [];
-  for (const p of trailPath) {
+  const lifted: Air3dTrailPoint[] = [];
+  for (const p of trimToCurrentFlight(trailPath)) {
     if (cursor != null && p.t > cursor) break;
     pts.push({ lon: p.lon, lat: p.lat });
+    lifted.push({ lon: p.lon, lat: p.lat, altFt: p.alt }); // TrackPoint.alt is feet (R6)
   }
+  // The lifted pass takes the SAME dateline unwrap as the flat line (the
+  // source of truth stays the unwrapped points; setTrailData's re-unwrap is
+  // a no-op on them).
+  air3d.feedTrail(unwrapLongitudes(lifted));
   setTrailData(map, pts, iconColorFor(trailKind));
   const craft = lastPlayFrame?.get(trailId) ?? store.get(trailId);
   let pred: LonLat[] | null = null;
@@ -630,6 +648,7 @@ function clearTrail(): void {
   stopTrailTimer();
   bumpFlightSeqs();
   clearTrailData(map);
+  air3d.clearTrail();
   clearPredicted(map);
   clearDestMarker(map);
 }
