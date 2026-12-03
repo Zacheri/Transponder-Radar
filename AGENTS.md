@@ -721,5 +721,5 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1543 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1545 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.
