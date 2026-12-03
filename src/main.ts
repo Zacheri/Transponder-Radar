@@ -1019,7 +1019,7 @@ engine = createPlaybackEngine({
 store.subscribe(() => refreshRun.request());
 
 filters = createFilters(
-  document.getElementById("app") as HTMLElement,
+  settingsUi.filtersHost,
   visible,
   (v) => {
     visible = v;

@@ -219,3 +219,18 @@ describe("filters drawer zones section", () => {
     expect(sw.style.background).toBe("#ff1122");
   });
 });
+
+describe("chromeless hosting (settings modal tab)", () => {
+  it("renders no drawer shell, no head, no collapse state into the host container", () => {
+    const host = new FakeEl("div");
+    createFilters(host as unknown as HTMLElement, new Set<CraftKind>(["commercial"]), () => {});
+    const walk = (el: FakeEl): FakeEl[] => [el, ...el.children.flatMap(walk)];
+    const nodes = walk(host).slice(1);
+    expect(nodes.some((n) => n.classList.contains("drawer"))).toBe(false);
+    expect(nodes.some((n) => n.className.includes("drawer-head"))).toBe(false);
+    expect(nodes.some((n) => (n as unknown as Record<string, unknown>)["attr:aria-expanded"] !== undefined)).toBe(false);
+    expect(localStorage.getItem("radar.drawerCollapsed")).toBeNull();
+    // content still lands: the kind checkboxes are reachable for apply()
+    expect(nodes.filter((n) => n.tag === "input" && n.dataset.kind !== undefined).length).toBe(14);
+  });
+});

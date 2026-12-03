@@ -3,7 +3,6 @@ import { KINDS, AIR_KINDS, SEA_KINDS } from "../../shared/craft.js";
 import type { ZonesCfg } from "./zones-cfg.js";
 
 const VISIBLE_KEY = "radar.visibleKinds";
-const COLLAPSED_KEY = "radar.drawerCollapsed";
 
 function readSavedVisible(): Set<CraftKind> | null {
   try {
@@ -41,22 +40,12 @@ export function createFilters(
   color?: FilterColorApi,
   zones?: ZonesControlOpts,
 ): { setCounts(counts: Map<CraftKind, number>): void } {
-  const el = document.createElement("aside");
-  el.className = "drawer";
-  const head = document.createElement("div");
-  head.className = "drawer-head";
-  head.setAttribute("role", "button");
-  head.setAttribute("tabindex", "0");
-  const title = document.createElement("span");
-  title.textContent = "Filters";
-  const chevron = document.createElement("span");
-  chevron.className = "drawer-chevron";
-  chevron.textContent = "▾";
-  head.append(title, chevron);
+  // Chromeless: renders straight into the host container (the settings
+  // modal's Filters tab pane). The old standalone drawer shell + collapse
+  // state retired with the 2026-12-03 modal wave.
   const body = document.createElement("div");
-  body.className = "drawer-body";
-  el.append(head, body);
-  root.appendChild(el);
+  body.className = "filters-body";
+  root.appendChild(body);
 
   const saved = readSavedVisible();
   let visible = new Set<CraftKind>(saved ?? initial);
@@ -200,32 +189,6 @@ export function createFilters(
       body.appendChild(label);
     }
   }
-
-  let collapsed = false;
-  try {
-    collapsed = localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch {
-    collapsed = false;
-  }
-  el.classList.toggle("collapsed", collapsed);
-  head.setAttribute("aria-expanded", String(!collapsed));
-  function toggle(): void {
-    collapsed = !collapsed;
-    el.classList.toggle("collapsed", collapsed);
-    head.setAttribute("aria-expanded", String(!collapsed));
-    try {
-      localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
-    } catch {
-      // storage unavailable
-    }
-  }
-  head.addEventListener("click", toggle);
-  head.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      if (e.key === " ") e.preventDefault();
-      toggle();
-    }
-  });
 
   function setCounts(counts: Map<CraftKind, number>): void {
     for (const k of Object.keys(KINDS) as CraftKind[]) {

@@ -1240,14 +1240,14 @@ describe("settings 3D altitude view rows", () => {
 // Tabbed sections: Map · Feeds · Boost · Sections · Data. Roving tabindex,
 // arrow traversal, selection persisted in radar.settingsTab (corrupt → Map).
 describe("settings modal tabs", () => {
-  const TAB_IDS = ["map", "feeds", "boost", "sections", "data"];
+  const TAB_IDS = ["map", "filters", "feeds", "boost", "sections", "data"];
 
-  it("renders the five tabs and five panes in order with tab/tabpanel wiring", () => {
+  it("renders the six tabs and six panes in order with tab/tabpanel wiring", () => {
     const { root, tab, pane } = setup();
     const tablist = must(byClass(root, "settings-tabs"), "tablist");
     expect(attr(tablist, "role")).toBe("tablist");
     const labels = allByClass(root, "settings-tab").map((t) => t.textContent);
-    expect(labels).toEqual(["Map", "Feeds", "Boost", "Sections", "Data"]);
+    expect(labels).toEqual(["Map", "Filters", "Feeds", "Boost", "Sections", "Data"]);
     for (const id of TAB_IDS) {
       const t = tab(id);
       const p = pane(id);
@@ -1295,8 +1295,8 @@ describe("settings modal tabs", () => {
     const { tab } = setup();
     const ev = (key: string) => ({ key, preventDefault: () => {} });
     tab("map").fire("keydown", ev("ArrowRight"));
-    expect(attr(tab("feeds"), "aria-selected")).toBe("true");
-    expect((globalThis.document as unknown as { activeElement: FakeEl }).activeElement).toBe(tab("feeds"));
+    expect(attr(tab("filters"), "aria-selected")).toBe("true");
+    expect((globalThis.document as unknown as { activeElement: FakeEl }).activeElement).toBe(tab("filters"));
     tab("data").fire("keydown", ev("ArrowRight")); // wraps to the first
     expect(attr(tab("map"), "aria-selected")).toBe("true");
     tab("map").fire("keydown", ev("ArrowLeft")); // wraps to the last
@@ -1356,4 +1356,29 @@ describe("settings modal tabs", () => {
     expect((park as unknown as { disabled?: boolean }).disabled).toBe(true);
     expect(rows().length).toBe(2);
   });
+  it("Filters tab joins the tablist in order and exposes its pane for main's mount", () => {
+    const { ui, tab, pane, isActive } = setup();
+    const t = tab("filters");
+    expect(t.textContent).toBe("Filters");
+    expect(ui.filtersHost).toBe(pane("filters"));
+    // default selection stays Map; the Filters host survives unseen (main
+    // mounts createFilters into it at boot, before anyone visits the tab)
+    expect(attr(tab("map"), "aria-selected")).toBe("true");
+    expect(isActive(pane("map"))).toBe(true);
+    const ids: string[] = [];
+    const walk = (el: FakeEl): void => {
+      if (el.tag === "button" && attr(el, "role") === "tab") ids.push(el.id);
+      for (const c of el.children) walk(c);
+    };
+    walk(setup().root);
+    expect(ids).toEqual([
+      "settings-tab-map",
+      "settings-tab-filters",
+      "settings-tab-feeds",
+      "settings-tab-boost",
+      "settings-tab-sections",
+      "settings-tab-data",
+    ]);
+  });
+
 });

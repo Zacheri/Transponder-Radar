@@ -318,6 +318,10 @@ body {
 .drawer-body {
   padding: 8px 12px 12px;
 }
+/* Filters tab host (settings modal): chromeless, same padding rhythm. */
+.filters-body {
+  padding: 4px 2px;
+}
 .drawer-group {
   font-size: 11px;
   text-transform: uppercase;
@@ -963,13 +967,16 @@ body {
 
 /* Traffic panel (spec 2026-11-25-traffic-monitor R6): left-docked beside the
    settings drawer (12 + 260 + 12 = 284). Flush bottom alignment comes from
-   both drawers anchoring bottom: 60px; the collapsed header pins height: 38
-   to match the drawer-head's computed height — keep both in sync. */
+   the collapsed header pins height: 38 to match the drawer-head's computed
+   height — keep both in sync. Docked where the retired settings drawer drew
+   (right edge, under the control row) since the 2026-12-03 modal wave. */
 .traffic-panel {
-  top: auto;
-  left: 284px;
-  bottom: 60px;
+  top: 56px;
+  left: auto;
+  right: 12px;
+  bottom: auto;
   width: 260px;
+  max-height: calc(100% - 68px);
 }
 .traffic-panel .drawer-head {
   height: 38px;
@@ -1057,8 +1064,7 @@ body {
   color: var(--muted);
 }
 
-/* Below 540px the 260px settings drawer and this 260px panel cannot both
-   dock left; desktop tool, so the panel hides. */
+/* Narrow viewports: the docked panel eats the map; desktop tool, it hides. */
 @media (max-width: 539.98px) {
   .traffic-panel {
     display: none;

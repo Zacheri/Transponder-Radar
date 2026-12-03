@@ -123,8 +123,8 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: JSON.stringify(modal),
   });
   checks.push({
-    name: "the dialog carries the five tabbed sections",
-    pass: modal.tabs === 5,
+    name: "the dialog carries the six tabbed sections",
+    pass: modal.tabs === 6,
     detail: `${String(modal.tabs)} role=tab buttons`,
   });
   return { checks };

@@ -40,6 +40,7 @@ const PARK_TEXT_NOKEY = "Needs AISCAST_API_KEY";
 // live while a tab or the whole modal is closed).
 const TABS = [
   { id: "map", label: "Map" },
+  { id: "filters", label: "Filters" },
   { id: "feeds", label: "Feeds" },
   { id: "boost", label: "Boost" },
   { id: "sections", label: "Sections" },
@@ -84,6 +85,8 @@ export interface SettingsApi {
   // restore: the stored wish survives); never emits.
   setAir3dChecked: (on: boolean) => void;
   feedRates: HTMLElement;
+  /** Filters tab pane contents host — main mounts createFilters here. */
+  filtersHost: HTMLElement;
   // Modal chrome: the control-row gear toggles; Escape/scrim/× close() via
   // the same seam. isOpen drives aria-pressed through onVisibility.
   open: () => void;
@@ -340,6 +343,8 @@ export function createSettings(
   pins.textContent = "(none)";
   group.appendChild(pins);
 
+  // Filters pane IS the host: createFilters renders chromeless into it
+  // (main mounts at boot; panes are eager, never lazy).
   const feedGroup = document.createElement("div");
   feedGroup.className = "settings-group";
   const feedTitle = document.createElement("div");
@@ -1113,6 +1118,7 @@ export function createSettings(
     setGlobe,
     setAir3dChecked,
     feedRates: feedGroup,
+    filtersHost: panes.get("filters") as HTMLElement,
     open: () => setOpen(true),
     close: () => setOpen(false),
     toggle: () => setOpen(!opened),
