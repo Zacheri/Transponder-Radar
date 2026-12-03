@@ -399,7 +399,10 @@ silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
 art comes from a lazily rebuilt texture atlas packed from the exact
 `map.getImage(...)` rasters already registered (family + pack, mixed
 48/96 px — image registration has no events, so the diff sits at the
-settled `setCraft` seam). The flat air subset hides via
+settled `setCraft` seam; `resolveImageLike` unwraps the StyleImage ENTRY
+5.24.1's `getImage` actually returns — `{data, userImage}`, no top-level
+width/height — treating only the raw shape once emptied the atlas
+silently in-browser). The flat air subset hides via
 `["!=",["get","domain"],"air"]` composed on top of the kind filter on
 **all three craft layers** — `craft-icons`, `craft-labels`,
 `craft-sublabels` (features carry `domain`; `air3d-wiring` is the sole
@@ -427,7 +430,14 @@ Click/hover route through the 3D pick ahead of the flat
 query. A throwing `render()` self-disables with one `console.warn`: flat
 icons restore immediately, the checkbox mirrors reality, nothing persists —
 `radar.air3d` keeps the ON wish (settings = wish, restore = reality; a
-reload retries, one click revives). Browser-pending: sphere placement,
+reload retries, one click revives). While a selection shows a recorded
+trail, the trail also draws LIFTED through the layer (own LINE_STRIP pass,
+trails read at `flight.track` feet alts × exaggeration; the native flat
+`flight-trail` layer is hidden while air-3d lives — the wiring's fourth
+map-side write, re-hidden after style rebuilds). Trail display trims to
+the CURRENT FLIGHT in both modes: `trimToCurrentFlight` drops through the
+last on-ground point at the single choke point (`applyTrailLayers`).
+Browser-pending: sphere placement,
 occlusion, pick feel, FPS.
 
 MapLibre 5.24.1 custom-layer contract (bundle-verified,
@@ -711,7 +721,10 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   error), `{type:"aircraft.info",id,info}` (`info:null` = no data; else
   `{nNumber,year,mfr,model,owner,city,state,source:"db"|"live"}`),
   `{type:"flight.track",id,seq?,path,fetchedAt,source,budget}` (`path` =
-  ascending `{t,lat,lon,alt,onGround}` trail points, unknown id → `[]`;
+  ascending `{t,lat,lon,alt,onGround}` trail points (`alt` **feet**
+  end-to-end — history is feet, OpenSky baroAlt meters is converted at
+  ingest; the client trims to the current flight via
+  `trimToCurrentFlight`), unknown id → `[]`;
   `source`: both|history|opensky|none; `budget` = `{autoLeft,hard}` daily
   ledger remaining — note row in the panel, no HUD item),
   `{type:"flight.context",id,seq?,route}` (`route:null` = none; else
@@ -721,5 +734,5 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1549 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1574 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.

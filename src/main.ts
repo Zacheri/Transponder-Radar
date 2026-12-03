@@ -611,9 +611,9 @@ function applyTrailLayers(): void {
     pts.push({ lon: p.lon, lat: p.lat });
     lifted.push({ lon: p.lon, lat: p.lat, altFt: p.alt }); // TrackPoint.alt is feet (R6)
   }
-  // The lifted pass takes the SAME dateline unwrap as the flat line (the
-  // source of truth stays the unwrapped points; setTrailData's re-unwrap is
-  // a no-op on them).
+  // Both passes dateline-unwrap the SAME trimmed sequence (the lifted one
+  // here, the flat one inside setTrailData), so the ground line and the
+  // lifted line always draw the same short way round.
   air3d.feedTrail(unwrapLongitudes(lifted));
   setTrailData(map, pts, iconColorFor(trailKind));
   const craft = lastPlayFrame?.get(trailId) ?? store.get(trailId);
