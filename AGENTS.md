@@ -26,6 +26,7 @@ sections.
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
 | `npm run icons:setup` | One-shot icon pack download into `data/icons/` (deliberate pre-warm on good Wi‑Fi; normally automatic at first start) |
 | `npm run icons:repin` | Re-pin pw/rk to upstream `main` + fresh re-download + name-set diff (deliberate dev action, never automatic) |
+| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): cases `air3d` (real GL render of the 3D layer, readPixels evidence), `app` (boots the app, drives the real projection toggle under churn), `texture` (getImage/uniform/upload contracts), `projection` (advisory). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
 
 `npm run lint` is broken repo-wide (pre-existing: no eslint config). It is NOT
 part of the gate.
@@ -147,9 +148,14 @@ commit it; delete it to reset all cached data.
   `src/main.ts`); don't lower it.
 - **Projection (maplibre-gl 5.24.1 since 2026-11-27):** toggle =
   `map.setProjection({ type })` — in-place, animated morph, sources/layers/
-  images/tile cache survive; still gate on `isStyleLoaded()` (5.24.1
-  `setProjection` throws pre-style-apply) and NEVER on `loaded()` (requires
-  every tile — ~never true on slow links). `MapOptions` still has no
+  images/tile cache survive; call it UNGATED with a try/catch of the one
+  legal throw (`"Style is not done loading."`): the real precondition is the
+  raw style-applied flag (`_checkLoaded`), while `isStyleLoaded()` is an
+  AGGREGATE (sources/`_updatedSources`/image-manager) that live traffic
+  flips false every `setFilter`/`setData` — gating on it silently swallowed
+  most toggle clicks (browser-verified 2026-12-03). NEVER gate on
+  `loaded()` (requires every tile — ~never true on slow links).
+  `MapOptions` still has no
   `projection` key (inline style carries it at creation; URL styles apply
   one `setProjection` after `style.load`). History: 4.7.1 had NO globe
   renderer at all (style property silently ignored, diff-applier missing —
@@ -464,6 +470,12 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   fixtures are static stylesheets and structurally can't carry the
   runtime-created `air-3d`; the layer is pinned instead by its own
   addLayer-contract tests (`test/air3d.test.ts`).
+- **Every vertex attribute needs per-VERTEX bytes** — the shared 6-corner
+  table for the icon quads drew 12 floats for any craft count; real GL reads
+  a_corner per vertex, went OOB past 1 craft, and `drawArrays(TRIANGLES)`
+  silently became INVALID_OPERATION (icons vanished, lines lived). Fix:
+  `quadCornerData(quadCount)` per-quad copies; the fakeGl stub now bounds-
+  checks buffers/attribs so this class is caught in `npm test`.
 - `setProjection` survives layers; a projection change fires
   `projectiontransition`, **not** `style.load` — that is the re-apply hook.
 
@@ -734,5 +746,5 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1574 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1585 tests. Node-environment Vitest; browser-only code (plus `npm run verify:browser` for the GL-truth tier)
   (canvas/WebGL) is not unit-testable and is verified by the user in-browser.
