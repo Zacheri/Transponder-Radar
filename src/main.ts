@@ -253,7 +253,7 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   },
   satelliteDateInitial: satelliteDate,
   onSatelliteDate: (iso) => {
-    satelliteDate = normalizeSatelliteDate(iso); // corrupt → today
+    satelliteDate = normalizeSatelliteDate(iso); // corrupt → default (yesterday)
     saveSatelliteDate(satelliteDate, localStorage);
     settingsUi.setSatelliteDate(satelliteDate);
     // The date rides the tile URL: re-apply the source so every tile refetches.

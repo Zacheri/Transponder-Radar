@@ -887,6 +887,30 @@ describe("settings Map display group", () => {
     }
   });
 
+  it("the native calendar picker commits via change (the no-keydown path)", () => {
+    // Picking from the popup calendar fires change with a complete value and
+    // NO Enter keydown — listening only to Enter silently dropped every
+    // calendar pick (user: "nothing past 12/1 renders"), and blur restored.
+    const { opts, satDate } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const d = satDate();
+    d.value = "2026-12-02";
+    d.fire("change");
+    expect(opts.onSatelliteDate).toHaveBeenCalledTimes(1);
+    expect(opts.onSatelliteDate).toHaveBeenCalledWith("2026-12-02");
+    // blur after a committed change keeps the new value (no visual revert)
+    d.fire("blur");
+    expect(d.value).toBe("2026-12-02");
+    expect(opts.onSatelliteDate).toHaveBeenCalledTimes(1);
+  });
+
+  it("change with an empty value commits nothing (cleared field mid-edit)", () => {
+    const { opts, satDate } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const d = satDate();
+    d.value = "";
+    d.fire("change");
+    expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+  });
+
   it("date commits on Enter only; Escape posts nothing and restores", () => {
     const { opts, satDate } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
     const d = satDate();

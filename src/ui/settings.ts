@@ -434,6 +434,14 @@ export function createSettings(
     committedDate = dateInput.value;
     opts.onSatelliteDate(committedDate);
   });
+  // The native calendar popup commits with `change` and no keydown at all —
+  // without this listener every calendar pick was silently dropped (and
+  // blur-restored), so only persisted dates ever rendered.
+  dateInput.addEventListener("change", () => {
+    if (dateInput.value === "" || dateInput.value === committedDate) return;
+    committedDate = dateInput.value;
+    opts.onSatelliteDate(committedDate);
+  });
   dateInput.addEventListener("blur", restoreDate);
   const dayBtn = (label: string, text: string, onClick: () => void): HTMLButtonElement => {
     const b = document.createElement("button");
