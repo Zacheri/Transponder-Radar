@@ -62,12 +62,21 @@ export function todayIso(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
+// Wave 15 ruling: the GIBS "today" composite fills in THROUGH the UTC day —
+// live-probed 2026-12-03, 14:40 UTC, every tile of today 404s while every
+// tile of yesterday is 200. Defaulting to today meant a satellite user
+// booted into holes ("sections not filling in at some or all zooms").
+// Yesterday is the newest COMPLETE day; the picker still reaches today.
+export function defaultSatelliteDate(now?: Date): string {
+  return shiftIsoDate(todayIso(now), -1, now);
+}
+
 export function normalizeSatelliteDate(raw: string | null | undefined, now?: Date): string {
-  return typeof raw === "string" && isValidIsoDate(raw) ? raw : todayIso(now);
+  return typeof raw === "string" && isValidIsoDate(raw) ? raw : defaultSatelliteDate(now);
 }
 
 export function shiftIsoDate(iso: string, days: number, now?: Date): string {
-  if (!isValidIsoDate(iso)) return todayIso(now);
+  if (!isValidIsoDate(iso)) return defaultSatelliteDate(now);
   const [y, m, d] = iso.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d) + days * 86_400_000);
   const out = `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
@@ -81,7 +90,7 @@ export function loadSatelliteDate(storage: StorageLike, now?: Date): string {
   try {
     raw = storage.getItem(DATE_KEY);
   } catch {
-    return todayIso(now);
+    return defaultSatelliteDate(now);
   }
   return normalizeSatelliteDate(raw, now);
 }

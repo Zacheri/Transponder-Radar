@@ -137,6 +137,46 @@ export function trimToCurrentFlight<T extends { onGround?: boolean | null }>(
   return [...points];
 }
 
+/** A 9-minute hole: no air-traffic feed cadence (45 s…1 h /tracks rows) is
+ * that long INSIDE one flight; 24 h of /tracks for a hopped airframe always
+ * starts a new flight after a longer hole (the unobserved ground hours). */
+const FLIGHT_GAP_MS = 9 * 60_000;
+/** 250 km inside 90 s = 10 000 km/h — no aircraft; a different flight or a
+ * glitch fix, and everything before it is not the path being flown now. */
+const FLIGHT_JUMP_M = 250_000;
+
+/**
+ * Return only the CURRENT FLIGHT: the trailing airborne segment of a merged
+ * (history ∪ OpenSky) path. trimToCurrentFlight handles observed ground
+ * points; this closes what they miss — hops that happened while nothing
+ * was recording (24 h /tracks stitches flight 1 to flight 2 with a
+ * teleport-straight that is not a flight path). Three cuts, walking back
+ * from the tail: trailing on-ground points (taxi-in scribble is a loop at
+ * route scale), gaps > 9 min, and > 250 km jumps inside 90 s.
+ */
+export function lastFlightSegment<
+  T extends { t: number; lat: number; lon: number; onGround?: boolean | null },
+>(points: readonly T[]): T[] {
+  let end = points.length;
+  while (end > 0 && points[end - 1].onGround === true) end--;
+  if (end === 0) return [];
+  for (let i = end - 1; i > 0; i--) {
+    const gap = points[i].t - points[i - 1].t;
+    if (gap > FLIGHT_GAP_MS) return points.slice(i);
+    if (gap <= 90_000 && groundDistanceM(points[i - 1], points[i]) > FLIGHT_JUMP_M) return points.slice(i);
+  }
+  return points.slice(0, end);
+}
+
+function groundDistanceM(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const R = 6_371_000;
+  const p = Math.PI / 180;
+  const h =
+    Math.sin(((b.lat - a.lat) * p) / 2) ** 2 +
+    Math.cos(a.lat * p) * Math.cos(b.lat * p) * Math.sin(((b.lon - a.lon) * p) / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 export function setTrailData(map: maplibregl.Map, path: readonly LonLat[], color: string): void {
   setData(map, TRAIL, lineFc(unwrapLongitudes(path), { color }));
 }

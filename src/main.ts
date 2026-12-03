@@ -11,6 +11,7 @@ import {
   setDestMarker,
   clearDestMarker,
   trimToCurrentFlight,
+  lastFlightSegment,
   unwrapLongitudes,
 } from "./map/trackLayers.js";
 import { addHotzoneLayer, setHotzones } from "./map/hotzone.js";
@@ -606,7 +607,10 @@ function applyTrailLayers(): void {
   const cursor = rewindCursor();
   const pts: LonLat[] = [];
   const lifted: Air3dTrailPoint[] = [];
-  for (const p of trimToCurrentFlight(trailPath)) {
+  // trim (observed ground history) then segment (unobserved hops/glitches):
+    // only the CURRENT flight draws — 24 h merges otherwise stitch hops with
+    // teleports and park taxi loops at the route ends (2026-12-03 ruling).
+    for (const p of lastFlightSegment(trimToCurrentFlight(trailPath))) {
     if (cursor != null && p.t > cursor) break;
     pts.push({ lon: p.lon, lat: p.lat });
     lifted.push({ lon: p.lon, lat: p.lat, altFt: p.alt }); // TrackPoint.alt is feet (R6)

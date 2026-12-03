@@ -410,6 +410,9 @@ export function createSettings(
   dateRow.className = "settings-row";
   const dateLabel = document.createElement("label");
   dateLabel.textContent = "Satellite date";
+  // Same-day GIBS composites fill in progressively through the UTC day —
+  // the default is yesterday (the newest complete day); say so once.
+  dateLabel.title = "NASA imagery for the current day fills in through the day — yesterday is the newest complete day.";
   const dateInput = document.createElement("input");
   dateInput.type = "date";
   dateInput.setAttribute("aria-label", "Satellite date");

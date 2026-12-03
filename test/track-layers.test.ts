@@ -12,6 +12,7 @@ import {
   clearDestMarker,
   unwrapLongitudes,
   trimToCurrentFlight,
+  lastFlightSegment,
 } from "../src/map/trackLayers.js";
 import { CRAFT_SOURCE_ID, CRAFT_TEXT_FONT, craftLayerDefs } from "../src/map/layers.js";
 import { buildIconFilter } from "../src/data/filter.js";
@@ -247,5 +248,59 @@ describe("setDestMarker / clearDestMarker", () => {
     expect(written["flight-dest"].features).toEqual([]);
     clearDestMarker(map);
     expect(written["flight-dest"].features).toEqual([]);
+  });
+});
+
+describe("lastFlightSegment (trail stitching artifacts — 2026-12-03)", () => {
+  const S = 1000;
+  const pt = (id: string, t: number, lat: number, lon: number, onGround?: boolean | null) =>
+    ({ id, t: t * S, lat, lon, onGround });
+
+  it("keeps the tail segment when a time gap marks a previous flight (hop teleport)", () => {
+    // Hop 1 lands 09:00; hop 2 starts 12:00 (the unobserved ground hours).
+    const path = [
+      pt("a", 8 * 3600, 33, -117), pt("b", 9 * 3600, 34, -118),
+      pt("c", 12 * 3600, 36, -115), pt("d", 12 * 3600 + 90, 37, -114),
+    ];
+    expect(lastFlightSegment(path).map((p) => p.id)).toEqual(["c", "d"]);
+  });
+
+  it("a gap larger than the flight-gap horizon cuts even with no on-ground flag", () => {
+    const path = [pt("a", 0, 33, -117), pt("b", 10 * 60, 33.1, -117.1), pt("c", 10 * 60 + 120, 33.2, -117.2)];
+    // cut AT the 10-minute hole; everything after it is the current flight
+    expect(lastFlightSegment(path).map((p) => p.id)).toEqual(["b", "c"]);
+  });
+
+  it("normal spacing (≤ poll cadence) keeps the whole path", () => {
+    const path = [0, 90, 180, 270].map((t, i) => pt(`p${i}`, t, 33 + i * 0.05, -117));
+    expect(lastFlightSegment(path)).toHaveLength(4);
+  });
+
+  it("drops trailing on-ground points (taxi/roll-out) after the last airborne fix", () => {
+    const path = [
+      pt("a", 0, 33, -117), pt("b", 90, 33.1, -117),
+      pt("c", 180, 33.9, -118, true), pt("d", 270, 33.901, -118, true),
+    ];
+    expect(lastFlightSegment(path).map((p) => p.id)).toEqual(["a", "b"]);
+  });
+
+  it("all on-ground → empty (no trail for a parked aircraft)", () => {
+    const path = [pt("a", 0, 33, -117, true), pt("b", 90, 33, -117, true)];
+    expect(lastFlightSegment(path)).toEqual([]);
+  });
+
+  it("onGround null/undefined mid-flight are NOT cuts (unobserved ground state)", () => {
+    const path = [pt("a", 0, 33, -117), pt("b", 90, 33.1, -117, null), pt("c", 180, 33.2, -117, undefined)];
+    expect(lastFlightSegment(path)).toHaveLength(3);
+  });
+
+  it("impossible distance jump inside the cadence cuts (glitch position)", () => {
+    const path = [pt("a", 0, 33, -117), pt("b", 90, 45, -100), pt("c", 180, 45.1, -100)];
+    expect(lastFlightSegment(path).map((p) => p.id)).toEqual(["b", "c"]);
+  });
+
+  it("empty input → empty; single point passes through", () => {
+    expect(lastFlightSegment([])).toEqual([]);
+    expect(lastFlightSegment([pt("a", 0, 33, -117)])).toHaveLength(1);
   });
 });

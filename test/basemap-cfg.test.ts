@@ -101,8 +101,8 @@ describe("satellite date", () => {
     expect(shiftIsoDate("2024-02-29", 1)).toBe("2024-03-01");
     expect(shiftIsoDate("2026-04-30", 1)).toBe("2026-05-01");
     expect(shiftIsoDate("2026-11-30", -30)).toBe("2026-10-31");
-    // Corrupt input self-heals to today rather than throwing.
-    expect(shiftIsoDate("garbage", 1, now)).toBe("2026-11-30");
+    // Corrupt input self-heals to the default (yesterday) rather than throwing.
+    expect(shiftIsoDate("garbage", 1, now)).toBe("2026-11-29");
   });
 
   it("shiftIsoDate clamps at today: the arrows never name a day GIBS lacks", () => {
@@ -117,19 +117,19 @@ describe("satellite date", () => {
   it("normalizeSatelliteDate passes valid dates and heals the rest to today", () => {
     expect(normalizeSatelliteDate("2026-11-30", now)).toBe("2026-11-30");
     for (const bad of ["", "banana", "2026-13-01", "2026-2-3", null, undefined]) {
-      expect(normalizeSatelliteDate(bad, now)).toBe("2026-11-30");
+      expect(normalizeSatelliteDate(bad, now)).toBe("2026-11-29"); // default = yesterday (see wave 15 ruling)
     }
   });
 
-  it("load/save round-trips; absent or corrupt yields today", () => {
+  it("load/save round-trips; absent or corrupt yields the default (yesterday)", () => {
     const s = stubStorage({ "radar.satelliteDate": "2026-11-02" });
     expect(loadSatelliteDate(s, now)).toBe("2026-11-02");
     saveSatelliteDate("2026-11-03", s);
     expect(s.map.get("radar.satelliteDate")).toBe("2026-11-03");
-    expect(loadSatelliteDate(stubStorage(), now)).toBe("2026-11-30");
-    expect(loadSatelliteDate(stubStorage({ "radar.satelliteDate": "not-a-date" }), now)).toBe("2026-11-30");
+    expect(loadSatelliteDate(stubStorage(), now)).toBe("2026-11-29");
+    expect(loadSatelliteDate(stubStorage({ "radar.satelliteDate": "not-a-date" }), now)).toBe("2026-11-29");
     expect(() => saveSatelliteDate("2026-11-03", throwingStorage())).not.toThrow();
-    expect(loadSatelliteDate(throwingStorage(), now)).toBe("2026-11-30");
+    expect(loadSatelliteDate(throwingStorage(), now)).toBe("2026-11-29");
   });
 });
 
