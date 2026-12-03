@@ -197,6 +197,19 @@ const RASTER_PIXEL_RATIO = 2;
 // corner order per quad (2 triangles): BL, BR, TR, BL, TR, TL.
 export const QUAD_CORNERS = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
 
+/** Corner vertices for `quadCount` triangle vertices: one QUAD_CORNERS copy
+ *  per quad. a_corner is read per vertex like the other quad attributes, so
+ *  a single shared 6-corner table passes a no-bounds-check fake GL but runs
+ *  past the buffer in real WebGL the moment two craft render — and the
+ *  resulting INVALID_OPERATION rejects the whole icon draw, not just the
+ *  overflowing vertices (browser-verified: one craft fine, two craft = zero
+ *  icons, leader lines unaffected). Upload it with rebuildData, not once. */
+export function quadCornerData(quadCount: number): Float32Array {
+  const out = new Float32Array(Math.max(quadCount, 0) * 2);
+  for (let v = 0; v + 6 <= quadCount; v += 6) out.set(QUAD_CORNERS, v * 2);
+  return out;
+}
+
 /** "#rgb"/"#rrggbb" → [r,g,b] 0..1; garbage → black (visible, never invisible). */
 function parseHex(hex: string): [number, number, number] {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex);
@@ -587,6 +600,13 @@ export function createAir3dLayer(deps: {
   let projected = new Map<string, ProjectedCraft>();
   let frame = 0;
 
+  // Spec-exact uniform arrays (Float32List only): Chrome here also accepts
+  // Float64Array by value (texture probe, 2026-12-03), so this is insurance
+  // against strict-binding browsers/drivers, not a bug fix. Never drop it
+  // blindly — maplibre hands fallbackMatrix as Float64Array.
+  const f32 = (v: ArrayLike<number>): Float32Array =>
+    v instanceof Float32Array ? v : Float32Array.from(v);
+
   function requireBuffer(name: string): WebGLBuffer {
     let b = buffers.get(name);
     if (!b) {
@@ -666,15 +686,9 @@ export function createAir3dLayer(deps: {
 
   let lineCount = 0;
   let quadCount = 0;
-  let cornersUploaded = false;
 
   function bindAttribs(kind: VaoKind, prog: Program): void {
     const g = gl!;
-    if (kind === "quad" && !cornersUploaded) {
-      g.bindBuffer(GL.ARRAY_BUFFER, requireBuffer("corners"));
-      g.bufferData(GL.ARRAY_BUFFER, QUAD_CORNERS, GL.STATIC_DRAW);
-      cornersUploaded = true;
-    }
     g.bindVertexArray(requireVao(kind));
     const attrs = kind === "line" ? LINE_ATTRS : kind === "trail" ? TRAIL_ATTRS : QUAD_ATTRS;
     for (const [attr, size, buf] of attrs) {
@@ -703,6 +717,7 @@ export function createAir3dLayer(deps: {
     upload("quadSizes", built.quadSizes);
     lineCount = built.linePositions.length / 3;
     quadCount = built.quadPositions.length / 3;
+    upload("corners", quadCornerData(quadCount));
     dataDirty = false;
     atlasDirty = false;
   }
@@ -769,10 +784,13 @@ export function createAir3dLayer(deps: {
       const loc = prog.uniforms.get(name);
       if (loc) fn(loc);
     };
-    bind("u_projection_matrix", (l) => g.uniformMatrix4fv(l, false, pd.mainMatrix as unknown as Float32Array));
-    bind("u_projection_fallback_matrix", (l) => g.uniformMatrix4fv(l, false, pd.fallbackMatrix as unknown as Float32Array));
-    bind("u_projection_tile_mercator_coords", (l) => g.uniform4fv(l, pd.tileMercatorCoords as unknown as number[]));
-    bind("u_projection_clipping_plane", (l) => g.uniform4fv(l, pd.clippingPlane as unknown as number[]));
+    // Float32Array conversion: the spec admits only Float32List and 5.24.1
+    // hands fallbackMatrix as Float64Array (see the f32() note). Chrome
+    // tolerates it by value; the copy is spec-exactness insurance.
+    bind("u_projection_matrix", (l) => g.uniformMatrix4fv(l, false, f32(pd.mainMatrix)));
+    bind("u_projection_fallback_matrix", (l) => g.uniformMatrix4fv(l, false, f32(pd.fallbackMatrix)));
+    bind("u_projection_tile_mercator_coords", (l) => g.uniform4fv(l, f32(pd.tileMercatorCoords)));
+    bind("u_projection_clipping_plane", (l) => g.uniform4fv(l, f32(pd.clippingPlane)));
     bind("u_projection_transition", (l) => g.uniform1f(l, pd.projectionTransition));
   }
 
@@ -895,7 +913,6 @@ export function createAir3dLayer(deps: {
     onAdd(m: Air3dMap, context: WebGL2RenderingContext): void {
       map = m;
       gl = context;
-      cornersUploaded = false; // the corners buffer is fresh after a remove/re-add
       // Objects only — no shaders, no uploads, no dep reads until first render.
       texture = context.createTexture();
       context.bindTexture(GL.TEXTURE_2D, texture);

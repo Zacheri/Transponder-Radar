@@ -414,10 +414,19 @@ const GLOBE_PRELUDE =
   "vec4 projectTileFor3D(vec2 posInTile,float elevation) {vec3 spherePos=projectToSphere(posInTile,posInTile);return interpolateProjectionFor3D(posInTile,spherePos,elevation);}\n";
 
 function fakeGl(opts: { drawThrows?: unknown } = {}) {
+  const ARRAY_BUFFER_REF = 0x8892;
   const calls: { op: string; args: unknown[] }[] = [];
   const shaders: { handle: number; type: unknown; src: string }[] = [];
   const byHandle = new Map<number, (typeof shaders)[number]>();
   let handle = 1;
+  // WebGL object-lifetime/bounds model: buffers remember their uploaded
+  // size, VAOs remember their attribute bindings, and drawArrays flags any
+  // draw that would read past a buffer (Chrome: INVALID_OPERATION, the
+  // entire draw is dropped — this caught the shared-corners bug live).
+  let boundBuf: number | null = null;
+  let boundVao: number | null = null;
+  const bufBytes = new Map<number, number>();
+  const vaoAttribs = new Map<number, Map<number, { buf: number | null; size: number }>>();
   const next = () => handle++;
   const rec = (op: string, ret?: unknown) => (...args: unknown[]) => {
     calls.push({ op, args });
@@ -431,7 +440,7 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     FRAGMENT_SHADER: 0x8b30,
     COMPILE_STATUS: 0x8b81,
     LINK_STATUS: 0x8b82,
-    ARRAY_BUFFER: 0x8892,
+    ARRAY_BUFFER: ARRAY_BUFFER_REF,
     DYNAMIC_DRAW: 0x88e8,
     LINES: 1,
     LINE_STRIP: 3,
@@ -476,13 +485,40 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     uniform1f: rec("uniform1f"),
     uniform2f: rec("uniform2f"),
     uniform1i: rec("uniform1i"),
-    createBuffer: rec("createBuffer", next()),
-    bindBuffer: rec("bindBuffer"),
-    bufferData: rec("bufferData"),
-    createVertexArray: rec("createVertexArray", next()),
-    bindVertexArray: rec("bindVertexArray"),
-    enableVertexAttribArray: rec("enableVertexAttribArray"),
-    vertexAttribPointer: rec("vertexAttribPointer"),
+    createBuffer: () => {
+      calls.push({ op: "createBuffer", args: [] });
+      return next();
+    },
+    bindBuffer: (target: number, b: number | null) => {
+      calls.push({ op: "bindBuffer", args: [target, b] });
+      if (target === ARRAY_BUFFER_REF) boundBuf = b;
+    },
+    bufferData: (target: number, src: unknown) => {
+      calls.push({ op: "bufferData", args: [target, src] });
+      if (target === ARRAY_BUFFER_REF && boundBuf != null && src && typeof src === "object") {
+        const view = src as ArrayBufferView;
+        if (typeof view.byteLength === "number") bufBytes.set(boundBuf, view.byteLength);
+      }
+    },
+    createVertexArray: () => {
+      calls.push({ op: "createVertexArray", args: [] });
+      return next();
+    },
+    bindVertexArray: (v: number | null) => {
+      calls.push({ op: "bindVertexArray", args: [v] });
+      boundVao = v;
+    },
+    enableVertexAttribArray: (loc: number) => {
+      calls.push({ op: "enableVertexAttribArray", args: [loc] });
+    },
+    vertexAttribPointer: (loc: number, size: number, ...rest: unknown[]) => {
+      calls.push({ op: "vertexAttribPointer", args: [loc, size, ...rest] });
+      if (boundVao != null) {
+        let m = vaoAttribs.get(boundVao);
+        if (!m) vaoAttribs.set(boundVao, (m = new Map()));
+        m.set(loc, { buf: boundBuf, size });
+      }
+    },
     createTexture: rec("createTexture", next()),
     bindTexture: rec("bindTexture"),
     texImage2D: rec("texImage2D"),
@@ -493,6 +529,16 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     drawArrays: (...args: unknown[]) => {
       calls.push({ op: "drawArrays", args });
       if (opts.drawThrows) throw opts.drawThrows;
+      // Real WebGL INVALID_OPERATIONs a draw whose vertex index runs past a
+      // bound attribute buffer (the whole draw fails, not just the overflow).
+      const [mode, first, count] = args as [number, number, number];
+      if (boundVao != null && count > 0) {
+        for (const [loc, a] of vaoAttribs.get(boundVao) ?? new Map()) {
+          const bytes = a.buf == null ? 0 : (bufBytes.get(a.buf) ?? 0);
+          const need = (first + count) * 4 * a.size;
+          if (bytes < need) calls.push({ op: "drawOutOfRange", args: [mode, loc, first + count, bytes, need] });
+        }
+      }
     },
     depthMask: rec("depthMask"),
     enable: rec("enable"),
@@ -620,6 +666,48 @@ describe("createAir3dLayer — GL stub", () => {
     expect(mats[0].args[2]).toBe(opts.defaultProjectionData.mainMatrix);
   });
 
+  it("every drawn vertex index fits its bound attribute buffer", () => {
+    // Regression (browser-verified 2026-12-03): a_shared static corner table
+    // made the 2nd craft's corner reads run past the buffer — real WebGL
+    // INVALID_OPERATIONs the whole TRIANGLES draw (icons vanish), a naive
+    // fake GL does not.
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.setCraft([
+      craft({ id: "a", altFt: 1000, icon: "narrowbody" }),
+      craft({ id: "b", altFt: 2000, icon: "piston" }),
+      craft({ id: "c", altFt: 3000, icon: "narrowbody" }),
+    ]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.calls.filter((c) => c.op === "drawOutOfRange")).toEqual([]);
+  });
+
+  it("binds projection arrays as Float32 even when handed Float64Array", () => {
+    // uniformMatrix4fv/uniform4fv accept Float32List only; Chrome silently
+    // zero-coerces a Float64Array (no GL error) — maplibre 5.24.1 hands
+    // fallbackMatrix as Float64Array, so a pass-through bind is a silent
+    // garbage matrix (browser-verified: lines collapse to a degenerate blob).
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(
+      gl as never,
+      renderOptions("globe", {
+        fallbackMatrix: Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        tileMercatorCoords: Float64Array.from([0, 0, 1, 1]),
+        clippingPlane: Float64Array.from([0, 0, 1, 0]),
+      }) as never,
+    );
+    const vecs = gl.calls.filter((c) => c.op === "uniformMatrix4fv" || c.op === "uniform4fv");
+    expect(vecs.length).toBeGreaterThanOrEqual(3);
+    for (const v of vecs) expect(v.args[v.args.length - 1]).toBeInstanceOf(Float32Array);
+  });
+
   it("builds the atlas lazily from the settled setCraft list and reuses it (R2)", () => {
     const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
     const gl = fakeGl();
@@ -684,7 +772,8 @@ describe("createAir3dLayer — GL stub", () => {
     zoom = 7; // auto exag flips 18.3 → 4.6
     layer.render(gl as never, renderOptions("globe") as never);
     // one re-upload per attribute buffer: line pos/color + quad pos/uv/size/color
-    expect(gl.count("bufferData")).toBe(uploads + 6);
+    // + the per-quad corner table (it grows with quadCount)
+    expect(gl.count("bufferData")).toBe(uploads + 7);
   });
 
   it("caches screen projections per frame for the hit test", () => {
@@ -975,7 +1064,7 @@ describe("createAir3dLayer — lifted trail", () => {
     const uploads = gl.count("bufferData");
     zoom = 7; // auto exag flips
     layer.render(gl as never, renderOptions("globe") as never);
-    // 6 craft attribute buffers + 2 trail buffers re-uploaded
-    expect(gl.count("bufferData")).toBe(uploads + 8);
+    // 6 craft attribute buffers + the corner table + 2 trail buffers re-uploaded
+    expect(gl.count("bufferData")).toBe(uploads + 9);
   });
 });
