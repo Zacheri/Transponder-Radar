@@ -102,15 +102,19 @@ function byClass(root: FakeEl, cls: string): FakeEl {
   return must(find(root, (el) => el.className.split(" ").includes(cls)), cls);
 }
 
-// 5.24.1 fidelity: Style#setProjection _checkLoaded()s — it THROWS
-// before the style has finished applying — and getProjection() reads the
-// live stylesheet (undefined until the style loads, style.load flips
-// it). loaded() additionally requires every visible tile — false nearly
-// always on slow connections — so the controls must keep gating on
-// isStyleLoaded(), exercised below with tiles deliberately never loaded.
+// 5.24.1 fidelity: Style#setProjection _checkLoaded()s on the RAW applied
+// flag — it throws only before the stylesheet has been applied. The controls
+// gate on exactly that: they call setProjection and swallow the one legal
+// throw. What they must NOT gate on is isStyleLoaded()/loaded() — both
+// aggregate source/image quiet, which live traffic updates (setFilter/
+// setData mark _updatedSources) flip false constantly; that mismatch is the
+// shipped-bug mechanism behind "the globe/flat button does not consistently
+// work" (browser-verified 2026-12-03). The stub keeps a separate
+// quietAggregate flag to model the divergence: setProjection obeys only
+// styleLoaded, while quietAggregate can be false while styleLoaded is true.
 // The stub mirrors the v5 round-trip: setProjection updates what
 // getProjection reports.
-function stubMap(opts: { styleLoaded?: boolean; projection?: string } = {}) {
+function stubMap(opts: { styleLoaded?: boolean; projection?: string; quietAggregate?: boolean } = {}) {
   const listeners = new Map<string, Listener[]>();
   const onceListeners = new Map<string, Listener[]>();
   const bearing = { value: 0 };
@@ -139,7 +143,7 @@ function stubMap(opts: { styleLoaded?: boolean; projection?: string } = {}) {
       state.projection = projection.type;
     }),
     loaded: vi.fn(() => state.styleLoaded && state.tilesLoaded),
-    isStyleLoaded: vi.fn(() => state.styleLoaded),
+    isStyleLoaded: vi.fn(() => state.styleLoaded && (opts.quietAggregate ?? true)),
     once: vi.fn((t: string, fn: Listener) => add(onceListeners, t, fn)),
     on: vi.fn((t: string, fn: Listener) => add(listeners, t, fn)),
     off: vi.fn((t: string, fn: Listener) => {
@@ -242,14 +246,31 @@ describe("projection toggle", () => {
     expect(projBtn.textContent).toBe("\u25A6");
     expect(projBtn.attr("aria-label")).toBe("Globe view");
   });
-  it("is a no-op before the style loads (5.24.1 setProjection would THROW there)", () => {
+  it("is a no-op before the style loads (5.24.1 setProjection THROWS there)", () => {
     const { map, storage, projBtn } = setup({ storage: { "radar.projection": "mercator" } });
     // The stub throws exactly like 5.24.1 Style#setProjection pre-load;
-    // the isStyleLoaded gate must swallow the click before that.
-    projBtn.fire("click");
-    expect(map.setProjection).not.toHaveBeenCalled();
+    // the toggle must swallow it: nothing persists, the button does not
+    // flip, and the click never throws out to the browser.
+    expect(() => projBtn.fire("click")).not.toThrow();
+    expect(map.setProjection).toHaveBeenCalledTimes(1); // attempted, threw, caught
     expect(storage.map.get("radar.projection")).toBe("mercator");
     expect(projBtn.attr("aria-pressed")).toBe("false");
+  });
+  it("toggles while sources churn, where isStyleLoaded() is falsely false", () => {
+    // The shipped-bug regression: Style#loaded() (what isStyleLoaded()
+    // returns) goes false on every setFilter/setData update — the live
+    // feed's steady state — while setProjection succeeds regardless. The
+    // old aggregate gate swallowed those clicks ("button does not
+    // consistently work", user report 2026-12-03).
+    const { map, storage, projBtn } = setup({
+      storage: { "radar.projection": "mercator" },
+      map: stubMap({ styleLoaded: true, quietAggregate: false }),
+    });
+    expect(map.isStyleLoaded()).toBe(false); // the exact state that used to drop the click
+    projBtn.fire("click");
+    expect(map.setProjection).toHaveBeenCalledTimes(1);
+    expect(storage.map.get("radar.projection")).toBe("globe");
+    expect(projBtn.attr("aria-pressed")).toBe("true");
   });
   it("toggles with tiles still loading (loaded() is false on slow links)", () => {
     const { map, projBtn } = setup({
@@ -314,15 +335,16 @@ describe("applyStoredProjection (style-URL basemaps only)", () => {
     expect(map.setProjection).toHaveBeenCalledTimes(1);
     expect(map.getProjection()).toEqual({ type: "mercator" });
   });
-  it("before style load, waits for the first style.load and applies exactly once", () => {
+  it("before style load, waits for the first style.load and lands exactly one apply", () => {
     const map = stubMap();
     const storage = makeStorage(); // absent → globe
     applyStoredProjection(map as unknown as ControlMap, storage);
-    expect(map.setProjection).not.toHaveBeenCalled();
+    expect(map.setProjection).toHaveBeenCalledTimes(1); // immediate try, threw (caught)
     map.fire("style.load");
     map.fire("style.load");
-    expect(map.setProjection).toHaveBeenCalledTimes(1);
-    expect(map.setProjection.mock.calls[0]?.[0]).toEqual({ type: "globe" });
+    expect(map.setProjection).toHaveBeenCalledTimes(2); // applied once on the first event
+    expect(map.setProjection.mock.calls[1]?.[0]).toEqual({ type: "globe" });
+    expect(map.getProjection()).toEqual({ type: "globe" });
   });
   it("reads storage at fire time, so a mercator saved pre-load is honored", () => {
     const map = stubMap();
@@ -330,7 +352,7 @@ describe("applyStoredProjection (style-URL basemaps only)", () => {
     applyStoredProjection(map as unknown as ControlMap, storage);
     storage.map.set("radar.projection", "mercator");
     map.fire("style.load");
-    expect(map.setProjection).toHaveBeenCalledTimes(1);
-    expect(map.setProjection.mock.calls[0]?.[0]).toEqual({ type: "mercator" });
+    expect(map.setProjection).toHaveBeenCalledTimes(2);
+    expect(map.setProjection.mock.calls[1]?.[0]).toEqual({ type: "mercator" });
   });
 });

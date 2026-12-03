@@ -17,7 +17,7 @@ import type { StorageLike } from "../data/icon-colors.js";
 // needed a full setStyle rebuild. The style.load-idempotence guards in
 // main.ts, the region repaint insurance and the socket-outside-style-
 // events wiring stay as cheap insurance against any future style swap.)
-// — see toggleProjection.
+// The gate on the call is its own precondition — see toggleProjection.
 
 const GLOBE_ICON = "\u{1F310}"; // 🌐
 const FLAT_ICON = "\u25A6"; // ▦
@@ -32,15 +32,6 @@ export type ControlMap = {
   // ProjectionSpecification) (whose `type` may be an expression in
   // style-spec 24) stays structurally assignable.
   setProjection(projection: unknown): unknown;
-  // isStyleLoaded(), NOT loaded(): Style#setProjection _checkLoaded()s
-  // and THROWS before the style has finished applying (verified against
-  // the 5.24.1 source), and a toggle click must never throw. loaded()
-  // additionally requires every visible tile, which on slow connections
-  // is almost never true and silently no-oped every toggle click (user
-  // report 2026-11-26); isStyleLoaded covers exactly what setProjection
-  // needs — a fully applied style. The gate predates v5; v5 is the
-  // reason it MUST stay.
-  isStyleLoaded(): boolean | void;
   once(type: "style.load", fn: () => void): unknown;
   on(type: string, fn: () => void): unknown;
   off(type: string, fn: () => void): unknown;
@@ -85,10 +76,20 @@ export function createMapControls(storage: StorageLike = globalThis.localStorage
       projBtn.title = label;
     };
     const toggleProjection = (): void => {
-      if (!map.isStyleLoaded()) return;
       const next: ProjectionKind = projection === "globe" ? "mercator" : "globe";
-      // One in-place call; camera migration and tile reload are internal.
-      map.setProjection({ type: next });
+      // The precondition is "the stylesheet has been applied" and nothing
+      // more: Style#setProjection _checkLoaded()s on the raw applied flag
+      // and throws ONLY there (5.24.1). The old isStyleLoaded() gate read
+      // Style#loaded() — an aggregate that also demands quiescent sources
+      // and images — so every live-traffic source update swallowed the
+      // click while setProjection itself would have succeeded
+      // (browser-verified 2026-12-03). Calling and catching the throw is
+      // the exact gate, and a click must never throw either way.
+      try {
+        map.setProjection({ type: next });
+      } catch {
+        return; // style still applying: no-op
+      }
       projection = next;
       saveProjection(projection, storage);
       sync();
@@ -140,12 +141,21 @@ export function createMapControls(storage: StorageLike = globalThis.localStorage
  * overridden when the user wants flat, and vice versa, for free.
  */
 export function applyStoredProjection(map: ControlMap, storage: StorageLike): void {
-  const apply = (): void => {
-    map.setProjection({ type: loadProjection(storage) });
+  // Same exact precondition as the toggle: try now, catch the one legal
+  // throw (style still applying) and arm the first style.load instead.
+  // The old gate was isStyleLoaded() — its source-quiet aggregate could
+  // also take the once("style.load") branch AFTER the style.load event
+  // (sources still loading at boot), never applying the stored wish.
+  // A style.load-time apply over a remote style's own projection was
+  // browser-verified durable (harness projection case, 2026-12-03), so no
+  // extra task hop is needed.
+  const apply = (): boolean => {
+    try {
+      map.setProjection({ type: loadProjection(storage) });
+      return true;
+    } catch {
+      return false;
+    }
   };
-  if (map.isStyleLoaded()) {
-    apply();
-    return;
-  }
-  map.once("style.load", apply);
+  if (!apply()) map.once("style.load", apply);
 }
