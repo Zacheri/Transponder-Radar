@@ -323,7 +323,6 @@ const air3d = createAir3dWiring({
     createAir3dLayer({
       exag: () => air3dExag,
       zoom: () => map.getZoom(),
-      pixelRatio: () => map.getPixelRatio(),
       // Same source as the native trail's feature color (kind color); the
       // engine reads it at trail rebuild, and every selection change re-feeds.
       trailColor: () => (trailKind == null ? "#4fc3f7" : iconColorFor(trailKind)),

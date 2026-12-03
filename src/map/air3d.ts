@@ -21,6 +21,13 @@ export const AIR3D_LAYER_ID = "air-3d";
 export const FT_TO_M = 0.3048;
 /** Same constant the globe shader prelude defines (GLOBE_RADIUS). */
 export const GLOBE_RADIUS = 6371008.8;
+/** Knots → m/s and ft/min → m/s (attitude math is SI; ADS-B feeds knots/fpm). */
+const KT_TO_MS = 0.514444;
+const FPM_TO_MS = 0.00508;
+const G_STD = 9.80665;
+/** Attitude clamps (ADS-B noise guard, orientation wave). */
+export const MAX_BANK_DEG = 60;
+export const MAX_PITCH_DEG = 45;
 
 /** One air craft as the 3D layer consumes it. altFt is FEET end-to-end (R6). */
 export type Air3dCraft = {
@@ -30,6 +37,16 @@ export type Air3dCraft = {
   altFt: number | null;
   icon: string;
   color: string;
+  /**
+   * Attitude sources (orientation wave) — all OPTIONAL so legacy callers and
+   * 5-field fixtures compile and render exactly nose-up as before.
+   * headingK = true track (deg, ADS-B true_track), speedKt = ground speed
+   * (knots), vRateFpm = vertical rate (ft/min). ADS-B carries no roll: bank
+   * comes from the layer's turn tracker.
+   */
+  headingK?: number | null;
+  speedKt?: number | null;
+  vRateFpm?: number | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -51,6 +68,151 @@ export function autoExaggeration(zoom: number): number {
   const pxPerMeter = 2 ** (zoom + 8) / (2 * Math.PI * GLOBE_RADIUS);
   const truePx = FL350_FT * FT_TO_M * pxPerMeter;
   return Math.min(20, Math.max(1, TARGET_PX / truePx));
+}
+
+// ---------------------------------------------------------------------------
+// attitude (orientation wave): yaw = ADS-B heading, pitch = flight-path
+// angle, roll = coordinated-turn bank from the layer's turn tracker.
+// ---------------------------------------------------------------------------
+
+const clampDeg = (v: number, limit: number): number => Math.min(limit, Math.max(-limit, v));
+
+/**
+ * Body→local-frame rotation as a 3×3 in column-major order (array index
+ * c*3+a = world component a of object axis c): column 0 = right wing
+ * (object +X), column 1 = nose (object +Y, also the icon's object-up),
+ * column 2 = aircraft up. Local frame: x = east, y = north, z = up.
+ * Applied yaw (clockwise from north about up) → pitch (nose-up about the
+ * body's right axis) → roll (right wing down about the body's nose axis):
+ * the nose column is the closed-form flight vector (cosγ·sinψ, cosγ·cosψ,
+ * sinγ) and zero attitude maps (±1,±1) exactly onto (±east, ±north) —
+ * the legacy nose-up quad, unchanged.
+ */
+export function attitudeMatrix(yawDeg: number, pitchDeg: number, rollDeg: number): Float64Array {
+  const y = (yawDeg * Math.PI) / 180;
+  const p = (pitchDeg * Math.PI) / 180;
+  const r = (rollDeg * Math.PI) / 180;
+  const [cy, sy] = [Math.cos(y), Math.sin(y)];
+  const [cp, sp] = [Math.cos(p), Math.sin(p)];
+  const [cr, sr] = [Math.cos(r), Math.sin(r)];
+  // Rz(yaw)·Rx(pitch)·Ry(roll) expanded, columns = images of (right, nose, up).
+  return new Float64Array([
+    cy * cr + sy * sp * sr, -sy * cr + cy * sp * sr, -cp * sr,
+    sy * cp, cy * cp, sp,
+    cy * sr - sy * sp * cr, -sy * sr - cy * sp * cr, cp * cr,
+  ]);
+}
+
+/**
+ * Flight-path angle γ (deg) from vertical rate (ft/min) and ground speed
+ * (knots): γ = atan2(vs, v). Clamped ±45° — ADS-B vertical-rate noise on
+ * level flight is common and a wild γ reads as a nose-diving silhouette.
+ * Absent/stalled (speed ≤ 0) or non-finite → 0 (nose-up fallback).
+ */
+export function flightPathAngle(vRateFpm: number | null | undefined, speedKt: number | null | undefined): number {
+  if (vRateFpm == null || speedKt == null) return 0;
+  if (!Number.isFinite(vRateFpm) || !Number.isFinite(speedKt) || speedKt <= 0) return 0;
+  const gamma = (Math.atan2(vRateFpm * FPM_TO_MS, speedKt * KT_TO_MS) * 180) / Math.PI;
+  return clampDeg(gamma, MAX_PITCH_DEG);
+}
+
+/**
+ * Coordinated-turn bank φ (deg) from turn rate ω (deg/s) and ground speed
+ * (knots): φ = atan(ω·v/g). Clamped ±60°. Standard-rate turn (3°/s) at
+ * 120 kt → 18.2° (hand-checked against atan(ωv/g) and the FAA rule of thumb).
+ * Any missing/non-finite sample → 0 (wings level).
+ */
+export function bankFromTurnRate(turnDegPerSec: number, speedKt: number | null | undefined, dtMs: number | null | undefined): number {
+  if (speedKt == null || dtMs == null) return 0;
+  if (!Number.isFinite(turnDegPerSec) || !Number.isFinite(speedKt) || !Number.isFinite(dtMs) || speedKt <= 0 || dtMs <= 0) return 0;
+  const omega = (turnDegPerSec * Math.PI) / 180; // rad/s
+  const bank = (Math.atan((omega * speedKt * KT_TO_MS) / G_STD) * 180) / Math.PI;
+  return clampDeg(bank, MAX_BANK_DEG);
+}
+
+const TURN_STALE_MS = 60_000; // entries older than this are forgotten
+const TURN_DECAY_MS = 30_000; // bank half-lives toward 0 while updates stop
+const TURN_GLITCH_DEG = 90; // |Δheading| beyond this between frames = glitch
+
+export type TurnTracker = {
+  /** Record one frame's heading (deg). Absent/non-finite heading leaves the
+   * entry untouched (its decay clock still runs via bankDeg). */
+  update(id: string, headingDeg: number | null | undefined, speedKt: number | null | undefined, nowMs: number): void;
+  /** Current bank (deg) for `id` at `nowMs`, decayed for staleness; entries
+   * older than ~60 s answer 0 and are dropped on the next sweep. */
+  bankDeg(id: string, nowMs?: number): number;
+  /** Drop entries stale at `nowMs` (the layer sweeps the ids it lost). */
+  prune(nowMs: number, liveIds: Iterable<string>): void;
+  size(): number;
+};
+
+/**
+ * Per-craft turn-rate history for bank estimation. The layer owns one
+ * instance (reset on dispose): bank needs Δheading/Δt across successive
+ * setCraft frames, which the poller does not carry. Glitch policy: a frame
+ * gap over 15 s or a |Δheading| over 90° resets the entry to a first
+ * sighting (never trust a heading teleport as a turn).
+ */
+export function createTurnTracker(): TurnTracker {
+  type Entry = { h: number | null; tMs: number; rateDps: number; speedKt: number | null };
+  const entries = new Map<string, Entry>();
+
+  function update(id: string, headingDeg: number | null | undefined, speedKt: number | null | undefined, nowMs: number): void {
+    if (headingDeg == null || !Number.isFinite(headingDeg)) return;
+    const h = ((headingDeg % 360) + 360) % 360;
+    const e = entries.get(id);
+    if (!e || e.h == null || nowMs - e.tMs > 15_000) {
+      entries.set(id, { h, tMs: nowMs, rateDps: 0, speedKt: speedKt ?? null });
+      return;
+    }
+    let d = h - e.h;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    const dt = nowMs - e.tMs;
+    if (dt <= 0) return; // same-frame duplicate (rebuild churn): keep history
+    e.h = h;
+    e.tMs = nowMs;
+    e.speedKt = speedKt ?? null;
+    if (Math.abs(d) > TURN_GLITCH_DEG) {
+      // Glitch (heading teleport): history resets to a first sighting —
+      // bank answers 0 until a NEW turn is measured from here.
+      e.h = null;
+      e.rateDps = 0;
+      return;
+    }
+    e.rateDps = d / (dt / 1000);
+  }
+
+  function bankDeg(id: string, nowMs: number = Date.now()): number {
+    const e = entries.get(id);
+    if (!e || e.rateDps === 0 || e.speedKt == null) return 0;
+    const age = nowMs - e.tMs;
+    if (age > TURN_STALE_MS) return 0;
+    const bank = bankFromTurnRate(e.rateDps, e.speedKt, 1000);
+    // Exponential decay: a craft that stops reporting straightens out.
+    return bank * Math.exp(-Math.max(0, age) / TURN_DECAY_MS);
+  }
+
+  function prune(nowMs: number, liveIds: Iterable<string>): void {
+    const live = new Set(liveIds);
+    for (const id of [...entries.keys()]) {
+      const e = entries.get(id)!;
+      if (!live.has(id) || nowMs - e.tMs > TURN_STALE_MS) entries.delete(id);
+    }
+  }
+
+  return { update, bankDeg, prune, size: () => entries.size };
+}
+
+/**
+ * World meters per CSS px at `zoom` on a sphere of GLOBE_RADIUS (the globe's
+ * own scale, not WGS84 mercator): the world is 2πR meters over 256·2^z CSS
+ * px. Corner meters = CSS-px size × this, so an icon keeps its intended
+ * on-screen size at every zoom and DPR (device pixels only sample more of it).
+ * The CPU mirror of the shader's world span.
+ */
+export function worldMetersPerPx(zoom: number): number {
+  return (2 * Math.PI * GLOBE_RADIUS) / (256 * 2 ** zoom);
 }
 
 // ---------------------------------------------------------------------------
@@ -182,10 +344,9 @@ function shelfPack(
 export type Air3dBuffers = {
   linePositions: Float32Array; // (x, y, elevation m) × 2 per craft
   lineColors: Float32Array; // premultiplied rgba × 2 per craft (70 % domain color)
-  quadPositions: Float32Array; // (x, y, elevation m) × 6 per quad
+  quadPositions: Float32Array; // (x, y, elevation m) × 6 per quad — PER-CORNER, attitude-oriented
   quadUvs: Float32Array; // (u, v) × 6 per quad
   quadColors: Float32Array; // rgba × 6 per quad
-  quadSizes: Float32Array; // raster CSS half-size (px) × 6 per quad
 };
 
 const LINE_ALPHA = 0.7;
@@ -193,22 +354,6 @@ const LINE_ALPHA = 0.7;
 const TRAIL_ALPHA = 0.9;
 /** Registered rasters are all addImage({pixelRatio: 2}) — half of that is CSS px. */
 const RASTER_PIXEL_RATIO = 2;
-
-// corner order per quad (2 triangles): BL, BR, TR, BL, TR, TL.
-export const QUAD_CORNERS = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-
-/** Corner vertices for `quadCount` triangle vertices: one QUAD_CORNERS copy
- *  per quad. a_corner is read per vertex like the other quad attributes, so
- *  a single shared 6-corner table passes a no-bounds-check fake GL but runs
- *  past the buffer in real WebGL the moment two craft render — and the
- *  resulting INVALID_OPERATION rejects the whole icon draw, not just the
- *  overflowing vertices (browser-verified: one craft fine, two craft = zero
- *  icons, leader lines unaffected). Upload it with rebuildData, not once. */
-export function quadCornerData(quadCount: number): Float32Array {
-  const out = new Float32Array(Math.max(quadCount, 0) * 2);
-  for (let v = 0; v + 6 <= quadCount; v += 6) out.set(QUAD_CORNERS, v * 2);
-  return out;
-}
 
 /** "#rgb"/"#rrggbb" → [r,g,b] 0..1; garbage → black (visible, never invisible). */
 function parseHex(hex: string): [number, number, number] {
@@ -235,17 +380,46 @@ export function mercatorX(lon: number): number {
 }
 
 /**
+ * Corner (sx, sy) signs per quad vertex (2 triangles): BL, BR, TR, BL, TR, TL
+ * in (right, object-up). Object axes: +X right wing, +Y nose (the art's
+ * nose-up = object-up), +Z aircraft up.
+ */
+const CORNER_SIGNS = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
+
+export type Air3dBuildOpts = {
+  /** World meters per CSS px (worldMetersPerPx × icon scale). Absent → 0:
+   * zero corner spread — the legacy billboard-era bake where every vertex
+   * sat at the craft center (attitude-free unit fixtures pin this). */
+  metersPerPx?: number;
+  /** The layer's turn tracker (bank, deg, for this craft id). Absent → 0. */
+  turnBank?: (id: string) => number;
+};
+
+/**
  * Craft list + exaggeration → typed-array draw data. World 0..1 mercator xy,
  * elevation in FEET-converted meters already scaled by `exag` (R6: the
  * feet→meters conversion happens only here and in the hit-test mirror).
  * A null altitude is a ground craft: 0-length stub, quad at elevation 0,
  * never skipped. `atlas` omitted → no quads (lines only); an icon name with
  * no atlas cell drops its quad but keeps its line.
+ *
+ * Orientation wave: quad corners are PER-CORNER world positions, rotated
+ * into the local ENU frame at the craft by attitudeMatrix(yaw, pitch, roll)
+ * — no clip-space billboard. The mercator sphere is conformal, so the local
+ * east/north meter→mercator scale is isotropic (sec lat / 2πR) and object
+ * rotations survive the projection angle-true; the y sign mirrors (mercator
+ * y grows south). Each corner's elevation is the frame-computed value clamped
+ * to ≥ 0: at low altitude a pitched/rolled wing would otherwise sink through
+ * the ground — with the clamp, wings bend UP at the surface instead. The
+ * float32 positions bake world-absolute corners, so corner offsets shrink
+ * under the float32 ulp (~1 px screen) only past zoom ~20 — noted, accepted
+ * (leader lines and the trail bake the same layout).
  */
 export function buildAir3dBuffers(
   list: readonly Air3dCraft[],
   exag: number,
   atlas?: Pick<AtlasLayout, "size" | "uv">,
+  opts?: Air3dBuildOpts,
 ): Air3dBuffers {
   const linePositions = new Float32Array(list.length * 6);
   const lineColors = new Float32Array(list.length * 8);
@@ -253,7 +427,6 @@ export function buildAir3dBuffers(
   const quadPositions = new Float32Array(quaded.length * 18);
   const quadUvs = new Float32Array(quaded.length * 12);
   const quadColors = new Float32Array(quaded.length * 24);
-  const quadSizes = new Float32Array(quaded.length * 6);
 
   let lp = 0;
   let lc = 0;
@@ -276,15 +449,24 @@ export function buildAir3dBuffers(
     }
   }
 
+  const mpp = opts?.metersPerPx ?? 0;
   let qp = 0;
   let qu = 0;
   let qc = 0;
-  let qs = 0;
   for (const c of quaded) {
     const uv = atlas!.uv.get(c.icon)!;
     const x = mercatorX(c.lon);
     const y = mercatorY(c.lat);
     const z = elevationM(c.altFt, exag);
+    // Attitude: yaw = true track (absent → 0, nose-up = the legacy quad),
+    // pitch = flight-path angle, roll = tracker bank (0 without history).
+    const gamma = flightPathAngle(c.vRateFpm, c.speedKt);
+    const bank = opts?.turnBank?.(c.id) ?? 0;
+    const m = attitudeMatrix(c.headingK ?? 0, gamma, bank);
+    // Isotropic mercator scale at this latitude (conformal; poles clamped).
+    const latRad = (Math.min(85.05, Math.max(-85.05, c.lat)) * Math.PI) / 180;
+    const k = 1 / (2 * Math.PI * GLOBE_RADIUS * Math.max(1e-6, Math.cos(latRad)));
+    const halfM = ((uv.w * atlas!.size) / RASTER_PIXEL_RATIO / 2) * mpp;
     // No UNPACK_FLIP_Y on atlas upload: image-bottom carries the larger v.
     const u0 = uv.x;
     const u1 = uv.x + uv.w;
@@ -292,21 +474,24 @@ export function buildAir3dBuffers(
     const vBottom = uv.y + uv.h;
     const uvs = [u0, vBottom, u1, vBottom, u1, vTop, u0, vBottom, u1, vTop, u0, vTop];
     const [r, g, b] = parseHex(c.color);
-    const halfSize = (uv.w * atlas!.size) / RASTER_PIXEL_RATIO / 2;
     for (let v = 0; v < 6; v++) {
-      quadPositions[qp++] = x;
-      quadPositions[qp++] = y;
-      quadPositions[qp++] = z;
+      const oR = CORNER_SIGNS[v * 2] * halfM; // object right (wing) meters
+      const oF = CORNER_SIGNS[v * 2 + 1] * halfM; // object fwd (nose) meters
+      const east = m[0] * oR + m[3] * oF;
+      const north = m[1] * oR + m[4] * oF;
+      const up = m[2] * oR + m[5] * oF;
+      quadPositions[qp++] = x + east * k;
+      quadPositions[qp++] = y - north * k; // mercator y grows south
+      quadPositions[qp++] = Math.max(0, z + up); // ground clip: wings bend up
       quadUvs[qu++] = uvs[v * 2];
       quadUvs[qu++] = uvs[v * 2 + 1];
       quadColors[qc++] = r;
       quadColors[qc++] = g;
       quadColors[qc++] = b;
       quadColors[qc++] = 1;
-      quadSizes[qs++] = halfSize; // per-quad constant, filled 6×
     }
   }
-  return { linePositions, lineColors, quadPositions, quadUvs, quadColors, quadSizes };
+  return { linePositions, lineColors, quadPositions, quadUvs, quadColors };
 }
 
 /** One trail vertex source: lon/lat + altitude in FEET (null → ground). */
@@ -472,6 +657,8 @@ export type Air3dLayer = {
   /** The selected flight's trail, lifted to its real altitudes. Empty clears. */
   setTrail(points: readonly Air3dTrailPoint[]): void;
   getProjected(): ReadonlyMap<string, ProjectedCraft>;
+  /** Craft ids currently in the turn-rate store (diagnostics/tests). */
+  trackedCount(): number;
   dispose(): void;
 };
 
@@ -515,18 +702,17 @@ function vertexSource(kind: ProgramKind, shader: ShaderData): string {
   const attrs =
     kind === "line"
       ? "layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec4 a_color;\nout vec4 v_color;\n"
-      : "uniform float u_pixel_ratio;\nuniform float u_icon_scale;\nuniform vec2 u_viewport;\n" +
-        "layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec2 a_corner;\n" +
-        "layout(location=2) in vec2 a_uv;\nlayout(location=3) in vec4 a_color;\nlayout(location=4) in float a_size;\n" +
+      : "layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec2 a_uv;\nlayout(location=2) in vec4 a_color;\n" +
         "out vec2 v_uv;\nout vec4 v_color;\n";
   const body =
     kind === "line"
       ? "  gl_Position = projectTileFor3D(a_pos.xy, a_pos.z);\n  v_color = a_color;\n"
-      : "  vec4 clip = projectTileFor3D(a_pos.xy, a_pos.z);\n" +
-        // Billboard in clip space: px offset → NDC needs ×2/viewport, pre-w-div needs ×w.
-        "  vec2 offset_px = a_corner * (a_size * u_pixel_ratio * u_icon_scale);\n" +
-        "  clip.xy += offset_px * (2.0 / u_viewport) * clip.w;\n" +
-        "  gl_Position = clip;\n  v_uv = a_uv;\n  v_color = a_color;\n";
+      : // Orientation wave: corners arrive PER-CORNER already rotated into
+        // world space (attitude baked CPU-side) — the vertex program is the
+        // line projection plus UVs. The old clip-space billboard made every
+        // icon screen-aligned (nose-up at all times, low craft clipping the
+        // ground); there is no screen offset to add anymore.
+        "  gl_Position = projectTileFor3D(a_pos.xy, a_pos.z);\n  v_uv = a_uv;\n  v_color = a_color;\n";
   // The prelude carries no version header (maplibre's is private) — ours, first line.
   return `#version 300 es\n${shader.vertexShaderPrelude}\n${shader.define}\n${attrs}void main() {\n${body}}\n`;
 }
@@ -551,7 +737,8 @@ type Program = {
 export function createAir3dLayer(deps: {
   exag: () => "auto" | number;
   zoom: () => number;
-  pixelRatio?: () => number;
+  /** Clock for the turn-rate store (test seam; defaults to Date.now()). */
+  now?: () => number;
   /** The selected trail's color (the kind color — same source as the native
    * flight-trail's feature `color`). Read at rebuild; a trail re-feed always
    * follows a selection change, so a color flip alone can never stale. */
@@ -567,6 +754,15 @@ export function createAir3dLayer(deps: {
   let craft: readonly Air3dCraft[] = [];
   let dataDirty = true;
   let lastExag = Number.NaN;
+  // Orientation wave: the world-meter size of a CSS px at the last bake —
+  // corners are baked world-absolute, so a zoom change re-bakes (bank comes
+  // from the tracker below, sampled at the same seam).
+  let lastMpp = Number.NaN;
+  // Turn-rate history lives HERE (not the poller): bank needs Δheading/Δt
+  // across successive setCraft frames. Reset on dispose; swept when it stops
+  // tracking the craft list or passes the staleness horizon.
+  const turns = createTurnTracker();
+  const nowMs = () => deps.now?.() ?? Date.now();
 
   // Lifted trail (line program, own VAO): rebuilt only when setTrail moved
   // the data or the exaggeration flipped — the same dirty-flag posture as
@@ -658,11 +854,11 @@ export function createAir3dLayer(deps: {
       throw new Error(`air3d program link (${kind}/${shader.variantName}): ${log}`);
     }
     const uniforms = new Map<string, WebGLUniformLocation | null>();
-    for (const name of ["u_projection_matrix", "u_projection_tile_mercator_coords", "u_projection_clipping_plane", "u_projection_transition", "u_projection_fallback_matrix", "u_atlas", "u_pixel_ratio", "u_icon_scale", "u_viewport"]) {
+    for (const name of ["u_projection_matrix", "u_projection_tile_mercator_coords", "u_projection_clipping_plane", "u_projection_transition", "u_projection_fallback_matrix", "u_atlas"]) {
       uniforms.set(name, g.getUniformLocation(program, name));
     }
     const attribs = new Map<string, number>();
-    for (const name of ["a_pos", "a_corner", "a_uv", "a_color", "a_size"]) {
+    for (const name of ["a_pos", "a_uv", "a_color"]) {
       attribs.set(name, g.getAttribLocation(program, name));
     }
     return { program, uniforms, attribs };
@@ -678,10 +874,8 @@ export function createAir3dLayer(deps: {
   ];
   const QUAD_ATTRS: [string, number, string][] = [
     ["a_pos", 3, "quadPositions"],
-    ["a_corner", 2, "corners"],
     ["a_uv", 2, "quadUvs"],
     ["a_color", 4, "quadColors"],
-    ["a_size", 1, "quadSizes"],
   ];
 
   let lineCount = 0;
@@ -707,17 +901,23 @@ export function createAir3dLayer(deps: {
     g.bufferData(GL.ARRAY_BUFFER, values, GL.DYNAMIC_DRAW);
   }
 
-  function rebuildData(exag: number): void {
-    const built = buildAir3dBuffers(craft, exag, layout ?? undefined);
+  function rebuildData(exag: number, mpp: number): void {
+    // Sample the turn history at the same seam as the bake: one heading per
+    // craft per changed frame (same-heading duplicates are rate-neutral).
+    const now = nowMs();
+    for (const c of craft) turns.update(c.id, c.headingK, c.speedKt, now);
+    turns.prune(now, craft.map((c) => c.id));
+    const built = buildAir3dBuffers(craft, exag, layout ?? undefined, {
+      metersPerPx: mpp,
+      turnBank: (id) => turns.bankDeg(id, now),
+    });
     upload("linePositions", built.linePositions);
     upload("lineColors", built.lineColors);
     upload("quadPositions", built.quadPositions);
     upload("quadUvs", built.quadUvs);
     upload("quadColors", built.quadColors);
-    upload("quadSizes", built.quadSizes);
     lineCount = built.linePositions.length / 3;
     quadCount = built.quadPositions.length / 3;
-    upload("corners", quadCornerData(quadCount));
     dataDirty = false;
     atlasDirty = false;
   }
@@ -796,6 +996,9 @@ export function createAir3dLayer(deps: {
 
   function iconScaleAt(zoom: number): number {
     // Mirrors craft-icons' icon-size interpolation 0.5@z0 → 1.1@z9 (layers.ts).
+    // Orientation wave: screen-space sizing is gone (corners bake world-meter
+    // sizes) — kept only as the reference the CPU bake uses for the icon's
+    // intended on-screen size at the current zoom.
     return 0.5 + (Math.min(Math.max(zoom, 0), 9) / 9) * 0.6;
   }
 
@@ -810,11 +1013,17 @@ export function createAir3dLayer(deps: {
       bindAttribs("quad", pair.quad);
     }
     const exag = currentExag();
+    // World meters per CSS px: the corner bake's meter conversion. The
+    // icon's intended screen size (iconScaleAt) is honored AT the current
+    // zoom — corners rescale with zoom because the world shrinks per px,
+    // which is the physical truth the billboard faked with clip offsets.
+    const mpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom());
     if (!layout || atlasCheckNeeded) ensureAtlas();
     atlasCheckNeeded = false;
-    if (dataDirty || atlasDirty || exag !== lastExag) rebuildData(exag);
+    if (dataDirty || atlasDirty || exag !== lastExag || mpp !== lastMpp) rebuildData(exag, mpp);
     if (trailDirty || (trail.length > 0 && exag !== lastExag)) rebuildTrail(exag);
     lastExag = exag;
+    lastMpp = mpp;
     const pd = options.defaultProjectionData;
 
     g.activeTexture(GL.TEXTURE0);
@@ -849,9 +1058,6 @@ export function createAir3dLayer(deps: {
     bindProjection(pair.quad, pd);
     const u = pair.quad.uniforms;
     if (u.get("u_atlas")) g.uniform1i(u.get("u_atlas")!, 0);
-    if (u.get("u_pixel_ratio")) g.uniform1f(u.get("u_pixel_ratio")!, deps.pixelRatio?.() ?? 1);
-    if (u.get("u_icon_scale")) g.uniform1f(u.get("u_icon_scale")!, iconScaleAt(deps.zoom()));
-    if (u.get("u_viewport")) g.uniform2f(u.get("u_viewport")!, g.drawingBufferWidth, g.drawingBufferHeight);
     g.bindVertexArray(vaos.get("quad") ?? null);
     if (quadCount > 0) g.drawArrays(GL.TRIANGLES, 0, quadCount);
     g.bindVertexArray(null);
@@ -903,6 +1109,7 @@ export function createAir3dLayer(deps: {
     if (texture) gl.deleteTexture(texture);
     texture = null;
     projected.clear();
+    turns.prune(nowMs(), []); // orientation store resets with the layer
   }
 
   return {
@@ -920,7 +1127,7 @@ export function createAir3dLayer(deps: {
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.LINEAR);
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE);
       context.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE);
-      for (const name of ["linePositions", "lineColors", "trailPositions", "trailColors", "quadPositions", "quadUvs", "quadColors", "quadSizes", "corners"]) {
+      for (const name of ["linePositions", "lineColors", "trailPositions", "trailColors", "quadPositions", "quadUvs", "quadColors"]) {
         requireBuffer(name);
       }
       requireVao("line");
@@ -956,6 +1163,10 @@ export function createAir3dLayer(deps: {
 
     getProjected(): ReadonlyMap<string, ProjectedCraft> {
       return projected;
+    },
+
+    trackedCount(): number {
+      return turns.size();
     },
 
     dispose,

@@ -38,6 +38,15 @@ describe("buildFeatureCollection", () => {
     expect(fc.features[0].properties.label).toBe("ac4963");
     expect(fc.features[1].properties.label).toBe("368207620");
   });
+
+  it("carries the attitude sources (orientation wave): heading/speed/verticalRate raw, null when absent", () => {
+    const fc = buildFeatureCollection([air({ verticalRate: 1500 }), air({ id: "x", verticalRate: null }), sea()]);
+    expect(fc.features[0].properties.verticalRate).toBe(1500);
+    expect(fc.features[1].properties.verticalRate).toBeNull();
+    expect(fc.features[2].properties.verticalRate).toBeNull();
+    expect(fc.features[0].properties.heading).toBe(90);
+    expect(fc.features[0].properties.speed).toBe(486);
+  });
 });
 
 describe("buildIconFilter", () => {

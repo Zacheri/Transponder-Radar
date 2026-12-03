@@ -62,7 +62,7 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   console.log(`  draws: ${JSON.stringify(ev.draws.slice(0, 24))}`);
   for (const s of ev.shaders.filter((x) => !x.ok)) console.log(`  SHADER FAIL ${s.kind}: ${s.log}`);
   for (const a of ev.attribs) console.log(`  attribs ${a.kind}: enabled=${JSON.stringify(a.enabled)} sizes=${JSON.stringify(a.sizes)}`);
-  const uni = ev.uniforms.filter((u) => ["u_pixel_ratio", "u_icon_scale", "u_viewport", "u_atlas", "(null-loc)"].includes(u.name));
+  const uni = ev.uniforms.filter((u) => ["u_atlas", "(null-loc)"].includes(u.name));
   console.log(`  uniforms: ${JSON.stringify(uni.slice(0, 16))}`);
   if (ev.iconPixels) console.log(`  icon box pixels: ${JSON.stringify(ev.iconPixels)}`);
   if (ev.linePixels) console.log(`  line box pixels: ${JSON.stringify(ev.linePixels)}`);

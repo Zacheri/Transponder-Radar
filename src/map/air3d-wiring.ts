@@ -174,6 +174,12 @@ export function createAir3dWiring(deps: {
           altFt: p.altitude, // feet pass through untouched (R6)
           icon: p.icon,
           color: deps.colorFor(p.kind),
+          // Attitude sources (orientation wave): raw heading/speed/vertical
+          // rate, omitted when absent so legacy nose-up craft keep the
+          // 5-field shape (and the tracker never sees a null-heading sample).
+          ...(p.heading != null ? { headingK: p.heading } : {}),
+          ...(p.speed != null ? { speedKt: p.speed } : {}),
+          ...(p.verticalRate != null ? { vRateFpm: p.verticalRate } : {}),
         });
       }
       layer.setCraft(list);

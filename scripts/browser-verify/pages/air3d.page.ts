@@ -243,7 +243,7 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
           return (sh: WebGLShader, src: string) => {
             const k = kind();
             const frag = src.includes("fragColor");
-            if (!frag && src.includes("a_corner")) st.ev.quadVertexSource = src;
+            if (!frag && src.includes("a_uv")) st.ev.quadVertexSource = src;
             st.ev.shaders.push({ kind: `${k}/${frag ? "frag" : "vert"}`, ok: true, log: `len=${src.length}` });
             return fn.call(gl, sh, src);
           };
@@ -648,7 +648,6 @@ export async function run(): Promise<Evidence> {
     const layer = createAir3dLayer({
       exag: () => 20,
       zoom: () => map.getZoom(),
-      pixelRatio: () => map.getPixelRatio(),
     });
 
     let audit: { proxy: WebGL2RenderingContext; st: AuditState } | null = null;

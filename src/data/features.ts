@@ -28,6 +28,8 @@ export interface CraftFeature {
     speed: number | null;
     altitude: number | null;
     heading: number | null;
+    /** ft/min — attitude source for the 3D layer (orientation wave). */
+    verticalRate: number | null;
   };
 }
 
@@ -82,6 +84,7 @@ function toFeature(c: Craft, registered: ReadonlySet<string> | undefined, colorF
       speed: c.speed,
       altitude: c.altitude ?? null,
       heading: c.heading,
+      verticalRate: c.verticalRate ?? null,
     },
   };
 }

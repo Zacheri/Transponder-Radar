@@ -3,13 +3,18 @@ import {
   AIR3D_LAYER_ID,
   FT_TO_M,
   GLOBE_RADIUS,
+  attitudeMatrix,
   autoExaggeration,
+  bankFromTurnRate,
   buildAir3dBuffers,
   buildTrailBuffers,
+  createAir3dLayer,
+  createTurnTracker,
+  flightPathAngle,
+  hitTestAir3d,
   layoutAtlas,
   projectCraftToScreen,
-  hitTestAir3d,
-  createAir3dLayer,
+  worldMetersPerPx,
   type Air3dCraft,
 } from "../src/map/air3d.js";
 
@@ -202,15 +207,12 @@ describe("buildAir3dBuffers", () => {
     expect(uvs.slice(6, 8)).toEqual([uv.x, uv.y + uv.h]);
     expect(uvs.slice(8, 10)).toEqual([uv.x + uv.w, uv.y]);
     expect(uvs.slice(10, 12)).toEqual([uv.x, uv.y]);
-    // a_size = raster CSS half-size at icon-size 1 (96 px @ pixelRatio 2 → 48 css px → half 24)
-    expect(b.quadSizes.length).toBe(6);
-    expect(b.quadSizes[2]).toBeCloseTo(24, 12);
   });
 
-  it("writes each craft's quad size into its OWN six slots (running cursor, C1)", () => {
-    // 3 quad-bearing crafts with mixed raster sizes + one unregistered icon:
-    // a per-corner loop index (instead of a cursor) lands every craft's size
-    // in slots 0-5 and leaves the rest zero — craft 2..N render as dots.
+  it("writes each craft's quad positions into its OWN six slots (running cursor, C1)", () => {
+    // 3 quad-bearing crafts at distinct longitudes + one unregistered icon: a
+    // per-corner loop index (instead of a cursor) lands every craft's data in
+    // slots 0-5 and leaves the rest zero — craft 2..N render at the origin.
     const images: Record<string, ReturnType<typeof raster>> = {
       narrowbody: raster(96),
       piston: raster(48),
@@ -219,21 +221,21 @@ describe("buildAir3dBuffers", () => {
     const atlas = layoutAtlas(["narrowbody", "piston", "widebody"], (n) => images[n]);
     const b = buildAir3dBuffers(
       [
-        craft({ id: "a", icon: "narrowbody" }), // 96 px → CSS half 24
-        craft({ id: "b", icon: "piston" }), // 48 px → CSS half 12
-        craft({ id: "c", icon: "widebody" }), // 96 px → CSS half 24
+        craft({ id: "a", lon: 0, icon: "narrowbody" }),
+        craft({ id: "b", lon: 10, icon: "piston" }),
+        craft({ id: "c", lon: 20, icon: "widebody" }),
         craft({ id: "d", icon: "unregistered" }), // no atlas cell → no slots
       ],
       1,
       atlas,
     );
-    expect(b.quadSizes.length).toBe(18); // exactly 3 quaded crafts × 6
+    expect(b.quadPositions.length).toBe(54); // exactly 3 quaded crafts × 6 × xyz
     for (let v = 0; v < 6; v++) {
-      expect(b.quadSizes[v]).toBeCloseTo(24, 9);
-      expect(b.quadSizes[6 + v]).toBeCloseTo(12, 9);
-      expect(b.quadSizes[12 + v]).toBeCloseTo(24, 9);
+      expect(b.quadPositions[v * 3]).toBeCloseTo(0.5, 6); // craft a at its own lon
+      expect(b.quadPositions[18 + v * 3]).toBeCloseTo(10 / 360 + 0.5, 6); // craft b at its own lon
+      expect(b.quadPositions[36 + v * 3]).toBeCloseTo(20 / 360 + 0.5, 6); // craft c at its own lon
     }
-    expect(Array.from(b.quadSizes).some((s) => s === 0)).toBe(false); // nothing left unwritten
+    expect(Array.from(b.quadUvs).every((n) => Number.isFinite(n) && n >= 0)).toBe(true);
   });
 
   it("drops the quad but keeps the line when the icon name has no atlas cell", () => {
@@ -242,7 +244,6 @@ describe("buildAir3dBuffers", () => {
     expect(b.quadPositions.length).toBe(0);
     expect(b.quadUvs.length).toBe(0);
     expect(b.quadColors.length).toBe(0);
-    expect(b.quadSizes.length).toBe(0);
   });
 
   it("omits all quads when no atlas layout is given", () => {
@@ -771,9 +772,8 @@ describe("createAir3dLayer — GL stub", () => {
     expect(gl.count("bufferData")).toBe(uploads);
     zoom = 7; // auto exag flips 18.3 → 4.6
     layer.render(gl as never, renderOptions("globe") as never);
-    // one re-upload per attribute buffer: line pos/color + quad pos/uv/size/color
-    // + the per-quad corner table (it grows with quadCount)
-    expect(gl.count("bufferData")).toBe(uploads + 7);
+    // one re-upload per attribute buffer: line pos/color + quad pos/uv/color
+    expect(gl.count("bufferData")).toBe(uploads + 5);
   });
 
   it("caches screen projections per frame for the hit test", () => {
@@ -1064,7 +1064,368 @@ describe("createAir3dLayer — lifted trail", () => {
     const uploads = gl.count("bufferData");
     zoom = 7; // auto exag flips
     layer.render(gl as never, renderOptions("globe") as never);
-    // 6 craft attribute buffers + the corner table + 2 trail buffers re-uploaded
-    expect(gl.count("bufferData")).toBe(uploads + 9);
+    // 5 craft attribute buffers + 2 trail buffers re-uploaded
+    expect(gl.count("bufferData")).toBe(uploads + 7);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// attitude (orientation wave): yaw/pitch/roll from ADS-B truth — heading,
+// flight-path angle from vertical rate + speed, bank from the turn tracker
+// ---------------------------------------------------------------------------
+
+const col = (m: ArrayLike<number>, i: number): [number, number, number] => [m[i * 3], m[i * 3 + 1], m[i * 3 + 2]];
+
+describe("attitudeMatrix", () => {
+  it("is the identity at zero attitude (nose-up fallback preserved)", () => {
+    expect(Array.from(attitudeMatrix(0, 0, 0)).map((v) => v + 0)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  });
+
+  it("is orthonormal and right-handed across the attitude domain", () => {
+    for (const [yaw, pitch, roll] of [
+      [0, 0, 0], [90, 0, 0], [180, 0, 0], [-135, 0, 0], [45, 40, 0], [0, -40, 0], [0, 0, 60],
+      [37, 15, -22], [210, -44, 59], [-300, 45, -60], [88, 30, 30],
+    ]) {
+      const m = attitudeMatrix(yaw, pitch, roll);
+      const u = col(m, 0);
+      const v = col(m, 1);
+      const w = col(m, 2);
+      const len = (t: number[]) => Math.hypot(...t);
+      expect(len(u)).toBeCloseTo(1);
+      expect(len(v)).toBeCloseTo(1);
+      expect(len(w)).toBeCloseTo(1);
+      expect(u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).toBeCloseTo(0);
+      expect(u[0] * w[0] + u[1] * w[1] + u[2] * w[2]).toBeCloseTo(0);
+      expect(v[0] * w[0] + v[1] * w[1] + v[2] * w[2]).toBeCloseTo(0);
+      // det = u · (v × w) = +1
+      const cross: [number, number, number] = [
+        v[1] * w[2] - v[2] * w[1],
+        v[2] * w[0] - v[0] * w[2],
+        v[0] * w[1] - v[1] * w[0],
+      ];
+      expect(u[0] * cross[0] + u[1] * cross[1] + u[2] * cross[2]).toBeCloseTo(1);
+    }
+  });
+
+  it("maps the object axes by yaw about up: nose +Y object-up, wings ±X", () => {
+    // North: right = east, nose = north, object-up = local up.
+    const n = attitudeMatrix(0, 0, 0);
+    expect(col(n, 0).map((v) => v + 0)).toEqual([1, 0, 0]);
+    expect(col(n, 1).map((v) => v + 0)).toEqual([0, 1, 0]);
+    expect(col(n, 2).map((v) => v + 0)).toEqual([0, 0, 1]);
+    // East: right = south, nose = east.
+    const e = attitudeMatrix(90, 0, 0);
+    expect(col(e, 0)[1]).toBeCloseTo(-1);
+    expect(col(e, 1)[0]).toBeCloseTo(1);
+    // West: nose = west, right = north.
+    const w = attitudeMatrix(-90, 0, 0);
+    expect(col(w, 1)[0]).toBeCloseTo(-1);
+    expect(col(w, 0)[1]).toBeCloseTo(1);
+  });
+
+  it("pitch +γ tilts the nose up (object +Y gains world-up)", () => {
+    const m = attitudeMatrix(0, 30, 0);
+    expect(col(m, 1)[2]).toBeCloseTo(Math.sin(Math.PI / 6));
+  });
+
+  it("a climbing nose (γ then ψ) matches the closed-form flight vector", () => {
+    const g = 5 * Math.PI / 180;
+    const psi = 37 * Math.PI / 180;
+    const m = attitudeMatrix(37, 5, 0);
+    const nose = col(m, 1);
+    expect(nose[0]).toBeCloseTo(Math.cos(g) * Math.sin(psi));
+    expect(nose[1]).toBeCloseTo(Math.cos(g) * Math.cos(psi));
+    expect(nose[2]).toBeCloseTo(Math.sin(g));
+  });
+
+  it("right roll (φ > 0) drops the right (object +X) wing", () => {
+    const m = attitudeMatrix(0, 0, 30);
+    expect(col(m, 0)[2]).toBeCloseTo(-0.5);
+  });
+});
+
+describe("flightPathAngle", () => {
+  it("CLIMB 1500 fpm at 450 kt ≈ 1.9° (hand-check: 7.62 m/s over 231.5 m/s)", () => {
+    expect(flightPathAngle(1500, 450)).toBeCloseTo(1.885, 2);
+  });
+
+  it("descends negative at the same magnitude", () => {
+    expect(flightPathAngle(-1500, 450)).toBeCloseTo(-1.885, 2);
+  });
+
+  it("clamps to ±45° (ADS-B noise) and returns 0 on absent/stalled data", () => {
+    expect(flightPathAngle(200000, 100)).toBe(45);
+    expect(flightPathAngle(-200000, 100)).toBe(-45);
+    expect(flightPathAngle(null, 450)).toBe(0);
+    expect(flightPathAngle(500, null)).toBe(0);
+    expect(flightPathAngle(500, 0)).toBe(0);
+    expect(flightPathAngle(Number.NaN, 450)).toBe(0);
+  });
+});
+
+describe("bankFromTurnRate", () => {
+  it("standard rate turn (3°/s) at 120 kt ≈ 18° bank", () => {
+    // ω = π/60 rad/s, v = 61.73 m/s, g = 9.80665: atan(ωv/g) = 18.24°.
+    // (Hand-check vs the FAA rule of thumb TAS/10 + TAS/20 = 12 + 6 = 18°.)
+    expect(bankFromTurnRate(3, 120, 1000)).toBeCloseTo(18.24, 1);
+  });
+
+  it("sign follows the turn direction, and bank grows with speed at fixed ω", () => {
+    expect(bankFromTurnRate(-3, 120, 1000)).toBeCloseTo(-18.24, 1);
+    expect(bankFromTurnRate(3, 240, 1000)).toBeGreaterThan(bankFromTurnRate(3, 120, 1000));
+  });
+
+  it("clamps to ±60°", () => {
+    expect(bankFromTurnRate(360, 500, 1000)).toBe(60);
+    expect(bankFromTurnRate(-360, 500, 1000)).toBe(-60);
+  });
+
+  it("is 0 without a sample, speed, or finite input", () => {
+    expect(bankFromTurnRate(3, null, 1000)).toBe(0);
+    expect(bankFromTurnRate(3, 120, null)).toBe(0);
+    expect(bankFromTurnRate(3, 120, 0)).toBe(0);
+    expect(bankFromTurnRate(Number.NaN, 120, 1000)).toBe(0);
+  });
+});
+
+describe("createTurnTracker", () => {
+  it("first sighting records no bank and seeds the history", () => {
+    const t = createTurnTracker();
+    t.update("x", 90, 250, 0);
+    expect(t.bankDeg("x")).toBe(0);
+  });
+
+  it("a steady turn builds the matching standard-rate bank", () => {
+    const t = createTurnTracker();
+    // 1° per 5 s = 0.2°/s at 250 kt → atan(0.00349·128.6/9.80665) ≈ 2.62°
+    const expectBank = (180 / Math.PI) * Math.atan(((0.2 * Math.PI) / 180) * (250 * 0.514444) / 9.80665);
+    for (let i = 0; i < 4; i++) t.update("x", 90 + i, 250, i * 5000);
+    expect(t.bankDeg("x", 15_000)).toBeCloseTo(expectBank, 6);
+  });
+
+  it("a >90° frame-to-frame jump is a glitch: history resets, no bank", () => {
+    const t = createTurnTracker();
+    t.update("x", 10, 250, 0);
+    t.update("x", 15, 250, 5000);
+    t.update("x", 200, 250, 10000); // 185° jump
+    expect(t.bankDeg("x")).toBe(0);
+    // …and the NEXT sane sample is treated as a first sighting, not a turn.
+    t.update("x", 202, 250, 15000);
+    expect(t.bankDeg("x")).toBe(0);
+  });
+
+  it("wraps the heading circle (358°→2° is a right turn, not a 356° one)", () => {
+    const t = createTurnTracker();
+    t.update("x", 358, 250, 0);
+    t.update("x", 2, 250, 5000);
+    // +4° over 5 s = 0.8°/s at 250 kt — a sane bank, positive, never 356°.
+    const expectBank = (180 / Math.PI) * Math.atan(((0.8 * Math.PI) / 180) * (250 * 0.514444) / 9.80665);
+    expect(t.bankDeg("x", 5_000)).toBeCloseTo(expectBank, 6);
+  });
+
+  it("decays entries left without updates, and forgets them after ~60 s", () => {
+    const t = createTurnTracker();
+    for (let i = 0; i < 4; i++) t.update("x", 90 + i, 250, i * 5000);
+    const bank = t.bankDeg("x", 15_000);
+    expect(bank).toBeGreaterThan(0);
+    expect(t.bankDeg("x", 30_000)).toBeCloseTo(bank * Math.exp(-15_000 / 30_000), 9);
+    expect(t.bankDeg("x", 75_001)).toBe(0); // >60 s past the last update
+    // A stale craft restarts clean (no huge Δt rate spike) when it returns.
+    t.update("x", 120, 250, 70_000);
+    expect(t.bankDeg("x", 70_000)).toBe(0);
+  });
+
+  it("an absent id answers 0", () => {
+    expect(createTurnTracker().bankDeg("nobody")).toBe(0);
+  });
+});
+
+describe("worldMetersPerPx", () => {
+  it("is the 2πR circumference over the 256·2^z CSS-px world", () => {
+    expect(worldMetersPerPx(0)).toBeCloseTo((2 * Math.PI * 6371008.8) / 256, 1);
+    expect(worldMetersPerPx(1)).toBeCloseTo((2 * Math.PI * 6371008.8) / 512, 1);
+    expect(worldMetersPerPx(5)).toBeCloseTo((2 * Math.PI * 6371008.8) / (256 * 32), 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// oriented quads: per-corner positions in the local ENU frame, ground clamp
+// ---------------------------------------------------------------------------
+
+const at45 = { lat: 45, lon: 0 };
+// Realistic zoom-5-ish scale (globe z5 ≈ 118.9 m per CSS px at dpr 1): keeps
+// the corner offsets >> float32 ulp(0.5) so the baked positions are exact
+// enough to assert directly.
+const MPP = 100;
+const HALF_M = 24 * MPP; // raster(96) → CSS half 24 px
+const K45 = 1 / (2 * Math.PI * GLOBE_RADIUS * Math.cos(Math.PI / 4)); // merc units per meter, lat 45 (conformal)
+const D45 = HALF_M * K45;
+
+describe("buildAir3dBuffers — oriented quads", () => {
+  it("backward compat: legacy craft without attitude data render nose-up at the old footprint", () => {
+    const atlas = layoutAtlas(["narrowbody"], () => raster(96));
+    const b = buildAir3dBuffers([craft(at45)], 1, atlas, { metersPerPx: MPP });
+    // Nose-up (object +Y = north), half = 2400 m → ±D45 merc units per axis,
+    // flat on the center elevation. Corner order BL, BR, TR, BL, TR, TL.
+    const x = (v: number) => b.quadPositions[v * 3];
+    const y = (v: number) => b.quadPositions[v * 3 + 1];
+    const z = (v: number) => b.quadPositions[v * 3 + 2];
+    expect(x(0)).toBeCloseTo(0.5 - D45, 6);
+    expect(x(1)).toBeCloseTo(0.5 + D45, 6);
+    expect(x(2)).toBeCloseTo(0.5 + D45, 6);
+    expect(x(5)).toBeCloseTo(0.5 - D45, 6);
+    expect(y(0)).toBeCloseTo(y45 + D45, 6); // BL = south (merc y grows south)
+    expect(y(2)).toBeCloseTo(y45 - D45, 6); // TR = north
+    for (let v = 0; v < 6; v++) expect(z(v)).toBe(0);
+  });
+
+  it("heading rotates the footprint: the nose (object-up) corner follows the track", () => {
+    const atlas = layoutAtlas(["narrowbody"], () => raster(96));
+    const bN = buildAir3dBuffers([craft({ ...at45, headingK: 0 })], 1, atlas, { metersPerPx: MPP });
+    const bE = buildAir3dBuffers([craft({ ...at45, headingK: 90 })], 1, atlas, { metersPerPx: MPP });
+    // Square footprint: equal spreads either way…
+    const spread = (b: Float32Array, comp: number): number => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let v = 0; v < 6; v++) {
+        lo = Math.min(lo, b[v * 3 + comp]);
+        hi = Math.max(hi, b[v * 3 + comp]);
+      }
+      return hi - lo;
+    };
+    expect(spread(bN.quadPositions, 0)).toBeCloseTo(spread(bE.quadPositions, 0), 6);
+    // …but the TR corner (nose + right wing) swaps: heading 0 puts it north
+    // (y < center), heading 90 puts it east… south-of-center. Its y flips
+    // across the center y while its x stays on the east side.
+    const yTR = (b: { quadPositions: Float32Array }) => b.quadPositions[2 * 3 + 1];
+    const xTR = (b: { quadPositions: Float32Array }) => b.quadPositions[2 * 3];
+    expect(yTR(bN)).toBeLessThan(y45); // nose north
+    expect(yTR(bE)).toBeGreaterThan(y45); // right wing now points south
+    expect(xTR(bN)).toBeGreaterThan(0.5);
+    expect(xTR(bE)).toBeGreaterThan(0.5);
+  });
+
+  it("pitch +45° (clamped) climbs the nose corners and sinks the tail corners", () => {
+    const atlas = layoutAtlas(["narrowbody"], () => raster(96));
+    const b = buildAir3dBuffers(
+      [craft({ ...at45, altFt: 35000, headingK: 0, speedKt: 450, vRateFpm: 1e9 })],
+      1,
+      atlas,
+      { metersPerPx: MPP },
+    );
+    const z = (v: number) => b.quadPositions[v * 3 + 2];
+    const center = 35000 * FT_TO_M;
+    const dU = HALF_M * Math.SQRT1_2; // sin45 of the half-diagonal's fwd part
+    // γ clamps to 45°; fwd is north: TR/TL climb, BL/BR sink, symmetric.
+    expect(z(2) - center).toBeCloseTo(dU, 0);
+    expect(center - z(0)).toBeCloseTo(dU, 0);
+    expect(z(2)).toBeGreaterThan(center);
+    expect(z(0)).toBeLessThan(center);
+  });
+
+  it("ground clip: every corner elevation ≥ 0 at zero altitude (wings bend up, never sink)", () => {
+    const atlas = layoutAtlas(["narrowbody"], () => raster(96));
+    for (const headingK of [0, 45, 90, 135, 180, 225, 270, 315]) {
+      for (const over of [
+        { vRateFpm: 60000, speedKt: 250 }, // clamps to +45° climb
+        { vRateFpm: -60000, speedKt: 250 }, // hard dive
+        { headingK: headingK + 22, vRateFpm: 60000, speedKt: 250, id: `r${headingK}` },
+      ]) {
+        const b = buildAir3dBuffers([craft({ ...at45, id: `g${headingK}`, altFt: 0, headingK, ...over })], 1, atlas, { metersPerPx: MPP });
+        let belowGround = 0;
+        for (let v = 0; v < 6; v++) if (b.quadPositions[v * 3 + 2] < 0) belowGround++;
+        expect(belowGround).toBe(0);
+      }
+    }
+  });
+
+  it("ground clamping is invisible at cruise altitude (corners ride their computed elevation)", () => {
+    const atlas = layoutAtlas(["narrowbody"], () => raster(96));
+    const b = buildAir3dBuffers(
+      [craft({ ...at45, altFt: 10000, headingK: 45, speedKt: 450, vRateFpm: 60000 })],
+      1,
+      atlas,
+      { metersPerPx: MPP },
+    );
+    const zs: number[] = [];
+    for (let v = 0; v < 6; v++) zs.push(b.quadPositions[v * 3 + 2]);
+    expect(Math.min(...zs)).toBeGreaterThan(0);
+    // |Δz| ≤ half-diagonal (2400·√2 ≈ 3394) below the 3048 m center → no clamp.
+    expect(zs.every((z) => Math.abs(z - 10000 * FT_TO_M) <= HALF_M * Math.SQRT2)).toBe(true);
+  });
+
+  it("the leader line keeps its ground→center-altitude endpoints untouched by attitude", () => {
+    const b = buildAir3dBuffers([craft({ ...at45, altFt: 35000, headingK: 90, vRateFpm: 60000 })], 1);
+    expect(b.linePositions[2]).toBe(0);
+    expect(b.linePositions[5]).toBeCloseTo(35000 * FT_TO_M, 2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GL shell: oriented rendering wiring
+// ---------------------------------------------------------------------------
+
+describe("createAir3dLayer — orientation wiring", () => {
+  it("the quad vertex source projects per-corner positions (no clip-space billboard)", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const quadVert = gl.shaders.filter((s) => s.type === gl.VERTEX_SHADER).find((s) => s.src.includes("a_uv"))!;
+    // Geometry moved CPU-side: the vertex program is the line projection plus
+    // UVs — corners arrive already oriented in world space.
+    expect(quadVert.src).toContain("projectTileFor3D(a_pos.xy, a_pos.z)");
+    expect(quadVert.src).not.toContain("a_corner");
+    expect(quadVert.src).not.toContain("a_size");
+    expect(quadVert.src).not.toContain("u_pixel_ratio");
+    expect(quadVert.src).not.toContain("u_icon_scale");
+    expect(quadVert.src).not.toContain("u_viewport");
+    expect(quadVert.src).not.toContain("offset_px");
+  });
+
+  it("no corner/size buffers: every vertex in bounds, no viewport uniform", () => {
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.setCraft([
+      craft({ id: "a", altFt: 1000, icon: "narrowbody" }),
+      craft({ id: "b", altFt: 2000, icon: "piston" }),
+      craft({ id: "c", altFt: 3000, icon: "narrowbody", headingK: 90 }),
+    ]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.calls.filter((c) => c.op === "drawOutOfRange")).toEqual([]);
+    expect(gl.calls.some((c) => c.op === "uniform2f")).toBe(false); // u_viewport gone
+  });
+
+  it("zoom changes rebuild the buffers (world-meter corners follow the scale)", () => {
+    let zoom = 5;
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => zoom });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const uploads = gl.count("bufferData");
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("bufferData")).toBe(uploads); // settled frame: no re-upload
+    zoom = 7; // mpp halves → corner meters must be rebuilt
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("bufferData")).toBeGreaterThan(uploads);
+  });
+
+  it("the turn store stays bounded across churned craft (swept ids flush, no leak)", () => {
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5 });
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    for (let i = 0; i < 400; i++) {
+      layer.setCraft([
+        craft({ id: "a", altFt: 35000, icon: "narrowbody", headingK: 90 + (i % 2), speedKt: 250 }),
+        craft({ id: `sweep${i}`, altFt: 1000, icon: "piston", headingK: 10, speedKt: 100 }),
+      ]);
+      layer.render(gl as never, renderOptions("globe") as never);
+    }
+    expect(layer.trackedCount()).toBeLessThanOrEqual(2);
   });
 });

@@ -148,7 +148,7 @@ const airFeature = (
   lon: number,
   lat: number,
   altFt: number | null,
-  extra: { icon?: string; kind?: string } = {},
+  extra: { icon?: string; kind?: string; heading?: number | null; speed?: number | null; verticalRate?: number | null } = {},
 ): CraftFeature => ({
   type: "Feature",
   id,
@@ -161,9 +161,10 @@ const airFeature = (
     stale: false,
     label: id,
     sublabel: "",
-    speed: null,
+    speed: extra.speed ?? null,
     altitude: altFt,
-    heading: null,
+    heading: extra.heading ?? null,
+    verticalRate: extra.verticalRate ?? null,
   },
 });
 
@@ -392,14 +393,16 @@ describe("data feed", () => {
     wiring.apply(true);
     wiring.feed(
       fc(
-        airFeature("a", 10.5, 20.25, 35000, { kind: "military" }),
+        airFeature("a", 10.5, 20.25, 35000, { kind: "military", heading: 93, speed: 461, verticalRate: 1500 }),
         seaFeature("s"),
         airFeature("b", -1.5, 2.5, null), // null altitude stays null
       ),
     );
     expect(made[0].fed.length).toBe(1);
     expect(made[0].fed[0]).toEqual([
-      { id: "a", lon: 10.5, lat: 20.25, altFt: 35000, icon: "pw:B737@#4fc3f7", color: "#ff1122" },
+      // attitude sources pass straight through (orientation wave): null
+      // heading/speed/vrate fields are OMITTED, so legacy-shape craft stay legacy-shape.
+      { id: "a", lon: 10.5, lat: 20.25, altFt: 35000, icon: "pw:B737@#4fc3f7", color: "#ff1122", headingK: 93, speedKt: 461, vRateFpm: 1500 },
       { id: "b", lon: -1.5, lat: 2.5, altFt: null, icon: "pw:B737@#4fc3f7", color: "#4fc3f7" },
     ]);
     // altFt is raw feet — no metre conversion anywhere (R6).
