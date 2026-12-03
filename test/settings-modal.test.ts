@@ -67,8 +67,31 @@ class FakeEl {
     this.children = [];
     this.append(...cs);
   }
+  id = "";
   setAttribute(k: string, v: string): void {
     (this as Record<string, unknown>)[`attr:${k}`] = v;
+  }
+  // Supports exactly the selector shapes the modal's focus trap uses:
+  // a comma list of bare tag names and [attr] presence tokens.
+  querySelectorAll(sel: string): FakeEl[] {
+    const toks = sel.split(",").map((s) => s.trim());
+    const out: FakeEl[] = [];
+    const walk = (el: FakeEl): void => {
+      for (const c of el.children) {
+        const hit = toks.some((t) =>
+          t.startsWith("[")
+            ? (c as unknown as Record<string, unknown>)[`attr:${t.slice(1, -1)}`] !== undefined
+            : c.tag === t,
+        );
+        if (hit) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  focus(): void {
+    (globalThis.document as unknown as { activeElement: unknown }).activeElement = this;
   }
   addEventListener(t: string, fn: Listener): void {
     const l = this.listeners.get(t) ?? [];
@@ -141,8 +164,8 @@ const STATS: SettingsStats = {
   pins: [],
 };
 
-// Fresh storage per drawer: boot collapse state and toggle persistence read
-// this key, so it must not leak between tests.
+// Fresh storage per modal: boot tab state and toggle persistence read the
+// radar keys, so nothing may leak between tests.
 function makeStorage(initial: Record<string, string> = {}): {
   getItem: (k: string) => string | null;
   setItem: (k: string, v: string) => void;
@@ -205,6 +228,9 @@ function setup(
     globeInitial: air3d.globe ?? true,
   };
   const ui = createSettings(root as unknown as HTMLElement, opts);
+  // The modal surface: every behavioral test drives controls through the
+  // open dialog (hidden panes stay in the tree, so finders reach them).
+  ui.open();
   const setLive = (cfg: ZonesCfg): void => {
     live = cfg;
   };
@@ -234,7 +260,18 @@ function setup(
     root,
     storage,
     setLive,
-    head: must(byClass(root, "drawer-head"), "drawer head"),
+    scrim: must(byClass(root, "settings-scrim"), "modal scrim"),
+    dialog: must(byClass(root, "settings-modal"), "modal dialog"),
+    closeBtn: must(byClass(root, "settings-modal-close"), "close button"),
+    tab: (id: string) =>
+      must(
+        find(root, (el) => el.tag === "button" && attr(el, "role") === "tab" && el.id === `settings-tab-${id}`),
+        `${id} tab`,
+      ),
+    pane: (id: string) =>
+      must(find(root, (el) => el.tag === "div" && el.id === `settings-panel-${id}`), `${id} pane`),
+    isActive: (el: FakeEl) => el.className.split(" ").includes("is-active"),
+    isOpen: () => (must(byClass(root, "settings-scrim"), "scrim") as unknown as { hidden?: boolean }).hidden !== true,
     cap: must(
       find(root, (el) => el.tag === "input" && el.type === "number"),
       "storage-cap input",
@@ -266,7 +303,7 @@ function setup(
   };
 }
 
-describe("settings drawer AIS fill home controls", () => {
+describe("settings modal AIS fill home controls", () => {
   it("park and clear buttons invoke their opt callbacks", () => {
     const { opts, park, clear } = setup();
     park.fire("click");
@@ -291,7 +328,7 @@ describe("settings drawer AIS fill home controls", () => {
   });
 });
 
-describe("settings drawer smooth-motion row", () => {
+describe("settings modal smooth-motion row", () => {
   it("renders checked per the motionOn opt", () => {
     expect(setup(true).motion.checked).toBe(true);
     expect(setup(false).motion.checked).toBe(false);
@@ -310,7 +347,7 @@ describe("settings drawer smooth-motion row", () => {
   });
 });
 
-describe("settings drawer park-button no-key state", () => {
+describe("settings modal park-button no-key state", () => {
   // createSettings sets `disabled` on a real HTMLButtonElement; the shim
   // carries it as a plain property.
   const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
@@ -348,7 +385,7 @@ const SEED: Region[] = [
   { id: "b", kind: "ais", b: [[34.5, -120.25], [40, -115]] },
 ];
 
-describe("settings drawer Map sections list", () => {
+describe("settings modal Map sections list", () => {
   it("renders a row per region: chip color, label, size caption, title", () => {
     const { ui, rows } = setup();
     ui.setRegions(SEED);
@@ -387,7 +424,7 @@ describe("settings drawer Map sections list", () => {
   });
 });
 
-describe("settings drawer Map sections arm buttons", () => {
+describe("settings modal Map sections arm buttons", () => {
   it("arm forwards the kind; re-click forwards null; the other kind switches", () => {
     const { ui, opts, armAds, armAis } = setup();
     armAds.fire("click");
@@ -488,82 +525,98 @@ describe("settings storage-cap commits on Enter", () => {
   });
 });
 
-// Item 2 regression pin: the settings drawer collapses from the same header
-// bar that opened it (filters-drawer idiom), with aria-expanded round-tripping.
-describe("settings drawer header toggle", () => {
-  const isCollapsed = (root: FakeEl) =>
-    must(byClass(root, "drawer-settings"), "drawer").className.split(" ").includes("collapsed");
-
-  it("header click expands and collapses from the same area, round-tripping aria-expanded", () => {
-    const { root, head, storage } = setup();
-    expect(attr(head, "aria-expanded")).toBe("false"); // boot: collapsed
-    expect(isCollapsed(root)).toBe(true);
-    head.fire("click");
-    expect(isCollapsed(root)).toBe(false);
-    expect(attr(head, "aria-expanded")).toBe("true");
-    expect(storage.map.get("radar.settingsCollapsed")).toBe("0");
-    head.fire("click");
-    expect(isCollapsed(root)).toBe(true);
-    expect(attr(head, "aria-expanded")).toBe("false");
-    expect(storage.map.get("radar.settingsCollapsed")).toBe("1");
+// The old drawer's header/footer collapse chrome is gone: the modal opens
+// from the control-row gear and closes on Escape, a scrim click, or the
+// header ×. Focus moves into the dialog on open and back on close.
+describe("settings modal open/close", () => {
+  it("boots closed: open() shows the dialog, close() hides it", () => {
+    const { ui, isOpen, root } = setup();
+    void root;
+    expect(isOpen()).toBe(true); // setup opened it
+    ui.close();
+    expect(isOpen()).toBe(false);
+    ui.open();
+    expect(isOpen()).toBe(true);
   });
 
-  it("Enter and Space toggle on the header; other keys do not", () => {
-    const { root, head } = setup();
-    head.fire("keydown", { key: "x" });
-    expect(isCollapsed(root)).toBe(true);
-    head.fire("keydown", { key: "Enter" });
-    expect(isCollapsed(root)).toBe(false);
-    head.fire("keydown", { key: " ", preventDefault: () => {} });
-    expect(isCollapsed(root)).toBe(true);
-  });
-});
-
-// User request 2026-11-30: a thin footer strip mirrors the header toggle at
-// the panel's bottom edge while expanded; collapsed, it is hidden.
-describe("settings drawer footer toggle", () => {
-  const isCollapsed = (root: FakeEl) =>
-    must(byClass(root, "drawer-settings"), "drawer").className.split(" ").includes("collapsed");
-  const footOf = (root: FakeEl) => must(byClass(root, "drawer-foot"), "drawer foot");
-  const isHidden = (el: FakeEl) => (el as unknown as { hidden?: boolean }).hidden === true;
-
-  it("footer click collapses an expanded drawer, persisting like the header", () => {
-    const storage = makeStorage();
-    const { root, head } = setup(true, storage);
-    head.fire("click"); // expand
-    expect(isCollapsed(root)).toBe(false);
-    footOf(root).fire("click");
-    expect(isCollapsed(root)).toBe(true);
-    expect(storage.map.get("radar.settingsCollapsed")).toBe("1");
+  it("Escape closes and focus returns to the opener", () => {
+    const doc = globalThis.document as unknown as { activeElement: unknown };
+    const gear = new FakeEl("button");
+    doc.activeElement = gear;
+    const { dialog, isOpen } = setup();
+    expect(isOpen()).toBe(true);
+    expect(doc.activeElement).not.toBe(gear); // focus moved into the dialog
+    dialog.fire("keydown", { key: "Escape" });
+    expect(isOpen()).toBe(false);
+    expect(doc.activeElement).toBe(gear);
   });
 
-  it("footer carries the affordance semantics (role=button, tabbable, titled, not aria-hidden)", () => {
-    const { root } = setup();
-    const foot = footOf(root);
-    expect(attr(foot, "role")).toBe("button");
-    expect(attr(foot, "tabindex")).toBe("0");
-    expect(attr(foot, "aria-hidden")).toBe("false");
-    expect(foot.title).toBe("Collapse");
+  it("a scrim click closes; a click inside the dialog does not", () => {
+    const { ui, scrim, dialog, isOpen } = setup();
+    scrim.fire("click", { target: dialog });
+    expect(isOpen()).toBe(true);
+    scrim.fire("click", { target: scrim });
+    expect(isOpen()).toBe(false);
+    ui.open();
+    scrim.fire("click", { target: dialog });
+    expect(isOpen()).toBe(true);
   });
 
-  it("Enter and Space toggle on the footer; other keys do not", () => {
-    const { root } = setup();
-    const foot = footOf(root);
-    foot.fire("keydown", { key: "x" });
-    expect(isCollapsed(root)).toBe(true);
-    foot.fire("keydown", { key: "Enter" });
-    expect(isCollapsed(root)).toBe(false);
-    foot.fire("keydown", { key: " ", preventDefault: () => {} });
-    expect(isCollapsed(root)).toBe(true);
+  it("bare scrim fire() closes (shim events carry no target)", () => {
+    const { scrim, isOpen } = setup();
+    scrim.fire("click");
+    expect(isOpen()).toBe(false);
   });
 
-  it("a collapsed drawer hides the footer; expanding brings it back", () => {
-    const { root, head } = setup(); // boots collapsed
-    expect(isHidden(footOf(root))).toBe(true);
-    head.fire("click");
-    expect(isHidden(footOf(root))).toBe(false);
-    footOf(root).fire("click");
-    expect(isHidden(footOf(root))).toBe(true);
+  it("the close button closes the modal", () => {
+    const { closeBtn, isOpen } = setup();
+    expect(attr(closeBtn, "aria-label")).toBe("Close settings");
+    closeBtn.fire("click");
+    expect(isOpen()).toBe(false);
+  });
+
+  it("toggle flips both ways and isOpen mirrors the state", () => {
+    const { ui, isOpen } = setup();
+    expect(isOpen()).toBe(true);
+    ui.toggle();
+    expect(isOpen()).toBe(false);
+    expect(ui.isOpen()).toBe(false);
+    ui.toggle();
+    expect(isOpen()).toBe(true);
+    expect(ui.isOpen()).toBe(true);
+    ui.open(); // idempotent
+    expect(isOpen()).toBe(true);
+  });
+
+  it("onVisibility reports every open and close (gear aria-pressed glue)", () => {
+    const { opts, ui } = setup();
+    const seen: boolean[] = [];
+    // createSettings keeps the opts object and reads onVisibility per call,
+    // so installing it after boot drives the same seam main wires.
+    (opts as { onVisibility?: (on: boolean) => void }).onVisibility = (on) => seen.push(on);
+    ui.close();
+    ui.open();
+    ui.toggle();
+    expect(seen).toEqual([false, true, false]);
+  });
+
+  it("Tab at the last focusable wraps to the first (and back with Shift)", () => {
+    const { dialog, ui, root } = setup();
+    void ui;
+    void root;
+    const items = dialog.querySelectorAll("button, input, select, [tabindex]");
+    expect(items.length).toBeGreaterThan(3);
+    const doc = globalThis.document as unknown as { activeElement: unknown };
+    let prevented = false;
+    const ev = { key: "Tab", shiftKey: false, preventDefault: () => (prevented = true) };
+    items[items.length - 1].focus();
+    dialog.fire("keydown", ev);
+    expect(prevented).toBe(true);
+    expect(doc.activeElement).toBe(items[0]);
+    ev.shiftKey = true;
+    doc.activeElement = items[0];
+    dialog.fire("keydown", ev);
+    expect(doc.activeElement).toBe(items[items.length - 1]);
   });
 });
 
@@ -1181,5 +1234,126 @@ describe("settings 3D altitude view rows", () => {
     exagSlider().value = "9";
     exagSlider().fire("input");
     expect(opts.setAir3dExag).not.toHaveBeenCalled();
+  });
+});
+
+// Tabbed sections: Map · Feeds · Boost · Sections · Data. Roving tabindex,
+// arrow traversal, selection persisted in radar.settingsTab (corrupt → Map).
+describe("settings modal tabs", () => {
+  const TAB_IDS = ["map", "feeds", "boost", "sections", "data"];
+
+  it("renders the five tabs and five panes in order with tab/tabpanel wiring", () => {
+    const { root, tab, pane } = setup();
+    const tablist = must(byClass(root, "settings-tabs"), "tablist");
+    expect(attr(tablist, "role")).toBe("tablist");
+    const labels = allByClass(root, "settings-tab").map((t) => t.textContent);
+    expect(labels).toEqual(["Map", "Feeds", "Boost", "Sections", "Data"]);
+    for (const id of TAB_IDS) {
+      const t = tab(id);
+      const p = pane(id);
+      expect(attr(t, "role")).toBe("tab");
+      expect(attr(t, "aria-controls")).toBe(`settings-panel-${id}`);
+      expect(attr(p, "role")).toBe("tabpanel");
+      expect(attr(p, "aria-labelledby")).toBe(`settings-tab-${id}`);
+    }
+  });
+
+  it("boots on Map: exactly one aria-selected tab and one active pane", () => {
+    const { tab, pane, isActive } = setup();
+    for (const id of TAB_IDS) {
+      expect(attr(tab(id), "aria-selected")).toBe(String(id === "map"));
+      expect(isActive(pane(id))).toBe(id === "map");
+      // Roving tabindex: the selected tab is the only tab-stop.
+      expect(attr(tab(id), "tabindex")).toBe(id === "map" ? "0" : "-1");
+    }
+  });
+
+  it("tab click shows the right pane and persists radar.settingsTab", () => {
+    const { tab, pane, isActive, storage } = setup();
+    tab("boost").fire("click");
+    expect(attr(tab("boost"), "aria-selected")).toBe("true");
+    expect(attr(tab("map"), "aria-selected")).toBe("false");
+    expect(isActive(pane("boost"))).toBe(true);
+    expect(isActive(pane("map"))).toBe(false);
+    expect(storage.map.get("radar.settingsTab")).toBe("boost");
+    tab("data").fire("click");
+    expect(storage.map.get("radar.settingsTab")).toBe("data");
+  });
+
+  it("a stored tab is restored at boot; corrupt or absent falls back to Map", () => {
+    const storage = makeStorage({ "radar.settingsTab": "sections" });
+    const t = setup(true, storage);
+    expect(attr(t.tab("sections"), "aria-selected")).toBe("true");
+    expect(t.isActive(t.pane("sections"))).toBe(true);
+
+    const junk = setup(true, makeStorage({ "radar.settingsTab": "banana" }));
+    expect(attr(junk.tab("map"), "aria-selected")).toBe("true");
+    expect(junk.storage.map.get("radar.settingsTab")).toBe("banana"); // no rewrite until a user switch
+  });
+
+  it("arrow keys traverse the tabs with wrapping; Home/End jump", () => {
+    const { tab } = setup();
+    const ev = (key: string) => ({ key, preventDefault: () => {} });
+    tab("map").fire("keydown", ev("ArrowRight"));
+    expect(attr(tab("feeds"), "aria-selected")).toBe("true");
+    expect((globalThis.document as unknown as { activeElement: FakeEl }).activeElement).toBe(tab("feeds"));
+    tab("data").fire("keydown", ev("ArrowRight")); // wraps to the first
+    expect(attr(tab("map"), "aria-selected")).toBe("true");
+    tab("map").fire("keydown", ev("ArrowLeft")); // wraps to the last
+    expect(attr(tab("data"), "aria-selected")).toBe("true");
+    tab("data").fire("keydown", ev("Home"));
+    expect(attr(tab("map"), "aria-selected")).toBe("true");
+    tab("map").fire("keydown", ev("End"));
+    expect(attr(tab("data"), "aria-selected")).toBe("true");
+    tab("data").fire("keydown", ev("x")); // unrelated keys move nothing
+    expect(attr(tab("data"), "aria-selected")).toBe("true");
+  });
+
+  it("every control lives on its assigned tab (no orphans, no cross-links)", () => {
+    const { root, pane } = setup();
+    const inPane = (id: string, el: FakeEl | undefined): boolean => {
+      let n: FakeEl | null = el ?? null;
+      while (n) {
+        if (n === pane(id)) return true;
+        n = n.parent;
+      }
+      return false;
+    };
+    const from = (label: string, tag: string) => find(root, (el) => attr(el, "aria-label") === label && el.tag === tag);
+    expect(inPane("map", from("Basemap", "select"))).toBe(true);
+    expect(inPane("map", from("Smooth motion", "input"))).toBe(true);
+    expect(inPane("map", from("3D altitude view", "input"))).toBe(true);
+    expect(inPane("map", from("Satellite blend", "input"))).toBe(true);
+    expect(inPane("boost", from("Auto hot zones", "input"))).toBe(true);
+    expect(inPane("boost", from("Auto stand-down", "select"))).toBe(true);
+    expect(inPane("sections", from("Auto poll interval", "input"))).toBe(false); // not stranded there
+    const park = find(root, (el) => el.tag === "button" && el.textContent.includes("Park AIS"));
+    expect(inPane("sections", park)).toBe(true);
+    const cap = find(root, (el) => el.tag === "input" && el.type === "number"); // storage cap
+    expect(inPane("data", cap)).toBe(true);
+    const feedGroup = must(byClass(pane("feeds"), "settings-group"), "feeds host");
+    expect(feedGroup.children.length).toBeGreaterThanOrEqual(1); // titled host; main appends the sliders
+  });
+
+  it("controls on HIDDEN tabs keep responding while closed or unvisited", () => {
+    // Stay on Map; drive status pushes whose rows live on other tabs.
+    const { ui, park, homeVal, today } = setup();
+    ui.setStats({ ...STATS, secondaryEnabled: false, boostCreditsToday: 7, homeRegion: { lat: 1, lon: 2 } });
+    expect(park.textContent).toBe("Needs AISCAST_API_KEY"); // Sections tab, never visited
+    expect(homeVal.textContent).toBe("1.00, 2.00");
+    expect(today().textContent).toBe("7 cr today"); // Boost tab, never visited
+    ui.setSatelliteDate("2026-11-15"); // Map tab's own control still works unopened elsewhere
+    ui.setStats({ ...STATS, storageCapGb: 3, ramCacheGb: 0, cacheUsedBytes: 0, usedBytes: 0, pinnedBytes: 0, pins: [] });
+    expect(today().textContent).toBe("");
+    expect(park.textContent).toBe("Park AIS fill tile here");
+  });
+
+  it("setStats/setRegions keep updating while the modal is CLOSED", () => {    const { ui, park, rows, isOpen } = setup();
+    ui.close();
+    expect(isOpen()).toBe(false);
+    ui.setStats({ ...STATS, secondaryEnabled: false });
+    ui.setRegions(SEED);
+    expect((park as unknown as { disabled?: boolean }).disabled).toBe(true);
+    expect(rows().length).toBe(2);
   });
 });

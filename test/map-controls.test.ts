@@ -65,8 +65,8 @@ class FakeEl {
   removeEventListener(t: string, fn: Listener): void {
     this.listeners.set(t, (this.listeners.get(t) ?? []).filter((f) => f !== fn));
   }
-  fire(t: string): void {
-    for (const fn of [...(this.listeners.get(t) ?? [])]) fn();
+  fire(t: string, e?: unknown): void {
+    for (const fn of [...(this.listeners.get(t) ?? [])]) fn(e);
   }
 }
 
@@ -163,11 +163,11 @@ function stubMap(opts: { styleLoaded?: boolean; projection?: string; quietAggreg
 
 type StubMap = ReturnType<typeof stubMap>;
 
-function setup(opts: { storage?: Record<string, string>; map?: StubMap } = {}) {
+function setup(opts: { storage?: Record<string, string>; map?: StubMap; onSettings?: () => void } = {}) {
   const storage = makeStorage(opts.storage ?? {});
   const map = opts.map ?? stubMap();
   const root = new FakeEl("div");
-  const control = createMapControls(storage);
+  const control = createMapControls(storage, opts.onSettings);
   const el = control.onAdd(map as unknown as ControlMap) as unknown as FakeEl;
   root.appendChild(el);
   const buttons = ((): FakeEl[] => {
@@ -310,6 +310,54 @@ describe("projection toggle", () => {
     expect(map.getProjection()).toEqual({ type: "globe" });
     projBtn.fire("click");
     expect(map.getProjection()).toEqual({ type: "mercator" });
+  });
+});
+
+describe("gear button (settings modal opener)", () => {
+  const gearOf = (el: FakeEl) => byClass(el, "map-control-settings");
+
+  it("joins the row last when an opener is wired, with the shared affordances", () => {
+    const { el, buttons } = setup({ onSettings: () => {} });
+    expect(buttons.map((b) => b.className)).toEqual([
+      "map-control-zoom-out",
+      "map-control-zoom-in",
+      "map-control-compass",
+      "map-control-projection",
+      "map-control-settings",
+    ]);
+    const gear = gearOf(el);
+    expect(gear.attr("aria-label")).toBe("Settings");
+    expect((gear as unknown as { title: string }).title).toBe("Settings");
+    expect(gear.attr("aria-pressed")).toBe("false");
+    expect(gear.attr("type")).toBe("button");
+  });
+
+  it("absent without an opener; setSettingsOpen is then a silent no-op", () => {
+    const { el, control } = setup();
+    expect(find(el, (b) => b.className.split(" ").includes("map-control-settings"))).toBeUndefined();
+    expect(() => control.setSettingsOpen(true)).not.toThrow();
+  });
+
+  it("click forwards to the opener; Enter/Space are native to <button>", () => {
+    const onSettings = vi.fn();
+    const { el } = setup({ onSettings });
+    gearOf(el).fire("click");
+    expect(onSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("setSettingsOpen mirrors the modal state into aria-pressed", () => {
+    const { el, control } = setup({ onSettings: () => {} });
+    control.setSettingsOpen(true);
+    expect(gearOf(el).attr("aria-pressed")).toBe("true");
+    control.setSettingsOpen(false);
+    expect(gearOf(el).attr("aria-pressed")).toBe("false");
+  });
+
+  it("pointerdown stops propagation so a gear press never drags the map", () => {
+    const { el } = setup({ onSettings: () => {} });
+    let stopped = false;
+    gearOf(el).fire("pointerdown", { stopPropagation: () => (stopped = true) });
+    expect(stopped).toBe(true);
   });
 });
 

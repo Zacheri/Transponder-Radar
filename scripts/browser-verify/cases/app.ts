@@ -89,5 +89,43 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     pass: p2.stored !== null && p2.ariaPressed !== null,
     detail: `radar.projection=${p2.stored} aria-pressed=${p2.ariaPressed}`,
   });
+
+  // Settings gear (spec 2026-12-03): the gear opens the tabbed modal, the
+  // gear's aria-pressed mirrors it both ways, and Escape closes.
+  const modal = await page.evaluate(() => {
+    const gear = document.querySelector(".map-control-settings") as HTMLElement | null;
+    const scrim = document.querySelector(".settings-scrim") as HTMLElement | null;
+    const out: Record<string, unknown> = { tabs: 0 };
+    if (!gear || !scrim) return { ...out, gear: Boolean(gear), scrim: Boolean(scrim) };
+    out.gear = true;
+    out.scrim = true;
+    out.closedBefore = scrim.hidden;
+    gear.click();
+    out.opened = !scrim.hidden;
+    out.pressedOpen = gear.getAttribute("aria-pressed");
+    out.tabs = document.querySelectorAll(".settings-tabs [role='tab']").length;
+    const dialog = document.querySelector(".settings-modal") as HTMLElement;
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    out.closedAfter = scrim.hidden;
+    out.pressedClosed = gear.getAttribute("aria-pressed");
+    return out;
+  });
+  checks.push({
+    name: "gear opens the settings modal and Escape closes it",
+    pass:
+      modal.gear === true &&
+      modal.scrim === true &&
+      modal.closedBefore === true &&
+      modal.opened === true &&
+      modal.closedAfter === true &&
+      modal.pressedOpen === "true" &&
+      modal.pressedClosed === "false",
+    detail: JSON.stringify(modal),
+  });
+  checks.push({
+    name: "the dialog carries the five tabbed sections",
+    pass: modal.tabs === 5,
+    detail: `${String(modal.tabs)} role=tab buttons`,
+  });
   return { checks };
 }

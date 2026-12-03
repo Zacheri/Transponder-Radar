@@ -51,13 +51,20 @@ function makeButton(className: string, icon: string, label: string, onClick: () 
 export type MapControlRow = {
   onAdd(map: ControlMap): HTMLElement;
   onRemove(map: ControlMap): void;
+  // Mirrors the settings modal's open state into the gear's aria-pressed;
+  // a no-op when the row was built without a settings opener.
+  setSettingsOpen(on: boolean): void;
   getDefaultPosition(): "top-right";
 };
 
-export function createMapControls(storage: StorageLike = globalThis.localStorage): MapControlRow {
+export function createMapControls(
+  storage: StorageLike = globalThis.localStorage,
+  onSettings?: () => void,
+): MapControlRow {
   let projection: ProjectionKind = loadProjection(storage);
   let container: HTMLElement | null = null;
   let moveHandler: (() => void) | null = null;
+  let settingsBtn: HTMLButtonElement | null = null;
 
   function onAdd(map: ControlMap): HTMLElement {
     let projBtn: HTMLButtonElement | null = null;
@@ -108,6 +115,15 @@ export function createMapControls(storage: StorageLike = globalThis.localStorage
     compass.appendChild(arrow);
     projBtn = makeButton("map-control-projection", "", "Globe view", toggleProjection);
     row.append(zoomOut, zoomIn, compass, projBtn);
+    // Gear: opens/closes the settings modal (main owns the dialog). A press
+    // must never reach the map's gesture pipeline.
+    if (onSettings) {
+      const gear = makeButton("map-control-settings", "\u2699", "Settings", () => onSettings());
+      gear.setAttribute("aria-pressed", "false");
+      gear.addEventListener("pointerdown", (e: Event) => e.stopPropagation());
+      settingsBtn = gear;
+      row.appendChild(gear);
+    }
 
     moveHandler = () => {
       arrow.style.transform = `rotate(${-map.getBearing()}deg)`;
@@ -127,7 +143,12 @@ export function createMapControls(storage: StorageLike = globalThis.localStorage
     container = null;
   }
 
-  return { onAdd, onRemove, getDefaultPosition: () => "top-right" };
+  return {
+    onAdd,
+    onRemove,
+    setSettingsOpen: (on: boolean) => settingsBtn?.setAttribute("aria-pressed", String(on)),
+    getDefaultPosition: () => "top-right",
+  };
 }
 
 /**

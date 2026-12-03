@@ -73,8 +73,11 @@ import { createBrowserTx } from "./data/browser-tx.js";
 const container = document.getElementById("map");
 if (!container) throw new Error("#map missing");
 
-const boot = await createMap(container);
+// The gear in the control-row opens the settings modal (created below — the
+// closure resolves it after boot, socket-callback idiom).
+const boot = await createMap(container, () => settingsUi.toggle());
 const map = boot.map;
+const mapControls = boot.controls;
 // Browser-verify harness hook (scripts/browser-verify): dev builds expose the
 // live map so cases can drive the shipped wiring headlessly. Dropped from
 // production builds by the DEV guard.
@@ -269,6 +272,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     setSatelliteBlend(map, v, cartoAvailable);
   },
   cartoAvailable,
+  // Gear aria-pressed mirrors the modal (gear click, Escape, scrim, ×).
+  onVisibility: (open) => mapControls.setSettingsOpen(open),
 });
 settingsUi.setRegions(regions);
 

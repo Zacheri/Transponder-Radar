@@ -33,9 +33,10 @@ body {
 
 /* Top-right control row (custom IControl): one horizontal group stacked
    above the detail panel, which drops to top: 56px so it can never cover
-   the controls. */
+   the controls. The z-index sits above the settings-modal scrim (20) so
+   the gear stays clickable while the modal is open. */
 .maplibregl-map .maplibregl-ctrl-top-right {
-  z-index: 11;
+  z-index: 30;
 }
 .maplibregl-ctrl-top-right .maplibregl-ctrl.map-control-row {
   display: flex;
@@ -675,10 +676,101 @@ body {
   color: #ffb300;
 }
 
-.drawer-settings {
-  top: auto;
-  bottom: 60px;
-  width: 260px;
+/* Settings modal (spec 2026-12-03): a centered dialog on a scrim, opened
+   from the control-row gear. The scrim outranks every docked surface (10)
+   and yields only to the control row (30), which is the modal's opener.
+   Panes are display:none when inactive — never removed — so control refs
+   and setStats pushes survive tab switches and a closed modal. */
+.settings-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.settings-scrim[hidden] {
+  display: none;
+}
+.settings-modal {
+  width: min(720px, calc(100% - 32px));
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+.settings-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-modal-title {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.settings-modal-close {
+  appearance: none;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.settings-modal-close:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.settings-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-tab {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.settings-tab:hover {
+  color: var(--text);
+}
+.settings-tab[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.settings-tab:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.settings-modal-body {
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+}
+.settings-tab-pane {
+  display: none;
+}
+.settings-tab-pane.is-active {
+  display: block;
 }
 .settings-group + .settings-group {
   margin-top: 8px;

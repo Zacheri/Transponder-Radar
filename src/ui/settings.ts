@@ -31,9 +31,21 @@ import {
 import type { Pin } from "../data/ws.js";
 import { formatBytes, formatPinRange } from "./format.js";
 
-const COLLAPSED_KEY = "radar.settingsCollapsed";
+const TAB_KEY = "radar.settingsTab";
 const PARK_TEXT = "Park AIS fill tile here";
 const PARK_TEXT_NOKEY = "Needs AISCAST_API_KEY";
+
+// Tabbed dialog: every control lives in exactly one pane (panes are
+// display:none, never lazy-created, so refs — and setStats pushes — stay
+// live while a tab or the whole modal is closed).
+const TABS = [
+  { id: "map", label: "Map" },
+  { id: "feeds", label: "Feeds" },
+  { id: "boost", label: "Boost" },
+  { id: "sections", label: "Sections" },
+  { id: "data", label: "Data" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
 
 // shared/craft declares AIR_KINDS as CraftKind[] (the filter drawer owns
 // that typing); the members are air-only, narrowed here for RegionBoost.
@@ -71,7 +83,13 @@ export interface SettingsApi {
   // Mirrors a self-disable into the checkbox without persisting (R5
   // restore: the stored wish survives); never emits.
   setAir3dChecked: (on: boolean) => void;
-  feedRates: HTMLElement
+  feedRates: HTMLElement;
+  // Modal chrome: the control-row gear toggles; Escape/scrim/× close() via
+  // the same seam. isOpen drives aria-pressed through onVisibility.
+  open: () => void;
+  close: () => void;
+  toggle: () => void;
+  isOpen: () => boolean;
 }
 
 function debouncedNumber(input: HTMLInputElement, apply: (n: number) => void): (sent: number) => void {
@@ -169,23 +187,107 @@ export function createSettings(
     // blend stack has no carto base to sit on (spec §F4): it stays disabled
     // at 100 (pure satellite) even then. Absent → available.
     cartoAvailable?: boolean;
+    // Fires on every open/close (including Escape/scrim), so the gear can
+    // keep aria-pressed honest without owning the dialog.
+    onVisibility?: (open: boolean) => void;
   },
 ): SettingsApi {
-  const el = document.createElement("aside");
-  el.className = "drawer drawer-settings";
+  // Modal chrome: a scrim (click = close) around a centered role=dialog.
+  const scrim = document.createElement("div");
+  scrim.className = "settings-scrim";
+  scrim.hidden = true;
+  const dialog = document.createElement("div");
+  dialog.className = "settings-modal";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", "Settings");
   const head = document.createElement("div");
-  head.className = "drawer-head";
-  head.setAttribute("role", "button");
-  head.setAttribute("tabindex", "0");
+  head.className = "settings-modal-head";
   const title = document.createElement("span");
-  title.textContent = "⚙ Settings";
-  const chevron = document.createElement("span");
-  chevron.className = "drawer-chevron";
-  chevron.textContent = "▾";
-  head.append(title, chevron);
+  title.className = "settings-modal-title";
+  title.textContent = "Settings";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "settings-modal-close";
+  closeBtn.setAttribute("aria-label", "Close settings");
+  closeBtn.textContent = "\u00D7";
+  closeBtn.addEventListener("click", () => setOpen(false));
+  head.append(title, closeBtn);
+
+  // Tabbed sections: Map · Feeds · Boost · Sections · Data. Panes are
+  // display:none when inactive — never lazy-created — so every control ref
+  // stays live and setStats keeps landing while its tab is hidden.
+  const tabs = document.createElement("div");
+  tabs.className = "settings-tabs";
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Settings sections");
   const body = document.createElement("div");
-  body.className = "drawer-body";
-  el.append(head, body);
+  body.className = "settings-modal-body";
+  const tabBtns = new Map<TabId, HTMLButtonElement>();
+  const panes = new Map<TabId, HTMLElement>();
+  for (const t of TABS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "settings-tab";
+    btn.setAttribute("role", "tab");
+    btn.id = `settings-tab-${t.id}`;
+    btn.setAttribute("aria-controls", `settings-panel-${t.id}`);
+    btn.textContent = t.label;
+    btn.addEventListener("click", () => selectTab(t.id, true));
+    btn.addEventListener("keydown", (e: KeyboardEvent) => onTabKey(e, t.id));
+    tabs.appendChild(btn);
+    tabBtns.set(t.id, btn);
+    const pane = document.createElement("div");
+    pane.className = "settings-tab-pane";
+    pane.id = `settings-panel-${t.id}`;
+    pane.setAttribute("role", "tabpanel");
+    pane.setAttribute("aria-labelledby", `settings-tab-${t.id}`);
+    panes.set(t.id, pane);
+    body.appendChild(pane);
+  }
+
+  let currentTab: TabId = "map";
+  try {
+    const saved = localStorage.getItem(TAB_KEY);
+    if (saved && TABS.some((t) => t.id === saved)) currentTab = saved as TabId;
+  } catch {
+    // storage unavailable → default
+  }
+  // applyTab is pure state; only the user-driven selectTab persists, so a
+  // corrupt stored value never rewrites storage before the first switch.
+  function applyTab(id: TabId): void {
+    currentTab = id;
+    for (const t of TABS) {
+      const on = t.id === id;
+      const btn = tabBtns.get(t.id) as HTMLButtonElement;
+      btn.setAttribute("aria-selected", String(on));
+      btn.setAttribute("tabindex", on ? "0" : "-1");
+      (panes.get(t.id) as HTMLElement).classList.toggle("is-active", on);
+    }
+  }
+  function selectTab(id: TabId, persist: boolean): void {
+    applyTab(id);
+    if (!persist) return;
+    try {
+      localStorage.setItem(TAB_KEY, id);
+    } catch {
+      // storage unavailable
+    }
+  }
+  function onTabKey(e: KeyboardEvent, id: TabId): void {
+    const i = TABS.findIndex((t) => t.id === id);
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = (i + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = TABS.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    const nextId = TABS[next].id;
+    selectTab(nextId, true);
+    (tabBtns.get(nextId) as HTMLButtonElement).focus();
+  }
+  applyTab(currentTab);
 
   const group = document.createElement("div");
   group.className = "settings-group";
@@ -871,51 +973,62 @@ export function createSettings(
 
   setRegions([]);
 
-  body.append(displayGroup, mapGroup, feedGroup, fillGroup, boostGroup, regionGroup, group);
-  root.appendChild(el);
+  (panes.get("map") as HTMLElement).append(mapGroup, displayGroup);
+  (panes.get("feeds") as HTMLElement).appendChild(feedGroup);
+  (panes.get("boost") as HTMLElement).appendChild(boostGroup);
+  (panes.get("sections") as HTMLElement).append(regionGroup, fillGroup);
+  (panes.get("data") as HTMLElement).appendChild(group);
+  dialog.append(head, tabs, body);
+  scrim.appendChild(dialog);
+  root.appendChild(scrim);
 
-  let collapsed = true;
-  try {
-    collapsed = localStorage.getItem(COLLAPSED_KEY) !== "0";
-  } catch {
-    collapsed = true;
+  // Open/close posture. While open, focus starts inside the dialog and Tab
+  // is trapped between the first and last focusable; Escape closes; the
+  // opener regains focus on close. The gear owns aria-pressed, fed by
+  // onVisibility — the dialog never reaches into the control row.
+  let opened = false;
+  let lastFocus: HTMLElement | null = null;
+  function focusables(): HTMLElement[] {
+    return Array.from(dialog.querySelectorAll("button, input, select, [tabindex]")) as HTMLElement[];
   }
-  el.classList.toggle("collapsed", collapsed);
-  head.setAttribute("aria-expanded", String(!collapsed));
-  // Bottom-edge strip (user request 2026-11-30): mirrors the header toggle
-  // at the panel's bottom while expanded. Hidden via the attribute while
-  // collapsed — a class rule would outrank the UA [hidden] rule (style.css
-  // pins `.drawer-foot[hidden] { display: none }` for the same reason).
-  const foot = document.createElement("div");
-  foot.className = "drawer-foot";
-  foot.setAttribute("role", "button");
-  foot.setAttribute("tabindex", "0");
-  foot.setAttribute("aria-hidden", "false");
-  foot.title = "Collapse";
-  foot.textContent = "⌄";
-  foot.hidden = collapsed;
-  el.appendChild(foot);
-  function toggle(): void {
-    collapsed = !collapsed;
-    el.classList.toggle("collapsed", collapsed);
-    head.setAttribute("aria-expanded", String(!collapsed));
-    foot.hidden = collapsed;
-    try {
-      localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
-    } catch {
-      // storage unavailable
+  function setOpen(on: boolean): void {
+    if (on === opened) return;
+    opened = on;
+    scrim.hidden = !on;
+    if (on) {
+      const ae = document.activeElement as HTMLElement | null;
+      lastFocus = ae && typeof ae.focus === "function" ? ae : null;
+      (tabBtns.get(currentTab) as HTMLButtonElement).focus();
+    } else if (lastFocus) {
+      lastFocus.focus();
+      lastFocus = null;
     }
+    opts.onVisibility?.(opened);
   }
-  const onKey = (e: KeyboardEvent): void => {
-    if (e.key === "Enter" || e.key === " ") {
-      if (e.key === " ") e.preventDefault();
-      toggle();
+  scrim.addEventListener("click", (e: Event) => {
+    // Clicks on dialog contents bubble through the scrim: only a click on
+    // the backdrop itself closes.
+    if (!e || e.target === scrim) setOpen(false);
+  });
+  dialog.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      setOpen(false);
+      return;
     }
-  };
-  head.addEventListener("click", toggle);
-  head.addEventListener("keydown", onKey);
-  foot.addEventListener("click", toggle);
-  foot.addEventListener("keydown", onKey);
+    if (e.key !== "Tab") return;
+    const items = focusables();
+    if (items.length === 0) return;
+    const first = items[0] as HTMLElement;
+    const last = items[items.length - 1] as HTMLElement;
+    const ae = document.activeElement as HTMLElement | null;
+    if (e.shiftKey && ae === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && ae === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
 
   const markStorageSent = commitOnEnter(storageInput, (v) => opts.update({ storageCapGb: v }));
 
@@ -991,5 +1104,18 @@ export function createSettings(
     syncAir3dRows();
   }
 
-  return { setStats, setRegions, setRegionArmed, setRegionActivity, setSatelliteDate, setGlobe, setAir3dChecked, feedRates: feedGroup };
+  return {
+    setStats,
+    setRegions,
+    setRegionArmed,
+    setRegionActivity,
+    setSatelliteDate,
+    setGlobe,
+    setAir3dChecked,
+    feedRates: feedGroup,
+    open: () => setOpen(true),
+    close: () => setOpen(false),
+    toggle: () => setOpen(!opened),
+    isOpen: () => opened,
+  };
 }

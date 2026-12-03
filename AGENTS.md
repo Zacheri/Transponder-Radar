@@ -10,7 +10,8 @@ Local, single-user web app: live world map of **aircraft** (OpenSky ADS-B) and
 **vessels** (aisstream.io AIS) on a dark MapLibre GL map, with per-kind icons,
 click-to-open detail panel (FAA type/year/owner for US-registered aircraft),
 model-driven aircraft shape-family icons (see Aircraft icons below),
-kind filter drawer, live aircraft poll-rate slider, timeline rewind, a status
+kind filter drawer, a tabbed settings modal opened from the control-row
+gear, live aircraft poll-rate slider, timeline rewind, a status
 HUD, a live traffic monitor panel, a globe/flat projection toggle, a
 globe-only 3D aircraft altitude view, and user-drawn ADS-B/AIS map
 sections.
@@ -122,8 +123,8 @@ commit it; delete it to reset all cached data.
   opacity; forced 100 without a working carto key). Basemap swaps anchor the
   raster BELOW the whole overlay chain (first present of flight-trail →
   hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring
-  at craft-icons lands the raster ABOVE the overlays. Settings "Map display"
-  group owns the select/date/blend controls.
+  at craft-icons lands the raster ABOVE the overlays. Settings modal (Map
+  tab) owns the select/date/blend controls.
 - Raster styles have **no glyphs** — text layers need an external `glyphs`
   URL. We use `https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf`
   with font `Noto Sans Regular` (verified served by both demotiles and
@@ -370,8 +371,8 @@ into the radar DOWN series via `traffic.report`, and macOS device-wide series
 come from `netstat -ib` (en* extended rows, 1 Hz) + `nettop` (top-5 processes
 by delta bytes, 5 s). Totals persist per UTC day (`data/traffic/day.json`,
 30-day `history.json`); failures on non-mac/restricted hosts degrade to
-`device`/`top` = null with the radar series unaffected. The panel docks left
-of the settings drawer (`left: 284px`), collapsed state persisted under
+`device`/`top` = null with the radar series unaffected. The panel docks at
+`left: 284px` (where the retired settings drawer drew), collapsed state persisted under
 `radar.trafficPanel`; the collapsed header shows condensed live rates
 (`u:1.5 KB/s d:2.3 MB/s`, device-preferred, tooltip names the source) — so
 the watch spans the whole panel life: `traffic.watch true` fires at panel
@@ -396,7 +397,7 @@ Counting caveats (verified Nov 2026):
 
 ## 3D aircraft view — wave 15 (`src/map/air3d.ts`, `src/map/air3d-wiring.ts`, `src/data/air3d-cfg.ts`)
 
-Globe-only altitude view. Settings → Display: "3D altitude view" checkbox
+Globe-only altitude view. Settings modal (Map tab): "3D altitude view" checkbox
 (`radar.air3d`, default **off**) + exaggeration (`radar.air3dExag`: "auto"
 — zoom-driven, ≈40 px at FL350, clamped [1,20] — or manual 1–20). While on,
 the custom layer `air-3d` (renderingMode `"3d"`, anchored
@@ -560,7 +561,12 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `icons-catalog.ts` (catalog page HTML + gap list).
 - `src/` — `main.ts` (top-level await; wiring, rewind mode, info cache,
   map controls — custom horizontal top-right `createMapControls` IControl
-  (zoom ±/compass/globe toggle, `src/map/controls.ts`): projection lives in
+  (zoom ±/compass/globe toggle/settings gear, `src/map/controls.ts`; the
+  gear opens/closes the tabbed settings modal — `createMap(
+  container, onSettings)` threads the opener, `controls.setSettingsOpen`
+  mirrors aria-pressed back from the modal's `onVisibility` hook, and the
+  control row's z-index 30 rides above the modal scrim (20) so the gear
+  stays clickable; a gear press `stopPropagation`s on pointerdown): projection lives in
   the inline Carto style at creation (`radar.projection`,
   `src/data/projection-cfg.ts`, default globe); toggle = guarded
   `map.setProjection({type})` in-place morph (v5.24.1 — see gotchas);
@@ -583,7 +589,8 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   harvest started on first open; smooth motion — restores `radar.motion` at boot, `refresh()`
   passes the `motion` opt only while `motionOn && !replay.rewound` (playback
   frames never do), a 200 ms repaint tick (`startMotionTick`) armed/disposed
-  around rewind via `syncMotionTick` at every gate flip, drawer toggle flips
+  around rewind via `syncMotionTick` at every gate flip, the Motion
+  checkbox flips
   the flag + persists + rebuilds immediately; 3D altitude view (wave 15) —
   restores `radar.air3d`/`radar.air3dExag` at boot, re-runs `applyAir3d`
   on every style build + `projectiontransition`, feeds the layer from both
@@ -648,19 +655,31 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   the HUD adds an aiscast fill credit line under the
   pill (`AIS fill: ≤3 attributions joined " · " (+N)`, or `AIS fill: waiting`
   while connected with none seen yet; visible only while
-  `secondary.enabled && connected`); the settings drawer has an "AIS fill"
-  home-tile park/clear control (posts `settings.update {homeRegion}`) and a
-  "Smooth motion" checkbox (Display group → `opts.setMotion`) + the wave 15
+  `secondary.enabled && connected`); `settings.ts` = the tabbed settings
+  MODAL (replaced the right-docked drawer 2026-12-03): scrim + centered
+  role=dialog (max 720px / 80vh), opened/closed by the control-row gear,
+  Escape, a scrim click, or ×; focus moves in on open and back to the gear
+  on close, Tab is trapped, arrow keys traverse the tablist; tabs Map ·
+  Feeds · Boost · Sections · Data (role=tab/tabpanel, selection persisted
+  to `radar.settingsTab`, corrupt/absent → Map); panes are display:none
+  when inactive — never lazy-created — so `setStats`/`setRegions` keep
+  landing while a tab or the whole modal is closed; Feeds hosts the
+  `createFeedRate` sliders via the `feedRates` element (main appends them);
+  the Sections tab has the "AIS fill" home-tile park/clear control (posts
+  `settings.update {homeRegion}`); the Map tab holds the "Map display"
+  group, the "Smooth motion" checkbox (→ `opts.setMotion`) + the wave 15
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
   `opts.setAir3d`/`setAir3dExag` — all disabled with the hint on mercator,
-  the exaggeration pair also while 3D is off); the park
+  the exaggeration pair also while 3D is off); the Data tab owns storage/
+  RAM caps, pins and the usage lines; the park
   button renders disabled as "Needs AISCAST_API_KEY" while status
   `secondary.enabled === false` — server-sourced truth re-applied on every
   `setStats`, legacy frames without the field treated as enabled; the
-  "Traffic boost" group (wave 12: Auto hot zones enable, Form-when-≥N
-  2–10, Auto poll rate 10–120 s, Stand-down select 0/1/2 — the latter
-  three disabled while auto is off) sits above the "Map sections" group,
-  which arms rectangle drawing per kind (+ ADS-B area / + AIS area,
+  Boost tab carries the "Traffic boost" group (wave 12: Auto hot zones
+  enable, Form-when-≥N 2–10, Auto poll rate 10–120 s, Stand-down select
+  0/1/2 — the latter three disabled while auto is off), and the Sections
+  tab's "Map sections" group
+  arms rectangle drawing per kind (+ ADS-B area / + AIS area,
   `aria-pressed`) and lists regions as chip+label+size rows — row click
   removes, and ADS-B rows carry a chevron (never on AIS rows) revealing the
   per-section boost editor (enable, activation kinds, rate, `~X cr/day`
@@ -746,6 +765,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1585 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1633 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.

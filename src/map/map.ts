@@ -6,7 +6,7 @@ import {
   resolveBasemap,
   satelliteStyle,
 } from "./basemap.js";
-import { applyStoredProjection, createMapControls } from "./controls.js";
+import { applyStoredProjection, createMapControls, type MapControlRow } from "./controls.js";
 import { loadSatelliteBlend, loadSatelliteDate } from "../data/basemap-cfg.js";
 import type { BasemapChoice } from "../data/basemap-cfg.js";
 import { loadProjection } from "../data/projection-cfg.js";
@@ -19,7 +19,8 @@ import { loadProjection } from "../data/projection-cfg.js";
  */
 export async function createMap(
   container: HTMLElement,
-): Promise<{ map: maplibregl.Map; basemap: BasemapChoice }> {
+  onSettings?: () => void,
+): Promise<{ map: maplibregl.Map; basemap: BasemapChoice; controls: MapControlRow }> {
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
   // inconclusive probes (offline reloads keep using the tile cache).
@@ -60,8 +61,9 @@ export async function createMap(
     zoom: 1.5,
     attributionControl: false,
   });
-  map.addControl(createMapControls(), "top-right");
+  const controls = createMapControls(localStorage, onSettings);
+  map.addControl(controls, "top-right");
   map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
   if (!inline) applyStoredProjection(map, localStorage);
-  return { map, basemap: choice };
+  return { map, basemap: choice, controls };
 }
