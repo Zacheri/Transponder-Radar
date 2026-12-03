@@ -15,5 +15,5 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["shared", "server", "src", "test"]
+  "include": ["shared", "server", "src", "test", "scripts/browser-verify"]
 }

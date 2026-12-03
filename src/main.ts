@@ -75,6 +75,10 @@ if (!container) throw new Error("#map missing");
 
 const boot = await createMap(container);
 const map = boot.map;
+// Browser-verify harness hook (scripts/browser-verify): dev builds expose the
+// live map so cases can drive the shipped wiring headlessly. Dropped from
+// production builds by the DEV guard.
+if (import.meta.env.DEV) (globalThis as { __radarMap?: unknown }).__radarMap = map;
 // Map display (spec 2026-11-30 §C): main owns the persisted basemap/date/
 // blend trio; the drawer only edits. The resolved boot choice is the only
 // carto-availability signal there is (no status field): an openfreemap boot
