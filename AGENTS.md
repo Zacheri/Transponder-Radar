@@ -420,7 +420,10 @@ testing is CPU: `queryRenderedFeatures` is blind to custom layers, so each
 frame projects the craft through a JS mirror of the shader prelude math
 into a live mark-sweep cache (pure-globe only — during the ~300 ms
 globe↔flat morph drawn positions blend, so picks can transiently diverge;
-accepted), and click/hover route through the 3D pick ahead of the flat
+accepted). Draw order inside the layer: leader lines write NO depth
+(depth-test only, mask restored even on a throwing draw), icons draw last
+— icons always sit atop the lines, and globe/wall occlusion is unaffected.
+Click/hover route through the 3D pick ahead of the flat
 query. A throwing `render()` self-disables with one `console.warn`: flat
 icons restore immediately, the checkbox mirrors reality, nothing persists —
 `radar.air3d` keeps the ON wish (settings = wish, restore = reality; a

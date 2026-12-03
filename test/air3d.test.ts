@@ -446,6 +446,9 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
       calls.push({ op: "drawArrays", args });
       if (opts.drawThrows) throw opts.drawThrows;
     },
+    depthMask: rec("depthMask"),
+    enable: rec("enable"),
+    disable: rec("disable"),
     lineWidth: rec("lineWidth"),
     deleteProgram: rec("deleteProgram"),
     deleteBuffer: rec("deleteBuffer"),
@@ -750,5 +753,37 @@ describe("createAir3dLayer — GL stub", () => {
     const ops = gl.calls.length;
     layer.dispose();
     expect(gl.calls.length).toBe(ops);
+  });
+});
+
+describe("draw order: icons atop leader lines (user ruling 2026-12-02)", () => {
+  it("leader lines depth-test but never write depth, restored before the icon draw", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+
+    const ops = gl.calls.map((c) => c.op);
+    const lineDraw = ops.indexOf("drawArrays"); // LINES is the first draw
+    const quadDraw = ops.indexOf("drawArrays", ops.indexOf("useProgram", lineDraw) + 1);
+    expect(gl.calls[lineDraw].args[0]).toBe(gl.LINES);
+    expect(gl.calls[quadDraw].args[0]).toBe(gl.TRIANGLES);
+    const masks = gl.calls.filter((c) => c.op === "depthMask");
+    expect(masks.map((m) => m.args[0])).toEqual([false, true]);
+    expect(ops.indexOf("depthMask")).toBeLessThan(lineDraw); // off BEFORE any line writes
+    expect(ops.lastIndexOf("depthMask")).toBeLessThan(quadDraw); // restored BEFORE icons
+    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(lineDraw);
+  });
+
+  it("a throwing line draw still restores the depth mask (painter cache desync guard)", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl({ drawThrows: new Error("boom") });
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never); // swallows (R5)
+    const masks = gl.calls.filter((c) => c.op === "depthMask");
+    expect(masks.length).toBeGreaterThanOrEqual(2);
+    expect(masks[masks.length - 1].args[0]).toBe(true);
   });
 });

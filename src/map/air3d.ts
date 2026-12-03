@@ -696,11 +696,24 @@ export function createAir3dLayer(deps: {
     g.activeTexture(GL.TEXTURE0);
     g.bindTexture(GL.TEXTURE_2D, texture);
 
-    g.useProgram(pair.line.program);
-    bindProjection(pair.line, pd);
-    g.lineWidth(1.5);
-    g.bindVertexArray(vaos.get("line") ?? null);
-    if (lineCount > 0) g.drawArrays(GL.LINES, 0, lineCount);
+    // Icons atop leader lines (user ruling 2026-12-02): under the painter's
+    // 3D depth the leader lines would WRITE depth, so every icon drawn
+    // after a nearer line fails LEQUAL and gets cut by the line — own-
+    // endpoint speckle and foreground lines slicing background silhouettes.
+    // Lines still depth-TEST (the globe prepass and walls keep occluding
+    // them); they just never occlude the icons. The mask is restored even
+    // when the draw throws — the painter caches depth state, so a leaked
+    // false would silently disable depth for every later layer.
+    g.depthMask(false);
+    try {
+      g.useProgram(pair.line.program);
+      bindProjection(pair.line, pd);
+      g.lineWidth(1.5);
+      g.bindVertexArray(vaos.get("line") ?? null);
+      if (lineCount > 0) g.drawArrays(GL.LINES, 0, lineCount);
+    } finally {
+      g.depthMask(true);
+    }
 
     g.useProgram(pair.quad.program);
     bindProjection(pair.quad, pd);
