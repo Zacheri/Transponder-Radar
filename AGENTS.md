@@ -10,8 +10,8 @@ Local, single-user web app: live world map of **aircraft** (OpenSky ADS-B) and
 **vessels** (aisstream.io AIS) on a dark MapLibre GL map, with per-kind icons,
 click-to-open detail panel (FAA type/year/owner for US-registered aircraft),
 model-driven aircraft shape-family icons (see Aircraft icons below),
-kind filter drawer, a tabbed settings modal opened from the control-row
-gear, live aircraft poll-rate slider, timeline rewind, a status
+a tabbed settings modal (incl. the kind filters) opened from the
+control-row gear, live aircraft poll-rate slider, timeline rewind, a status
 HUD, a live traffic monitor panel, a globe/flat projection toggle, a
 globe-only 3D aircraft altitude view, and user-drawn ADS-B/AIS map
 sections.
@@ -372,7 +372,7 @@ come from `netstat -ib` (en* extended rows, 1 Hz) + `nettop` (top-5 processes
 by delta bytes, 5 s). Totals persist per UTC day (`data/traffic/day.json`,
 30-day `history.json`); failures on non-mac/restricted hosts degrade to
 `device`/`top` = null with the radar series unaffected. The panel docks at
-`left: 284px` (where the retired settings drawer drew), collapsed state persisted under
+the right edge (`right: 12px; top: 56px` — where the retired settings drawer drew), collapsed state persisted under
 `radar.trafficPanel`; the collapsed header shows condensed live rates
 (`u:1.5 KB/s d:2.3 MB/s`, device-preferred, tooltip names the source) — so
 the watch spans the whole panel life: `traffic.watch true` fires at panel
@@ -635,7 +635,7 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `traffic.report`), `ui/` (panel (FAA info
   rows; air: dep/arr route chips `IATA · city` → fly-to + dest marker,
   trail refresh button, R2 budget note, ETA row (`ETA ~HH:MM` local, from
-  `etaMs` when airborne + speed + dest coords)), filters (+ the "Boost zones"
+  `etaMs` when airborne + speed + dest coords)), filters (CHROMELESS — hosted by the settings modal Filters tab; + the "Boost zones"
   section: auto-tracker air-kind checkboxes tinted via the color api — the
   10–120 s slider moved to Settings in wave 12; emits kinds merged onto
   `getLive()` so the live auto block is never clobbered;
@@ -659,9 +659,12 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   MODAL (replaced the right-docked drawer 2026-12-03): scrim + centered
   role=dialog (max 720px / 80vh), opened/closed by the control-row gear,
   Escape, a scrim click, or ×; focus moves in on open and back to the gear
-  on close, Tab is trapped, arrow keys traverse the tablist; tabs Map ·
+  on close, Tab is trapped, arrow keys traverse the tablist; tabs Map · Filters ·
   Feeds · Boost · Sections · Data (role=tab/tabpanel, selection persisted
-  to `radar.settingsTab`, corrupt/absent → Map); panes are display:none
+  to `radar.settingsTab`, corrupt/absent → Map); the Filters pane IS
+  `api.filtersHost` — main mounts the CHROMELESS `createFilters` there
+  (no drawer shell/collapse state since 2026-12-03; `radar.drawerCollapsed`
+  is dead), panes are display:none
   when inactive — never lazy-created — so `setStats`/`setRegions` keep
   landing while a tab or the whole modal is closed; Feeds hosts the
   `createFeedRate` sliders via the `feedRates` element (main appends them);
@@ -765,6 +768,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1633 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1635 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
