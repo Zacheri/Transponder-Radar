@@ -63,6 +63,33 @@ export type ImageLike = {
   data?: Uint8Array | Uint8ClampedArray;
 };
 
+/**
+ * What map.getImage() can hand back. The BROWSER never returns a bare
+ * ImageLike: Style#addImage wraps every registration in a StyleImage entry
+ * ({data: raster with dims, pixelRatio, version, userImage: <registered
+ * object>}) and getImage returns that entry — no top-level width/height
+ * (bundle-verified 5.24.1). Treating only the raw shape as valid silently
+ * emptied the atlas in the browser (planes vanished, leader lines stayed).
+ */
+export type MaybeImage = {
+  width?: number;
+  height?: number;
+  data?: unknown;
+  userImage?: MaybeImage | null;
+} | null | undefined;
+
+/** Resolve any known map.getImage() shape to pixel-addressable dimensions,
+ * or null when nothing resolvable is there (honest drop, never guess). */
+export function resolveImageLike(img: MaybeImage): ImageLike | null {
+  if (!img) return null;
+  if ((img.width ?? 0) > 0 && (img.height ?? 0) > 0) return img as ImageLike;
+  const u = img.userImage;
+  if (u && (u.width ?? 0) > 0 && (u.height ?? 0) > 0) return u as ImageLike;
+  const d = img.data as MaybeImage;
+  if (d && typeof d === "object" && (d.width ?? 0) > 0 && (d.height ?? 0) > 0) return d as ImageLike;
+  return null;
+}
+
 export type AtlasCellUv = { x: number; y: number; w: number; h: number };
 
 /** One packed atlas cell in PIXELS (placement + size, for texSubImage2D). */
@@ -95,11 +122,11 @@ const ATLAS_GAP = 1;
  */
 export function layoutAtlas(
   names: readonly string[],
-  getImage: (name: string) => ImageLike | undefined | null,
+  getImage: (name: string) => MaybeImage,
 ): AtlasLayout {
   const cells: { name: string; pw: number; ph: number; source: ImageLike }[] = [];
   for (const name of new Set(names)) {
-    const img = getImage(name);
+    const img = resolveImageLike(getImage(name));
     if (img && img.width > 0 && img.height > 0) {
       cells.push({ name, pw: img.width, ph: img.height, source: img });
     }
@@ -368,7 +395,7 @@ export function hitTestAir3d(
 
 /** The map surface the layer touches (maplibre Map satisfies it). */
 export type Air3dMap = {
-  getImage(name: string): ImageLike | undefined;
+  getImage(name: string): MaybeImage;
   transform?: { clipSpaceToPixelsMatrix?: ArrayLike<number> } & Record<string, unknown>;
 };
 
@@ -489,6 +516,7 @@ export function createAir3dLayer(deps: {
   let atlasMissing: ReadonlySet<string> = new Set();
   let atlasCheckNeeded = false;
   let atlasDirty = true; // buffers' UVs depend on the atlas
+  let emptyWarned = false;
 
   // Per-variant program cache (R1: morphs flip variantName; every pair is
   // compiled at its variant's first render, never re-shaded after).
@@ -636,13 +664,23 @@ export function createAir3dLayer(deps: {
     if (layout && same) {
       // Retry only once a missing name has actually registered (cheap probe;
       // registration has no event — the settled seam does).
-      const stillMissing = new Set([...atlasMissing].filter((n) => !map!.getImage(n)));
+      const stillMissing = new Set([...atlasMissing].filter((n) => !resolveImageLike(map!.getImage(n))));
       if (stillMissing.size === atlasMissing.size) return;
     }
     layout = layoutAtlas([...referenced], (n) => map!.getImage(n));
     atlasAttempted = referenced;
     atlasMissing = new Set([...referenced].filter((n) => !layout!.uv.has(n)));
     atlasDirty = true;
+    // Silent degradation is banned: nothing resolving is a contract break,
+    // say it once (the browser once lost every silhouette this way quietly).
+    if (referenced.size > 0 && layout.images.length === 0) {
+      if (!emptyWarned) {
+        emptyWarned = true;
+        console.warn(`air3d: icon atlas resolved no rasters for ${referenced.size} icon names — silhouettes hidden`);
+      }
+    } else {
+      emptyWarned = false;
+    }
     uploadAtlas();
   }
 

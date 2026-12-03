@@ -787,3 +787,54 @@ describe("draw order: icons atop leader lines (user ruling 2026-12-02)", () => {
     expect(masks[masks.length - 1].args[0]).toBe(true);
   });
 });
+
+describe("maplibre getImage() wrapper shapes (browser contract — the planes-gone bug)", () => {
+  // Bundle-verified (5.24.1 dist): Style#addImage stores a StyleImage entry —
+  // {data: raster with dims, pixelRatio, version, userImage: <registered
+  // object>} — and map.getImage returns THAT entry: no top-level width/height.
+  const styleImage = (base: ReturnType<typeof raster>) => ({
+    data: { width: base.width, height: base.height, data: base.data },
+    pixelRatio: 2,
+    version: 1,
+    userImage: base,
+  });
+
+  it("layoutAtlas places browser-form entries (userImage/raster resolution)", () => {
+    const images: Record<string, unknown> = { w: styleImage(raster(96)) };
+    const atlas = layoutAtlas(["w"], (n) => images[n] as never);
+    expect(atlas.uv.has("w")).toBe(true);
+    expect(atlas.images[0].width).toBe(96);
+  });
+
+  it("an entry with no pixels and no raster still drops honestly", () => {
+    const atlas = layoutAtlas(["bad"], () => ({ pixelRatio: 1, data: undefined }) as never);
+    expect(atlas.uv.size).toBe(0);
+  });
+
+  it("the engine draws quads from browser-form entries (regression: planes vanished, lines stayed)", () => {
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    const raw: Record<string, ReturnType<typeof raster>> = twoIcons;
+    const map = fakeMap({});
+    map.getImage = (n: string) => (raw[n] ? (styleImage(raw[n]) as never) : undefined);
+    layer.onAdd(map as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const quads = gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.TRIANGLES);
+    expect(quads.length).toBe(1);
+    expect(quads[0].args[2]).toBeGreaterThan(0);
+    expect(gl.count("texSubImage2D")).toBeGreaterThan(0); // real pixels uploaded
+  });
+
+  it("an empty atlas warns exactly once while refs stay unresolvable (never silent)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap({}) as never, gl as never);
+    setCraftTwo(layer);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes("atlas")).length).toBe(1);
+    warn.mockRestore();
+  });
+});
