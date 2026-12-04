@@ -27,7 +27,7 @@ sections.
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
 | `npm run icons:setup` | One-shot icon pack download into `data/icons/` (deliberate pre-warm on good Wi‑Fi; normally automatic at first start) |
 | `npm run icons:repin` | Re-pin pw/rk to upstream `main` + fresh re-download + name-set diff (deliberate dev action, never automatic) |
-| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): cases `air3d` (real GL render of the 3D layer, readPixels evidence), `app` (boots the app, drives the real projection toggle under churn), `texture` (getImage/uniform/upload contracts), `projection` (advisory). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
+| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels), `app` (boots the app; gear/modal, projection toggle under churn), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `texture` (getImage/uniform contracts); advisory `projection`. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
 
 `npm run lint` is broken repo-wide (pre-existing: no eslint config). It is NOT
 part of the gate.
@@ -120,7 +120,13 @@ commit it; delete it to reset all cached data.
   short-circuit the sticky probe; changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (<100 stacks carto beneath at that raster
-  opacity; forced 100 without a working carto key). Basemap swaps anchor the
+  opacity; forced 100 without a working carto key). Boot seed: GIBS publishes its newest UTC
+  days as a UNIFORM all-black placeholder composite (byte-identical tiles;
+  404→502 while mid-composite) — `resolveSatelliteDate` walks back to the
+  newest NON-uniform day via the LOCAL tile route (z2 probes; never NASA
+  from the browser, R10), seeding only when no date was explicitly stored
+  (a deliberate pick, even a black day, is honored verbatim).
+  Basemap swaps anchor the
   raster BELOW the whole overlay chain (first present of flight-trail →
   hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring
   at craft-icons lands the raster ABOVE the overlays. Settings modal (Map
@@ -399,7 +405,14 @@ Counting caveats (verified Nov 2026):
 
 Globe-only altitude view. Settings modal (Map tab): "3D altitude view" checkbox
 (`radar.air3d`, default **off**) + exaggeration (`radar.air3dExag`: "auto"
-— zoom-driven, ≈40 px at FL350, clamped [1,20] — or manual 1–20). While on,
+— zoom-driven, ≈40 px at FL350, clamped [1,20] — or manual 1–20). Icon
+screen size tracks the 2D icon-size curve via a per-craft
+`cameraMetersPerPx()` measured through the shader's own projection (baking
+nominal world-span meters drew 2.4–3.8× too large — the perspective globe
+does not render at the nominal span); the whole pass draws depth-WRITE-OFF/
+test-ON (coplanar quads Z-fight otherwise; disabling the TEST instead drops
+far-side craft through the globe); bank/pitch ride EMA smoothers (α0.3) —
+raw per-frame Δheading/vertical-rate flicker with ADS-B noise. While on,
 the custom layer `air-3d` (renderingMode `"3d"`, anchored
 `addLayer(air3d, "craft-icons")`) draws air craft as altitude-placed
 silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
@@ -768,6 +781,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
   watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
   monitor).
-- `test/` — 68 files, 1635 tests. Node-environment Vitest; browser-only code
+- `test/` — 68 files, 1651 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
