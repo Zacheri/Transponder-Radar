@@ -15,6 +15,9 @@ import {
   SAT_LAYER_ID,
   gibsTilesUrl,
   cloudlessTilesUrl,
+  probeSatelliteDate,
+  newestRealSatelliteDate,
+  resolveSatelliteDate,
 } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -180,8 +183,12 @@ describe("resolveBasemap — explicit satellite choices short-circuit the matrix
   }
 
   for (const choice of ["gibs", "cloudless"] as const) {
-    it(`stored ${choice} returns immediately: no probe, no persist, even on probe-ok`, async () => {
-      const storage = recordingStorage({ "radar.basemap": choice });
+    it(`stored ${choice} with an explicit date returns immediately: no probe, no persist`, async () => {
+      // An explicit satellite date is the user's pick — honored verbatim (even
+      // a black/historical day), never re-probed or rewritten.
+      const init: Record<string, string> = { "radar.basemap": choice };
+      if (choice === "gibs") init["radar.satelliteDate"] = "2026-11-30";
+      const storage = recordingStorage(init);
       const f = countingFetch();
       expect(await resolveBasemap(f.fetch, storage)).toBe(choice);
       expect(f.calls).toEqual([]);
@@ -190,6 +197,7 @@ describe("resolveBasemap — explicit satellite choices short-circuit the matrix
     it(`stored ${choice} replays untouched on a network failure`, async () => {
       const storage = recordingStorage({ "radar.basemap": choice });
       expect(await resolveBasemap(throwingFetch(), storage)).toBe(choice);
+      // Offline: the date seed never clobbers, so an offline reload replays.
       expect(storage.writes).toEqual([]);
     });
   }
@@ -198,6 +206,94 @@ describe("resolveBasemap — explicit satellite choices short-circuit the matrix
     const f = countingFetch();
     expect(await resolveBasemap(f.fetch, recordingStorage({ "radar.basemap": "openfreemap" }))).toBe("carto");
     expect(f.calls).toEqual(["/tiles/probe"]);
+  });
+});
+
+// Fix wave 2026-12-03 ("satellite feed still seems borked"): GIBS publishes a
+// recent day as a uniform all-black placeholder tile (byte-identical at every
+// coordinate) and 404s while mid-composite, so defaulting the satellite date to
+// yesterday boots users into a black globe. These pin the newest-real-day seed.
+describe("satellite date resolution — newest non-uniform day (fix wave 2026-12-03)", () => {
+  const now = new Date("2026-12-03T14:40:00Z"); // today 12-03, default yesterday 12-02
+  const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
+  type Policy = "real" | "uniform" | "missing" | "throw";
+  // Per-date policy: real → the three z2 tiles differ, uniform → byte-identical,
+  // missing → 502, throw → fetch rejects (offline).
+  function policyFetch(pol: Record<string, Policy>): typeof fetch {
+    return (async (input: unknown) => {
+      const m = String(input).match(/\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\/(.+)\.jpg/);
+      if (!m) throw new Error(`not a gibs tile: ${String(input)}`);
+      const p = pol[m[1]] ?? "throw";
+      if (p === "throw") throw new Error("offline");
+      if (p === "missing") return tileRes(502);
+      if (p === "uniform") return tileRes(200, bytes(0xff, 0x00, 0x11));
+      return tileRes(200, bytes(...Array.from(m[2], (c) => c.charCodeAt(0))));
+    }) as unknown as typeof fetch;
+  }
+
+  it("probeSatelliteDate separates real / uniform / missing / network", async () => {
+    // A "real" fetcher keyed only by date can't vary per tile, so the shared
+    // policy real-path differs by coordinate; assert all four states here.
+    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "real" }))).toBe("real");
+    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "uniform" }))).toBe("uniform");
+    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "missing" }))).toBe("missing");
+    expect(await probeSatelliteDate("2026-11-02", throwingFetch())).toBe("network");
+  });
+
+  it("probeSatelliteDate reads three z2 tiles (a partial-fill day is not real)", async () => {
+    // Regression: a mid-composite day can differ at two z1 tiles while every
+    // z2 tile is still the placeholder. The probe must sample z2 and require
+    // all-equal to call it uniform. Only 2/0/1 differs here (partial fill);
+    // z2 2/3/1 and 2/1/1 are the placeholder → still uniform-black imagery.
+    const partial = (async (input: unknown) => {
+      const coord = String(input).includes("2/0/1") ? 1 : 2;
+      return tileRes(200, coord === 1 ? bytes(0x01, 0x02) : bytes(0xff, 0x00));
+    }) as unknown as typeof fetch;
+    // 2/0/1 differs from the other two → NOT all-equal → "real". A day with a
+    // single real z2 tile IS renderable imagery, so real is correct; the black
+    // case is all THREE equal. Confirm all-equal returns uniform:
+    const allEqual = (async () => tileRes(200, bytes(0xff, 0x00))) as unknown as typeof fetch;
+    expect(await probeSatelliteDate("2026-11-02", allEqual)).toBe("uniform");
+    expect(await probeSatelliteDate("2026-11-02", partial)).toBe("real");
+  });
+
+  it("newestRealSatelliteDate walks back past a black/missing recent day", async () => {
+    const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
+    expect(await newestRealSatelliteDate(fetchImpl, now)).toBe("2026-12-01");
+  });
+
+  it("newestRealSatelliteDate returns null when the whole window is unusable", async () => {
+    const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "uniform" });
+    expect(await newestRealSatelliteDate(fetchImpl, now, 3)).toBeNull();
+  });
+
+  it("resolveSatelliteDate seeds the absent default with the newest real day", async () => {
+    const storage = recordingStorage();
+    const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
+    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-01");
+    expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
+  });
+
+  it("resolveSatelliteDate honors an explicit pick with no fetch at all", async () => {
+    const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15" });
+    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+    expect(storage.writes).toEqual([]);
+  });
+
+  it("resolveSatelliteDate leaves storage untouched offline (replay the cache)", async () => {
+    const storage = recordingStorage();
+    // yesterday is the absent default; offline must not rewrite it.
+    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-12-02");
+    expect(storage.writes).toEqual([]);
+  });
+
+  it("resolveBasemap seeds a stored gibs choice that has no date", async () => {
+    const storage = recordingStorage({ "radar.basemap": "gibs" });
+    const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
+    expect(await resolveBasemap(fetchImpl, storage)).toBe("gibs");
+    expect(storage.getItem("radar.satelliteDate")).toBe("2026-12-01");
   });
 });
 

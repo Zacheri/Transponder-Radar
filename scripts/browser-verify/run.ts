@@ -4,6 +4,9 @@ import * as air3d from "./cases/air3d";
 import * as app from "./cases/app";
 import * as orient from "./cases/orient";
 import * as projection from "./cases/projection";
+import * as satellite from "./cases/satellite";
+import * as satelliteapp from "./cases/satelliteapp";
+import * as sizeorder from "./cases/sizeorder";
 import * as textureProbe from "./cases/texture-probe";
 
 // Real-browser verification harness. `npm run verify:browser [case...]`
@@ -22,6 +25,11 @@ type VerifyCase = {
   advisory?: boolean;
   // scratch: blank page at the dev origin; app: the real index.html app.
   page?: "scratch" | "app";
+  /** Scratch-page devicePixelRatio (default 1). Retina sizing behavior is
+   * only observable at dpr 2, and size-related cases must pin it there. */
+  dpr?: number;
+  /** Per-case wall clock (default 90 s). Multi-map boot cases need more. */
+  timeoutMs?: number;
   run(page: import("playwright-core").Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }>;
 };
 
@@ -29,18 +37,24 @@ const CASES: VerifyCase[] = [
   air3d as VerifyCase,
   app as VerifyCase,
   orient as VerifyCase,
+  sizeorder as VerifyCase,
+  satellite as VerifyCase,
+  { ...satelliteapp, page: "app" } as VerifyCase,
   textureProbe as VerifyCase,
   { ...projection, advisory: true } as VerifyCase,
 ];
 
 async function runCase(browser: Browser, c: VerifyCase): Promise<boolean> {
   console.log(`\n=== case: ${c.name} — ${c.description}${c.advisory ? " (advisory)" : ""}`);
-  const { page, logs } = c.page === "app" ? await openAppPage(browser) : await openScratchPage(browser);
+  const { page, logs } =
+    c.page === "app" ? await openAppPage(browser) : await openScratchPage(browser, { deviceScaleFactor: c.dpr ?? 1 });
   let pass = true;
   try {
     const { checks } = await Promise.race([
       c.run(page),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`case timed out after 90 s`)), 90_000)),
+      new Promise<never>((_, rej) =>
+        setTimeout(() => rej(new Error(`case timed out after ${(c.timeoutMs ?? 90_000) / 1000} s`)), c.timeoutMs ?? 90_000),
+      ),
     ]);
     for (const check of checks) {
       console.log(`  ${check.pass ? "PASS" : "FAIL"}  ${check.name}${check.detail ? ` — ${check.detail}` : ""}`);

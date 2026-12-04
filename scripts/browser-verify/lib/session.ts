@@ -50,6 +50,77 @@ export async function ensureDevServer(): Promise<{ spawned: ChildProcess | null 
   throw new Error(`vite did not come up on ${origins.join(" or ")}`);
 }
 
+async function healthUp(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(2500) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** The tile cache/API backend on :2001 (vite proxies /tiles and /health to
+ * it) — satellite cases exercise the REAL tile route, so the backend has to
+ * be up, not just vite. Reuses a running server, else spawns one for the
+ * run. */
+export async function ensureApi(): Promise<{ spawned: ChildProcess | null }> {
+  const health = `${DEV_ORIGIN}/health`;
+  if (await healthUp(health)) return { spawned: null };
+  const child = spawn("npm", ["run", "dev:server"], { cwd: process.cwd(), stdio: "ignore" });
+  for (let i = 0; i < 40; i++) {
+    if (await healthUp(health)) return { spawned: child };
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  child.kill("SIGKILL");
+  throw new Error("radar server never answered GET /health");
+}
+
+const sameBytes = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
+  if (a.byteLength !== b.byteLength) return false;
+  const ua = new Uint8Array(a);
+  const ub = new Uint8Array(b);
+  for (let i = 0; i < ua.length; i++) if (ua[i] !== ub[i]) return false;
+  return true;
+};
+
+/**
+ * The newest date (searching backwards from `now`, up to `maxBack` days)
+ * whose GIBS tiles are REAL, through the server's own /tiles route: a
+ * missing/black composite is a 200 whose tiles are byte-identical blobs,
+ * real composites differ per tile. Cases use this so a black upstream day
+ * can never masquerade as a client rendering bug.
+ */
+export async function pickRealGibsDate(
+  base: string,
+  maxBack = 7,
+  now = new Date(),
+): Promise<{ date: string | null; tried: { date: string; state: string }[] }> {
+  const tried: { date: string; state: string }[] = [];
+  for (let back = 1; back <= maxBack; back++) {
+    const d = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
+    const get = async (t: string): Promise<ArrayBuffer | null> => {
+      try {
+        const res = await fetch(`${base}/tiles/gibs/${d}/${t}.jpg`, { signal: AbortSignal.timeout(15000) });
+        return res.ok ? await res.arrayBuffer() : null;
+      } catch {
+        return null;
+      }
+    };
+    const [a, b, c] = await Promise.all([get("2/0/1"), get("2/3/1"), get("2/1/1")]);
+    if (!a || !b || !c) {
+      tried.push({ date: d, state: "missing" });
+      continue;
+    }
+    if (sameBytes(a, b) && sameBytes(a, c)) {
+      tried.push({ date: d, state: "uniform" });
+      continue;
+    }
+    tried.push({ date: d, state: "real" });
+    return { date: d, tried };
+  }
+  return { date: null, tried };
+}
+
 const SCRATCH_HTML = `<!doctype html>
 <html>
   <head><meta charset="utf-8"><title>radar browser-verify</title>
@@ -68,8 +139,14 @@ export async function launchBrowser(): Promise<Browser> {
   });
 }
 
-export async function openScratchPage(browser: Browser): Promise<{ page: Page; logs: PageLog[] }> {
-  const context = await browser.newContext({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 });
+export async function openScratchPage(
+  browser: Browser,
+  opts: { deviceScaleFactor?: number } = {},
+): Promise<{ page: Page; logs: PageLog[] }> {
+  const context = await browser.newContext({
+    viewport: { width: 800, height: 800 },
+    deviceScaleFactor: opts.deviceScaleFactor ?? 1,
+  });
   const page = await context.newPage();
   const logs: PageLog[] = [];
   page.on("console", (m) => logs.push({ level: m.type(), text: m.text() }));

@@ -1,5 +1,14 @@
 import type maplibregl from "maplibre-gl";
-import { loadBasemap, saveBasemap, type BasemapChoice } from "../data/basemap-cfg.js";
+import {
+  loadBasemap,
+  saveBasemap,
+  loadSatelliteDate,
+  saveSatelliteDate,
+  hasStoredSatelliteDate,
+  shiftIsoDate,
+  todayIso,
+  type BasemapChoice,
+} from "../data/basemap-cfg.js";
 import type { StorageLike } from "../data/icon-colors.js";
 
 export const OPENFREEMAP_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
@@ -68,7 +77,17 @@ export async function resolveBasemap(
   storage: StorageLike = localStorage,
 ): Promise<BasemapChoice> {
   const stored = loadBasemap(storage);
-  if (stored === "gibs" || stored === "cloudless") return stored;
+  if (stored === "gibs" || stored === "cloudless") {
+    // Explicit satellite pick, but the DATE may still be the absent default.
+    // GIBS publishes a recent day as a uniform all-black composite for hours
+    // after midnight UTC (the newest complete day is regularly all-black —
+    // proven 2026-12-03), so blindly defaulting to yesterday boots satellite
+    // users into a black globe ("satellite feed still seems borked"). Seed the
+    // newest non-uniform day — only when none was explicitly chosen, so this
+    // never overrides a deliberate pick, and never touches the basemap choice.
+    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage);
+    return stored;
+  }
   const outcome = await probeCarto(fetchImpl);
   const choice: BasemapChoice =
     outcome === "ok"
@@ -78,6 +97,83 @@ export async function resolveBasemap(
         : loadBasemap(storage) ?? "carto";
   if (outcome !== "network") saveBasemap(choice, storage);
   return choice;
+}
+
+// --- Satellite date resolution (fix wave 2026-12-03) ----------------------
+//
+// GIBS's MODIS true-color composite is published per UTC calendar day, but a
+// recent day rides as a UNIFORM all-black placeholder tile (byte-identical at
+// every coordinate) until ingest/fill catches up, and 404s entirely while the
+// day is mid-composite (the server maps that to 502). Only older days carry
+// real imagery. The two-tile byte-compare the Carto probe already uses
+// distinguishes the placeholder the same way. resolveSatelliteDate walks back
+// from the newest complete day to the most recent one that actually has
+// non-uniform tiles, so a satellite boot never lands on a black globe.
+
+export type SatDateProbe = "real" | "uniform" | "missing" | "network";
+
+// Three z2 tiles far apart (same coords the server's own Carto probe uses):
+// real JPEGs of different hemispheres are never byte-identical; the missing-day
+// placeholder is identical at every coordinate. z2, not z1: a mid-composite day
+// can partially fill two z1 tiles while the actual imagery (z2+) is still the
+// uniform placeholder — three z2 tiles all-equal is the robust signature. A
+// 404/502 (missing) is not "network" — network is a failed fetch (server
+// unreachable).
+export async function probeSatelliteDate(
+  date: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SatDateProbe> {
+  const get = async (tile: string): Promise<{ status: number; buf: ArrayBuffer | null } | null> => {
+    try {
+      const res = await fetchImpl(`/tiles/gibs/${date}/${tile}.jpg`);
+      return { status: res.status, buf: res.ok ? await res.arrayBuffer() : null };
+    } catch {
+      return null; // fetch threw → network
+    }
+  };
+  const tiles = await Promise.all([get("2/0/1"), get("2/3/1"), get("2/1/1")]);
+  if (tiles.some((t) => !t)) return "network";
+  const got = tiles as { status: number; buf: ArrayBuffer | null }[];
+  if (got.some((t) => t.status !== 200 || !t.buf)) return "missing";
+  const [a, b, c] = got.map((t) => new Uint8Array(t.buf!));
+  const same = (x: Uint8Array, y: Uint8Array): boolean => {
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  };
+  // Uniform = every tile byte-identical (the placeholder). Any two differing →
+  // real imagery.
+  return same(a, b) && same(a, c) ? "uniform" : "real";
+}
+
+// The newest date with real tiles, at most `maxBack` days old, else null.
+export async function newestRealSatelliteDate(
+  fetchImpl: typeof fetch = fetch,
+  now = new Date(),
+  maxBack = 7,
+): Promise<string | null> {
+  for (let back = 1; back <= maxBack; back++) {
+    const d = shiftIsoDate(todayIso(now), -back, now);
+    if ((await probeSatelliteDate(d, fetchImpl)) === "real") return d;
+  }
+  return null;
+}
+
+// Seeds radar.satelliteDate with the newest real day — but ONLY when the date
+// was never explicitly chosen (the absent default). An explicit pick is honored
+// verbatim (the user may want a specific black/historical day). On network
+// failure it leaves storage untouched, so an offline reload replays the cache.
+// Returns the effective date the boot should render.
+export async function resolveSatelliteDate(
+  fetchImpl: typeof fetch = fetch,
+  storage: StorageLike = localStorage,
+  now = new Date(),
+): Promise<string> {
+  if (hasStoredSatelliteDate(storage)) return loadSatelliteDate(storage, now);
+  const real = await newestRealSatelliteDate(fetchImpl, now);
+  if (!real) return loadSatelliteDate(storage, now); // all-missing or offline: default (yesterday)
+  saveSatelliteDate(real, storage);
+  return real;
 }
 
 // --- Satellite basemaps (wave 14 §B/§C) -----------------------------------

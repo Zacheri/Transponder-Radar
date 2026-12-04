@@ -104,6 +104,18 @@ export function saveSatelliteDate(iso: string, storage: StorageLike): void {
   }
 }
 
+// True only when a valid date was EXPLICITLY stored (not the absent-default
+// yield). The boot resolver honors an explicit pick (even a black day — the
+// user chose it) and only ever seeds a date when none was stored, so it can
+// never fight the settings date control.
+export function hasStoredSatelliteDate(storage: StorageLike): boolean {
+  try {
+    return isValidIsoDate(storage.getItem(DATE_KEY) ?? "");
+  } catch {
+    return false;
+  }
+}
+
 // Satellite blend (radar.satelliteBlend, spec §C): integer percent of
 // satellite over the carto base; default 100 = pure satellite. Non-numeric
 // or absent storage yields the default; finite out-of-range values self-heal
