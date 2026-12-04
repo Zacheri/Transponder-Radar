@@ -421,6 +421,52 @@ describe("data feed", () => {
   });
 });
 
+// Fix wave 2026-12-04: while 3D is live the layer IS the aircraft display,
+// so the kind filter must gate the lifted feed too — a filter edit that only
+// rewrote the (air-hidden) flat filters left every aircraft on screen.
+describe("kind filter gates the lifted feed (2026-12-04 filter regression)", () => {
+  it("setKindFilter's kinds drop hidden-kind craft from the lifted feed", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.setKindFilter(KIND_FILTER, new Set(["commercial"]));
+    wiring.feed(
+      fc(
+        airFeature("a", 0, 0, 1000, { kind: "commercial" }),
+        airFeature("b", 1, 1, 1000, { kind: "general" }),
+        seaFeature("s"),
+      ),
+    );
+    expect(made[0].fed.at(-1)!.map((c: { id: string }) => c.id)).toEqual(["a"]);
+  });
+
+  it("no kinds recorded → everything lifts (boot before any filter edit)", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.feed(fc(airFeature("a", 0, 0, 1000, { kind: "commercial" }), airFeature("c", 2, 2, 900, { kind: "military" })));
+    expect(made[0].fed.at(-1)!.map((c: { id: string }) => c.id)).toEqual(["a", "c"]);
+  });
+
+  it("re-including a kind restores it; later feeds honor the latest set", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.setKindFilter(KIND_FILTER, new Set(["general"]));
+    wiring.feed(fc(airFeature("a", 0, 0, 1000, { kind: "commercial" }), airFeature("b", 1, 1, 1000, { kind: "general" })));
+    expect(made[0].fed.at(-1)!.map((c: { id: string }) => c.id)).toEqual(["b"]);
+    const next = ["all", ["in", ["get", "kind"], ["literal", ["commercial", "general"]]]];
+    wiring.setKindFilter(next, new Set(["commercial", "general"]));
+    wiring.feed(fc(airFeature("a", 0, 0, 1000, { kind: "commercial" }), airFeature("b", 1, 1, 1000, { kind: "general" })));
+    expect(made[0].fed.at(-1)!.map((c: { id: string }) => c.id)).toEqual(["a", "b"]);
+  });
+
+  it("an empty kind set lifts nothing", () => {
+    const { wiring, made } = setup();
+    wiring.apply(true);
+    wiring.setKindFilter([], new Set());
+    wiring.feed(fc(airFeature("a", 0, 0, 1000)));
+    expect(made[0].fed.at(-1)).toEqual([]);
+  });
+});
+
 describe("hit-test routing", () => {
   const projected = new Map<string, ProjectedCraft>([
     ["a", { x: 100, y: 100, altFt: 35000 }],

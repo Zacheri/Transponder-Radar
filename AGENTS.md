@@ -429,6 +429,9 @@ silently in-browser). The flat air subset hides via
 composer of the three layer filters and the single map-side writer — the
 filters drawer forwards every kind-filter edit to `setKindFilter`, and an
 edit during 3D re-composes the hide predicate without ever revealing air;
+the same edit's visible-kind set also gates the 3D **feed** — with the layer
+live it is the aircraft display, and before 2026-12-04 it drew un-filtered
+air whenever any kind was hidden (`setKindFilter(filter, kinds)`);
 labels hide with the icons because ground-anchored air label text under a
 lifted silhouette is a visible artifact — wave 15 final review M-2).
 Altitude is feet end-to-end (geo-preferred,

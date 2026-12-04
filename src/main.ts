@@ -1033,7 +1033,7 @@ filters = createFilters(
     // reveals the hidden air subset — on the labels too (final review M-2:
     // ground-anchored air label text under a lifted silhouette is a visible
     // artifact; the spec's §F rulings predate that, see Shipped deviations).
-    air3d.setKindFilter(f);
+    air3d.setKindFilter(f, v);
   },
   {
     getColor: (k) => effectiveColor(k, iconColorState),

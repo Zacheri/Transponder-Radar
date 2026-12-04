@@ -45,6 +45,220 @@ async function clickAndProbe(page: Page): Promise<ClickProbe> {
   });
 }
 
+// --- Filters → live map (regression 2026-12-04) ----------------------------
+//
+// The chain under test: createFilters onChange (mounted into the settings
+// modal's Filters pane since edccf5b) → main callback → buildIconFilter →
+// air3d-wiring setKindFilter → map.setFilter on all three craft layers →
+// rendered features actually drop. The boot-time filter must be the app's
+// own (run BEFORE the churn probes, which overwrite craft-icons' filter
+// with ["has","kind"]).
+
+type KindSet = { kinds: string[] | null; raw: unknown };
+
+// ["all", ["in", ["get","kind"], ["literal", [...]]], …] — the kinds set as
+// maplibre stores it; null when the shape is unexpected. (Extraction runs
+// Node-side: function declarations inside page.evaluate get tsx's __name
+// keepNames wrapper, which is undefined in page scope.)
+function kindsOf(raw: unknown): string[] | null {
+  const lit = (raw as any)?.[1]?.[2]?.[1];
+  return Array.isArray(lit) ? (lit as string[]) : null;
+}
+
+async function readCraftFilters(page: Page): Promise<{ icons: KindSet; labels: KindSet; sub: KindSet; stored: string | null }> {
+  const raw = await page.evaluate(() => {
+    const map = (globalThis as { __radarMap?: { getFilter: (id: string) => unknown } }).__radarMap;
+    if (!map) throw new Error("__radarMap missing (dev hook)");
+    return {
+      icons: map.getFilter("craft-icons"),
+      labels: map.getFilter("craft-labels"),
+      sub: map.getFilter("craft-sublabels"),
+      stored: localStorage.getItem("radar.visibleKinds"),
+    };
+  });
+  return { icons: { kinds: kindsOf(raw.icons), raw: raw.icons }, labels: { kinds: kindsOf(raw.labels), raw: raw.labels }, sub: { kinds: kindsOf(raw.sub), raw: raw.sub }, stored: raw.stored };
+}
+
+async function renderedCraft(page: Page): Promise<{ total: number; byKind: Record<string, number> }> {
+  return page.evaluate(() => {
+    const map = (globalThis as {
+      __radarMap?: { queryRenderedFeatures: (o?: { layers?: string[] }) => { properties?: { kind?: string } }[] };
+    }).__radarMap;
+    if (!map) throw new Error("__radarMap missing (dev hook)");
+    const feats = map.queryRenderedFeatures({ layers: ["craft-icons"] });
+    const byKind: Record<string, number> = {};
+    for (const f of feats) {
+      const k = f.properties?.kind ?? "?";
+      byKind[k] = (byKind[k] ?? 0) + 1;
+    }
+    return { total: feats.length, byKind };
+  });
+}
+
+// Sample repeatedly and keep the LAST sample: pack-icon registration and
+// source re-renders churn for a few seconds after boot, and a single early
+// sample can read pre-filter tiles.
+async function settledRender(page: Page, samples = 6, gapMs = 700): Promise<{ total: number; byKind: Record<string, number> }> {
+  let last = await renderedCraft(page);
+  for (let i = 0; i < samples; i++) {
+    await page.waitForTimeout(gapMs);
+    last = await renderedCraft(page);
+  }
+  return last;
+}
+
+async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolean; detail: string }[]> {
+  const checks: { name: string; pass: boolean; detail: string }[] = [];
+
+  let ready = true;
+  try {
+    await page.waitForFunction(
+      () => {
+        const map = (globalThis as { __radarMap?: { queryRenderedFeatures: (o?: object) => unknown[] } }).__radarMap;
+        return Boolean(map && map.queryRenderedFeatures({ layers: ["craft-icons"] }).length > 0);
+      },
+      null,
+      { timeout: 45_000 },
+    );
+  } catch {
+    ready = false;
+  }
+  const before = await settledRender(page);
+  const victim = Object.entries(before.byKind).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  checks.push({
+    name: "craft render on the live map (feed + backend reachable)",
+    pass: ready && before.total > 0 && victim !== null,
+    detail: `${before.total} rendered craft (${JSON.stringify(before.byKind)})`,
+  });
+  if (!ready || victim === null) return checks;
+
+  const f0 = await readCraftFilters(page);
+  // Gear → Filters tab → uncheck the victim kind (a DOM click dispatches the
+  // change event exactly like a user click).
+  const toggled = await page.evaluate((kind: string) => {
+    (document.querySelector(".map-control-settings") as HTMLElement).click();
+    (document.querySelector("#settings-tab-filters") as HTMLElement).click();
+    const cb = document.querySelector(`input[type=checkbox][data-kind="${kind}"]`) as HTMLInputElement | null;
+    if (!cb) return { ok: false as const, why: "checkbox missing" };
+    if (cb.checked) cb.click();
+    return { ok: true as const, checkedAfter: cb.checked };
+  }, victim);
+  await page.waitForTimeout(600);
+  const f1 = await readCraftFilters(page);
+  const after = await settledRender(page);
+
+  checks.push({
+    name: "filter change rewrites the live craft filters",
+    pass:
+      toggled.ok === true &&
+      f0.icons.kinds !== null &&
+      f0.icons.kinds.includes(victim) &&
+      f1.icons.kinds !== null &&
+      !f1.icons.kinds.includes(victim) &&
+      f1.icons.kinds.length === f0.icons.kinds.length - 1 &&
+      JSON.stringify(f1.labels.kinds) === JSON.stringify(f1.icons.kinds) &&
+      JSON.stringify(f1.sub.kinds) === JSON.stringify(f1.icons.kinds),
+    detail: `victim=${victim} toggled=${JSON.stringify(toggled)} kinds0=${JSON.stringify(f0.icons.kinds)} kinds1=${JSON.stringify(f1.icons.kinds)}`,
+  });
+  checks.push({
+    name: "un-checked kind's rendered craft drop to zero",
+    pass: (after.byKind[victim] ?? 0) === 0 && after.total < before.total,
+    detail: `${victim}: ${before.byKind[victim] ?? 0} → ${after.byKind[victim] ?? 0}; total ${before.total} → ${after.total}`,
+  });
+
+  // Re-check: the filter (and the craft) come back. Close the modal after.
+  await page.evaluate((kind: string) => {
+    const cb = document.querySelector(`input[type=checkbox][data-kind="${kind}"]`) as HTMLInputElement | null;
+    if (cb && !cb.checked) cb.click();
+    (document.querySelector(".settings-modal") as HTMLElement)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }, victim);
+  await page.waitForTimeout(400);
+  const f2 = await readCraftFilters(page);
+  checks.push({
+    name: "re-checking the kind restores the live filter",
+    pass:
+      f2.icons.kinds !== null &&
+      f0.icons.kinds !== null &&
+      f2.icons.kinds.includes(victim) &&
+      // Set equality: re-checking APPENDS the kind, so the filter's ORDER
+      // legitimately differs from boot; membership is the contract.
+      f2.icons.kinds.length === f0.icons.kinds.length &&
+      f0.icons.kinds.every((k: string) => f2.icons.kinds!.includes(k)),
+    detail: `kinds2=${JSON.stringify(f2.icons.kinds)} stored=${f2.stored}`,
+  });
+
+  // --- 3D posture (the 2026-12-04 regression): with the air-3d layer live,
+  // a kind edit must gate the LIFTED FEED too — the projected craft cache is
+  // the layer's own per-frame record of what it drew.
+  const airKinds = ["commercial", "business", "general", "military"];
+  const airVictim = airKinds
+    .filter((k) => (before.byKind[k] ?? 0) > 0)
+    .sort((a, b) => (before.byKind[b] ?? 0) - (before.byKind[a] ?? 0))[0];
+  const projectedOf = (kind: string) =>
+    page.evaluate((k: string) => {
+      const m = (globalThis as Record<string, any>).__radarMap;
+      const st = m.style ?? m._style;
+      const rec = st?._layers?.["air-3d"];
+      const impl = rec?.implementation ?? rec?._implementation ?? (rec?.render && rec?.getProjected ? rec : null);
+      let projected: number | null = null;
+      try {
+        projected = impl?.getProjected?.()?.size ?? null;
+      } catch {
+        projected = null;
+      }
+      return { projected, impl: Boolean(impl), hasKind: JSON.stringify(m.getFilter("craft-icons")).includes(`"${k}"`) };
+    }, kind);
+  if (airVictim === undefined) {
+    checks.push({
+      name: "kind edits gate the lifted 3D feed",
+      pass: false,
+      detail: "no rendered air craft to lift — cannot exercise the 3D posture",
+    });
+    return checks;
+  }
+  await page.evaluate(() => {
+    (document.querySelector(".map-control-settings") as HTMLElement).click();
+    (document.querySelector("#settings-tab-map") as HTMLElement).click();
+    const box = document.querySelector('input[aria-label="3D altitude view"]') as HTMLInputElement | null;
+    if (box && !box.checked) box.click();
+  });
+  await page.waitForTimeout(2500); // 3D layer boot: create + seed + render frames
+  const d0 = await projectedOf(airVictim);
+  await page.evaluate((kind: string) => {
+    (document.querySelector("#settings-tab-filters") as HTMLElement).click();
+    const cb = document.querySelector(`input[type=checkbox][data-kind="${kind}"]`) as HTMLInputElement | null;
+    if (cb?.checked) cb.click();
+  }, airVictim);
+  await page.waitForTimeout(2500); // feeds keep settling through the edit
+  const d1 = await projectedOf(airVictim);
+  await page.evaluate((kind: string) => {
+    const cb = document.querySelector(`input[type=checkbox][data-kind="${kind}"]`) as HTMLInputElement | null;
+    if (cb && !cb.checked) cb.click();
+  }, airVictim);
+  await page.waitForTimeout(1500); // sample the re-check WHILE 3D is still live
+  const d2 = await projectedOf(airVictim);
+  await page.evaluate(() => {
+    (document.querySelector("#settings-tab-map") as HTMLElement).click();
+    const box = document.querySelector('input[aria-label="3D altitude view"]') as HTMLInputElement | null;
+    if (box?.checked) box.click(); // leave 3D off for the churn probes after
+    (document.querySelector(".settings-modal") as HTMLElement)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await page.waitForTimeout(800);
+  checks.push({
+    name: "kind edits gate the lifted 3D feed",
+    pass:
+      d0.impl &&
+      d0.projected !== null &&
+      d1.projected !== null &&
+      !d1.hasKind &&
+      d1.projected < d0.projected * 0.9 &&
+      d2.projected !== null &&
+      d2.projected > d1.projected * 1.05,
+    detail: `3D layer=${d0.impl} projected ${String(d0.projected)} → ${String(d1.projected)} (un-check ${airVictim}, filter has commercial=${String(d1.hasKind)}) → ${String(d2.projected)} (re-check)`,
+  });
+  return checks;
+}
+
 export async function run(page: Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }> {
   const checks: { name: string; pass: boolean; detail: string }[] = [];
 
@@ -65,6 +279,8 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   await page.waitForSelector(".map-control-projection", { timeout: 10_000 });
   // Let the boot style apply and the first frames settle.
   await page.waitForFunction(() => (globalThis as { __radarMap?: { getProjection: () => unknown } }).__radarMap?.getProjection() != null, null, { timeout: 15_000 });
+
+  checks.push(...(await runFilterChecks(page)));
 
   const p1 = await clickAndProbe(page);
   await page.waitForTimeout(600); // settle the morph

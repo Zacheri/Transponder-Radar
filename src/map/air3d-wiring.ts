@@ -60,8 +60,11 @@ export type Air3dWiring = {
   /** Drop the lifted trail (selection closed). */
   clearTrail(): void;
   /** The desired base filter for the three craft layers (the single writer
-   * forwards it here; the wiring owns the map-side writes). */
-  setKindFilter(filter: unknown): void;
+   * forwards it here; the wiring owns the map-side writes). `kinds`
+   * — the same edit's visible-kind set — additionally gates the lifted feed:
+   * while the 3D layer is live it IS the aircraft display, so hidden kinds
+   * must not draw through it (2026-12-04 filter regression). */
+  setKindFilter(filter: unknown, kinds?: ReadonlySet<string> | null): void;
   /** Live 3D pick at screen px; null when the layer is absent or misses. */
   hitTest(x: number, y: number): string | null;
   active(): boolean;
@@ -95,6 +98,11 @@ export function createAir3dWiring(deps: {
   // kept fresh through kind-filter edits while live (setKindFilter). The
   // bases are captured, never rebuilt — contracts §2.2's single-writer rule.
   const baseFilters = new Map<string, unknown>();
+  // The visible-kind set recorded by the newest kind-filter edit (null =
+  // never recorded → all allowed). It gates the lifted FEED, not just the
+  // layer filters: while the 3D layer is live it draws the air subset the
+  // flat layers hide, and it drew hidden kinds until 2026-12-04.
+  let visibleKinds: ReadonlySet<string> | null = null;
 
   function sync(): void {
     // A full style rebuild (setStyle/reload) drops the custom layer without
@@ -167,6 +175,7 @@ export function createAir3dWiring(deps: {
       for (const f of fc.features) {
         const p = f.properties;
         if (p.domain !== "air") continue;
+        if (visibleKinds !== null && !visibleKinds.has(p.kind)) continue;
         list.push({
           id: p.id,
           lon: f.geometry.coordinates[0],
@@ -195,7 +204,8 @@ export function createAir3dWiring(deps: {
       layer.setTrail([]);
     },
 
-    setKindFilter(filter: unknown): void {
+    setKindFilter(filter: unknown, kinds?: ReadonlySet<string> | null): void {
+      visibleKinds = kinds ?? null;
       for (const id of FILTERED_LAYERS) {
         baseFilters.set(id, filter);
         if (map.getLayer(id) == null) continue;
