@@ -968,15 +968,15 @@ body {
 /* Traffic panel (spec 2026-11-25-traffic-monitor R6): left-docked beside the
    settings drawer (12 + 260 + 12 = 284). Flush bottom alignment comes from
    the collapsed header pins height: 38 to match the drawer-head's computed
-   height — keep both in sync. Docked where the retired settings drawer drew
-   (right edge, under the control row) since the 2026-12-03 modal wave. */
+   height — keep both in sync. Bottom-left dock (above the timeline) since
+   the 2026-12-03 modal wave — the top-right overlaps the craft panel. */
 .traffic-panel {
-  top: 56px;
-  left: auto;
-  right: 12px;
-  bottom: auto;
+  top: auto;
+  left: 12px;
+  right: auto;
+  bottom: 60px;
   width: 260px;
-  max-height: calc(100% - 68px);
+  max-height: calc(100% - 80px);
 }
 .traffic-panel .drawer-head {
   height: 38px;
