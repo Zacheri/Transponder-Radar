@@ -8,7 +8,9 @@ import {
   bankFromTurnRate,
   buildAir3dBuffers,
   buildTrailBuffers,
+  cameraMetersPerPx,
   createAir3dLayer,
+  createPitchSmoother,
   createTurnTracker,
   flightPathAngle,
   hitTestAir3d,
@@ -353,6 +355,35 @@ describe("projectCraftToScreen", () => {
   it("clamps mercator latitude like MercatorCoordinate does", () => {
     const p = projectCraftToScreen(craft({ lat: 89 }), 1, true, MAIN, C2P)!;
     expect(Number.isFinite(p.x) && Number.isFinite(p.y)).toBe(true);
+  });
+});
+
+describe("cameraMetersPerPx", () => {
+  it("mercator: finite positive meters/px at the craft", () => {
+    const m = cameraMetersPerPx(craft({ altFt: 20000 }), 1, false, MAIN, C2P);
+    expect(m).not.toBeNull();
+    expect(m!).toBeGreaterThan(0);
+  });
+
+  it("round-trips: meters-per-px × a probe's screen px = the probe's ground arc", () => {
+    // A point a known ground distance east projects a measurable screen
+    // distance; the helper's meters/px must map that screen distance back to
+    // (about) the same ground arc — the invariant the icon bake relies on.
+    const m = cameraMetersPerPx(craft(), 1, false, MAIN, C2P)!;
+    const base = projectCraftToScreen(craft(), 1, false, MAIN, C2P)!;
+    const east = projectCraftToScreen(craft({ lon: 0.01 }), 1, false, MAIN, C2P)!;
+    const screenPx = Math.hypot(east.x - base.x, east.y - base.y);
+    const arc = 0.01 * (Math.PI / 180) * GLOBE_RADIUS * Math.cos(0); // lat 0
+    // The helper returns the WORST-case (max px/meter) axis, so its meters/px ×
+    // the east screen distance is ≤ the arc (east is not necessarily the max).
+    expect(screenPx * m).toBeLessThanOrEqual(arc * 1.001);
+    expect(screenPx * m).toBeGreaterThan(0);
+  });
+
+  it("returns null behind the camera and on non-finite input", () => {
+    const flip = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1]);
+    expect(cameraMetersPerPx(craft(), 1, true, flip, C2P)).toBeNull();
+    expect(cameraMetersPerPx(craft({ lon: NaN }), 1, true, MAIN, C2P)).toBeNull();
   });
 });
 
@@ -894,7 +925,7 @@ describe("createAir3dLayer — GL stub", () => {
 });
 
 describe("draw order: icons atop leader lines (user ruling 2026-12-02)", () => {
-  it("leader lines depth-test but never write depth, restored before the icon draw", () => {
+  it("icons draw in the same depth-clean bubble as lines/trail (write OFF, test ON)", () => {
     const layer = createAir3dLayer({ exag: () => "auto", zoom: () => 5 });
     const gl = fakeGl();
     layer.onAdd(fakeMap(twoIcons) as never, gl as never);
@@ -908,9 +939,12 @@ describe("draw order: icons atop leader lines (user ruling 2026-12-02)", () => {
     expect(gl.calls[quadDraw].args[0]).toBe(gl.TRIANGLES);
     const masks = gl.calls.filter((c) => c.op === "depthMask");
     expect(masks.map((m) => m.args[0])).toEqual([false, true]);
-    expect(ops.indexOf("depthMask")).toBeLessThan(lineDraw); // off BEFORE any line writes
-    expect(ops.lastIndexOf("depthMask")).toBeLessThan(quadDraw); // restored BEFORE icons
-    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(lineDraw);
+    // Off BEFORE the first line, restored only AFTER the icon quad — the whole
+    // air-3d pass draws with depth write off (the render-through/Z-fight fix);
+    // a restore BEFORE the quad would let icons write depth and Z-fight coplanar
+    // craft. Depth TEST is never toggled, so the globe prepass still occludes.
+    expect(ops.indexOf("depthMask")).toBeLessThan(lineDraw); // off BEFORE any draw
+    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(quadDraw); // restore AFTER icons
   });
 
   it("a throwing line draw still restores the depth mask (painter cache desync guard)", () => {
@@ -997,15 +1031,16 @@ describe("createAir3dLayer — lifted trail", () => {
     expect(draws[1].args[2]).toBe(3); // one vertex per trail point
     expect(draws[2].args[0]).toBe(gl.TRIANGLES);
 
-    // Same depth rule as the leader lines: depth-test, never write, restored
-    // before the icon draw.
+    // Same depth-clean bubble as the leader lines AND the icons: the whole pass
+    // draws with depth write off, restored only after every draw (the
+    // render-through fix — icons no longer write depth, so coplanar craft don't
+    // Z-fight). Depth TEST is never toggled, so terrain still occludes.
     const ops = gl.calls.map((c) => c.op);
     const masks = gl.calls.filter((c) => c.op === "depthMask");
     expect(masks.map((m) => m.args[0])).toEqual([false, true]);
-    const trailDraw = ops.lastIndexOf("drawArrays"); // TRIANGLES is last
-    expect(ops.indexOf("depthMask")).toBeLessThan(ops.indexOf("drawArrays"));
-    expect(ops.lastIndexOf("depthMask")).toBeLessThan(trailDraw);
-    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(ops.indexOf("drawArrays"));
+    const lastDraw = ops.lastIndexOf("drawArrays"); // icons (TRIANGLES) is last
+    expect(ops.indexOf("depthMask")).toBeLessThan(ops.indexOf("drawArrays")); // off first
+    expect(ops.lastIndexOf("depthMask")).toBeGreaterThan(lastDraw); // restore AFTER all
   });
 
   it("the trail draws with no craft at all (independent pass)", () => {
@@ -1195,12 +1230,58 @@ describe("createTurnTracker", () => {
     expect(t.bankDeg("x")).toBe(0);
   });
 
-  it("a steady turn builds the matching standard-rate bank", () => {
+  it("a sustained turn converges to the matching standard-rate bank", () => {
     const t = createTurnTracker();
-    // 1° per 5 s = 0.2°/s at 250 kt → atan(0.00349·128.6/9.80665) ≈ 2.62°
+    // 1° per 5 s = 0.2°/s at 250 kt → atan(0.00349·128.6/9.80665) ≈ 2.62°.
+    // The tracker EMAs the measured turn rate (orientation-spam fix), so a
+    // SUSTAINED turn reaches the physical bank after enough samples — prove the
+    // EMA is unbiased at steady state (not a permanent under-bank).
     const expectBank = (180 / Math.PI) * Math.atan(((0.2 * Math.PI) / 180) * (250 * 0.514444) / 9.80665);
-    for (let i = 0; i < 4; i++) t.update("x", 90 + i, 250, i * 5000);
-    expect(t.bankDeg("x", 15_000)).toBeCloseTo(expectBank, 6);
+    for (let i = 0; i < 80; i++) t.update("x", 90 + i, 250, i * 5000);
+    expect(t.bankDeg("x", 79 * 5000)).toBeCloseTo(expectBank, 4);
+  });
+
+  it("per-frame heading jitter damps to well under the raw signal", () => {
+    // The "spazzing" report: ADS-B track noise flips heading ±0.5° frame to
+    // frame; the RAW per-frame Δheading drives a bank that swings sign every
+    // frame. The rate EMA (α 0.3) holds consecutive-frame bank change to a
+    // small fraction of that. Compare EMA-tracker max delta against the raw
+    // (α 1) tracker fed the identical sequence — the fix must move the number.
+    const jitter = [90, 90.5, 89.5, 90.5, 89.5, 90.5, 89.5, 90.5, 89.5, 90, 91, 89, 91, 89, 90];
+    const maxDelta = (tracker: { update(...a: [string, number, number, number]): void; bankDeg(id: string, t: number): number }) => {
+      let prev = tracker.bankDeg("x", 0);
+      let peak = 0;
+      for (let i = 0; i < jitter.length; i++) {
+        tracker.update("x", jitter[i], 250, i * 2000);
+        const b = tracker.bankDeg("x", i * 2000);
+        peak = Math.max(peak, Math.abs(b - prev));
+        prev = b;
+      }
+      return peak;
+    };
+    // A raw tracker: α 1 (each frame's rate taken whole) — a stand-in for the
+    // pre-fix sign-flipping flicker.
+    const raw = (() => {
+      let rate = 0;
+      let prevH: number | null = null;
+      let prevT = 0;
+      const bank = (_id: string, _t: number) => {
+        const r = (rate * Math.PI) / 180;
+        return (180 / Math.PI) * Math.atan((r * (250 * 0.514444)) / 9.80665);
+      };
+      return {
+        update(_id: string, h: number, _kt: number, t: number) {
+          if (prevH != null && t > prevT) rate = ((((h - prevH + 540) % 360) - 180) / ((t - prevT) / 1000));
+          prevH = h;
+          prevT = t;
+        },
+        bankDeg: bank,
+      };
+    })();
+    const smoothedPeak = maxDelta(createTurnTracker());
+    const rawPeak = maxDelta(raw);
+    // The EMA must cut the consecutive-frame swing by a clear margin (≥ 40%).
+    expect(smoothedPeak).toBeLessThan(rawPeak * 0.6);
   });
 
   it("a >90° frame-to-frame jump is a glitch: history resets, no bank", () => {
@@ -1216,11 +1297,17 @@ describe("createTurnTracker", () => {
 
   it("wraps the heading circle (358°→2° is a right turn, not a 356° one)", () => {
     const t = createTurnTracker();
-    t.update("x", 358, 250, 0);
-    t.update("x", 2, 250, 5000);
-    // +4° over 5 s = 0.8°/s at 250 kt — a sane bank, positive, never 356°.
+    // Keep stepping +4° across the wrap so the rate EMA converges: the point
+    // under test is the SIGN (a right turn, never a −356° one).
+    let h = 358;
+    for (let i = 0; i < 80; i++) {
+      h = (h + 4) % 360;
+      t.update("x", h, 250, i * 5000);
+    }
     const expectBank = (180 / Math.PI) * Math.atan(((0.8 * Math.PI) / 180) * (250 * 0.514444) / 9.80665);
-    expect(t.bankDeg("x", 5_000)).toBeCloseTo(expectBank, 6);
+    const bank = t.bankDeg("x", 79 * 5000);
+    expect(bank).toBeGreaterThan(0);
+    expect(bank).toBeCloseTo(expectBank, 4);
   });
 
   it("decays entries left without updates, and forgets them after ~60 s", () => {
@@ -1237,6 +1324,46 @@ describe("createTurnTracker", () => {
 
   it("an absent id answers 0", () => {
     expect(createTurnTracker().bankDeg("nobody")).toBe(0);
+  });
+});
+
+describe("createPitchSmoother", () => {
+  it("seeds the first sighting at the raw value (no slew from 0)", () => {
+    const p = createPitchSmoother();
+    expect(p.smooth("x", 12)).toBe(12);
+  });
+
+  it("EMAs successive frames toward a sustained climb instead of snapping", () => {
+    const p = createPitchSmoother();
+    p.smooth("x", 0);
+    const one = p.smooth("x", 20); // first sample after 0
+    // α 0.3 of a +20 step = +6, not the raw 20 → the nod is damped.
+    expect(one).toBeCloseTo(6, 6);
+    // …and it converges to the sustained value over time.
+    let v = one;
+    for (let i = 0; i < 60; i++) v = p.smooth("x", 20);
+    expect(v).toBeCloseTo(20, 4);
+  });
+
+  it("damps alternating vertical-rate flicker to a small amplitude", () => {
+    // Vertical rate flickers ±20° equivalent around 0 level-to-level; the
+    // smoother holds the output near the mean, never reaching the raw swing.
+    const p = createPitchSmoother();
+    const seq = [0, 20, -20, 20, -20, 20, -20, 20, -20, 0];
+    let peak = 0;
+    for (const raw of seq) peak = Math.max(peak, Math.abs(p.smooth("x", raw)));
+    expect(peak).toBeLessThan(15); // raw peak 20
+  });
+
+  it("prune forgets craft that are no longer live", () => {
+    const p = createPitchSmoother();
+    p.smooth("x", 10);
+    p.smooth("y", 10);
+    expect(p.size()).toBe(2);
+    p.prune(["x"]); // y left the map
+    expect(p.size()).toBe(1);
+    p.prune([]); // x left too
+    expect(p.size()).toBe(0);
   });
 });
 

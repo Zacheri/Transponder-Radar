@@ -133,6 +133,11 @@ export function bankFromTurnRate(turnDegPerSec: number, speedKt: number | null |
 const TURN_STALE_MS = 60_000; // entries older than this are forgotten
 const TURN_DECAY_MS = 30_000; // bank half-lives toward 0 while updates stop
 const TURN_GLITCH_DEG = 90; // |Δheading| beyond this between frames = glitch
+// EMA weight on the NEW sample for the orientation-spam fix: 0.3 lets a
+// sustained turn/climb converge in ~5 frames while damping per-frame sign
+// flips (the raw Δheading / vertical-rate jitter that flickered bank & pitch).
+export const BANK_RATE_EMA_ALPHA = 0.3;
+export const PITCH_EMA_ALPHA = 0.3;
 
 export type TurnTracker = {
   /** Record one frame's heading (deg). Absent/non-finite heading leaves the
@@ -180,7 +185,13 @@ export function createTurnTracker(): TurnTracker {
       e.rateDps = 0;
       return;
     }
-    e.rateDps = d / (dt / 1000);
+    // EMA on the measured turn rate (orientation-spam fix): a per-frame
+    // Δheading from noisy ADS-B track flips sign frame to frame, and the raw
+    // rate drove a flickering bank. Smoothing the rate (not the heading, which
+    // stays true track) damps the sign flips while letting a real sustained
+    // turn converge within a few samples. The wrap above keeps 359→1 a +2°.
+    const measured = d / (dt / 1000);
+    e.rateDps += BANK_RATE_EMA_ALPHA * (measured - e.rateDps);
   }
 
   function bankDeg(id: string, nowMs: number = Date.now()): number {
@@ -202,6 +213,40 @@ export function createTurnTracker(): TurnTracker {
   }
 
   return { update, bankDeg, prune, size: () => entries.size };
+}
+
+/**
+ * Per-craft pitch smoother (orientation-spam fix). Vertical rate is one of
+ * the noisiest ADS-B fields — on level flight it flickers ±hundreds of ft/min,
+ * and the raw flight-path angle read that as a silhouette nodding nose-up/
+ * down every frame. This EMAs the per-craft pitch across successive setCraft
+ * frames (alpha PITCH_EMA_ALPHA), so a real sustained climb converges in a few
+ * samples while flicker is damped. First sighting seeds at the raw value (no
+ * slew-in from 0). Heading is NOT here — it stays true track, pass-through.
+ */
+export type PitchSmoother = {
+  /** Feed one frame's raw flight-path angle; returns the smoothed value. */
+  smooth(id: string, rawDeg: number): number;
+  /** Forget every craft no longer on the map (call once per rebuild frame). */
+  prune(live: Iterable<string>): void;
+  reset(): void;
+  size(): number;
+};
+
+export function createPitchSmoother(): PitchSmoother {
+  const smoothed = new Map<string, number>();
+  function smooth(id: string, rawDeg: number): number {
+    if (!Number.isFinite(rawDeg)) return 0;
+    const prev = smoothed.get(id);
+    const next = prev === undefined ? rawDeg : prev + PITCH_EMA_ALPHA * (rawDeg - prev);
+    smoothed.set(id, next);
+    return next;
+  }
+  function prune(live: Iterable<string>): void {
+    const keep = live instanceof Set ? (live as Set<string>) : new Set(live);
+    for (const k of smoothed.keys()) if (!keep.has(k)) smoothed.delete(k);
+  }
+  return { smooth, prune, reset: () => smoothed.clear(), size: () => smoothed.size };
 }
 
 /**
@@ -387,12 +432,21 @@ export function mercatorX(lon: number): number {
 const CORNER_SIGNS = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
 
 export type Air3dBuildOpts = {
-  /** World meters per CSS px (worldMetersPerPx × icon scale). Absent → 0:
+  /** World meters per CSS px (nominal span — the fallback). Absent → 0:
    * zero corner spread — the legacy billboard-era bake where every vertex
    * sat at the craft center (attitude-free unit fixtures pin this). */
   metersPerPx?: number;
+  /** The globe camera's REAL meters-per-px at a craft (cameraMetersPerPx).
+   * When present it wins per craft, so an icon keeps its intended on-screen
+   * size at any zoom/latitude/DPR; falls back to `metersPerPx` when it
+   * projects off-screen. This is what the constant-`metersPerPx` bake got
+   * wrong — the perspective globe is not the nominal 256·2^z span. */
+  cameraMetersPerPx?: (c: Air3dCraft) => number | null;
   /** The layer's turn tracker (bank, deg, for this craft id). Absent → 0. */
   turnBank?: (id: string) => number;
+  /** Smoothed pitch (deg) for a craft — the layer's EMA store over the raw
+   * flight-path angle (orientation-spam fix). Absent → `flightPathAngle(c)`. */
+  pitchDeg?: (c: Air3dCraft) => number;
 };
 
 /**
@@ -459,14 +513,17 @@ export function buildAir3dBuffers(
     const y = mercatorY(c.lat);
     const z = elevationM(c.altFt, exag);
     // Attitude: yaw = true track (absent → 0, nose-up = the legacy quad),
-    // pitch = flight-path angle, roll = tracker bank (0 without history).
-    const gamma = flightPathAngle(c.vRateFpm, c.speedKt);
+    // pitch = flight-path angle (smoothed by the layer's store when present),
+    // roll = tracker bank (0 without history).
+    const gamma = opts?.pitchDeg ? opts.pitchDeg(c) : flightPathAngle(c.vRateFpm, c.speedKt);
     const bank = opts?.turnBank?.(c.id) ?? 0;
     const m = attitudeMatrix(c.headingK ?? 0, gamma, bank);
     // Isotropic mercator scale at this latitude (conformal; poles clamped).
     const latRad = (Math.min(85.05, Math.max(-85.05, c.lat)) * Math.PI) / 180;
     const k = 1 / (2 * Math.PI * GLOBE_RADIUS * Math.max(1e-6, Math.cos(latRad)));
-    const halfM = ((uv.w * atlas!.size) / RASTER_PIXEL_RATIO / 2) * mpp;
+    // Per-craft camera scale (true on-screen size) or the nominal fallback.
+    const cMpp = opts?.cameraMetersPerPx ? opts.cameraMetersPerPx(c) ?? mpp : mpp;
+    const halfM = ((uv.w * atlas!.size) / RASTER_PIXEL_RATIO / 2) * cMpp;
     // No UNPACK_FLIP_Y on atlas upload: image-bottom carries the larger v.
     const u0 = uv.x;
     const u1 = uv.x + uv.w;
@@ -591,6 +648,63 @@ export function projectCraftToScreen(
   const px = p[0] / p[3];
   const py = p[1] / p[3];
   return Number.isFinite(px) && Number.isFinite(py) ? { x: px, y: py } : null;
+}
+
+/**
+ * The globe camera's REAL world meters per screen CSS px at a craft — the
+ * ground truth for baking a constant-on-screen-size icon. `worldMetersPerPx`
+ * (the nominal 2πR / 256·2^z span) is NOT it: the perspective globe renders
+ * the sphere larger than that span, and grows it further with zoom, so baking
+ * from the nominal span draws icons 2.4×-3.8× too large and zoom-dependent
+ * (the "random sizes, most too large, different than 2D" symptom). This
+ * measures the actual span by projecting a hair of longitude through the SAME
+ * matrices the shader uses and dividing by the ground arc it spans — so the
+ * icon matches the 2D craft-icons curve at every zoom, latitude and DPR, and
+ * never scales with the altitude exaggeration. Null when the craft or its
+ * probe projects off-screen/behind the camera (caller falls back to nominal).
+ */
+export function cameraMetersPerPx(
+  c: Air3dCraft,
+  exag: number,
+  isGlobe: boolean,
+  mainMatrix: ArrayLike<number>,
+  clipSpaceToPixels: ArrayLike<number>,
+): number | null {
+  if (!Number.isFinite(c.lon) || !Number.isFinite(c.lat)) return null;
+  const latRad = (Math.min(85.05, Math.max(-85.05, c.lat)) * Math.PI) / 180;
+  const dl = 0.0005; // deg — sub-pixel at every zoom, but a stable ground arc
+  const dEast = dl * (Math.PI / 180) * GLOBE_RADIUS * Math.cos(latRad); // arc along the parallel
+  const dNorth = dl * (Math.PI / 180) * GLOBE_RADIUS; // arc along the meridian
+  const base = projectCraftToScreen(c, exag, isGlobe, mainMatrix, clipSpaceToPixels);
+  if (!base) return null;
+  // Sample the icon quad's four axis directions (wing fwd/aft, nose/tail) AND
+  // its two diagonals — a heading-0 square's corners are the ±east/±north
+  // combinations, and near the globe limb the corner (not the pure axis) is
+  // the worst-case on-screen extent. The bake scales the whole quad by the
+  // inverse of the LARGEST px/meter it sees, so no corner exceeds the intended
+  // on-screen size anywhere on the map.
+  const pxm = (dlon: number, dlat: number, meters: number): number | null => {
+    const p = projectCraftToScreen({ ...c, lon: c.lon + dlon, lat: c.lat + dlat }, exag, isGlobe, mainMatrix, clipSpaceToPixels);
+    if (!p) return null;
+    const px = Math.hypot(p.x - base.x, p.y - base.y);
+    return px > 1e-9 ? px / meters : null;
+  };
+  const dDiag = Math.hypot(dEast, dNorth); // corner offset magnitude
+  const samples: (number | null)[] = [
+    pxm(dl, 0, dEast),
+    pxm(0, dl, dNorth),
+    pxm(dl, dl, dDiag), // NE corner
+    pxm(dl, -dl, dDiag), // SE corner
+  ];
+  let maxPxPerMeter = 0;
+  let seen = 0;
+  for (const s of samples) {
+    if (s == null) continue;
+    seen++;
+    if (s > maxPxPerMeter) maxPxPerMeter = s;
+  }
+  if (seen < samples.length || !(maxPxPerMeter > 0)) return null;
+  return 1 / maxPxPerMeter;
 }
 
 /**
@@ -762,6 +876,7 @@ export function createAir3dLayer(deps: {
   // across successive setCraft frames. Reset on dispose; swept when it stops
   // tracking the craft list or passes the staleness horizon.
   const turns = createTurnTracker();
+  const pitches = createPitchSmoother(); // orientation-spam: EMA on pitch (bank EMA lives in turns)
   const nowMs = () => deps.now?.() ?? Date.now();
 
   // Lifted trail (line program, own VAO): rebuilt only when setTrail moved
@@ -901,15 +1016,27 @@ export function createAir3dLayer(deps: {
     g.bufferData(GL.ARRAY_BUFFER, values, GL.DYNAMIC_DRAW);
   }
 
-  function rebuildData(exag: number, mpp: number): void {
+  function rebuildData(
+    exag: number,
+    mpp: number,
+    bakeOpts?: { cameraMetersPerPx?: (c: Air3dCraft) => number | null; pitchDeg?: (c: Air3dCraft) => number },
+  ): void {
     // Sample the turn history at the same seam as the bake: one heading per
     // craft per changed frame (same-heading duplicates are rate-neutral).
     const now = nowMs();
     for (const c of craft) turns.update(c.id, c.headingK, c.speedKt, now);
     turns.prune(now, craft.map((c) => c.id));
+    // Pitch smoothing ticks on the same data-change seam (≈ poll cadence),
+    // damping vertical-rate flicker without a per-animation-frame slew.
+    const live = new Set(craft.map((c) => c.id));
+    pitches.prune(live);
     const built = buildAir3dBuffers(craft, exag, layout ?? undefined, {
       metersPerPx: mpp,
       turnBank: (id) => turns.bankDeg(id, now),
+      cameraMetersPerPx: bakeOpts?.cameraMetersPerPx,
+      pitchDeg: bakeOpts?.pitchDeg
+        ? (c) => pitches.smooth(c.id, bakeOpts.pitchDeg!(c))
+        : undefined,
     });
     upload("linePositions", built.linePositions);
     upload("lineColors", built.lineColors);
@@ -1013,30 +1140,60 @@ export function createAir3dLayer(deps: {
       bindAttribs("quad", pair.quad);
     }
     const exag = currentExag();
-    // World meters per CSS px: the corner bake's meter conversion. The
-    // icon's intended screen size (iconScaleAt) is honored AT the current
-    // zoom — corners rescale with zoom because the world shrinks per px,
-    // which is the physical truth the billboard faked with clip offsets.
-    const mpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom());
+    // Corner meter size = intended on-screen CSS px × the camera's REAL
+    // meters-per-px at that craft (cameraMetersPerPx). The nominal
+    // worldMetersPerPx span (pre-fix) drew 2.4×-3.8× too large and grew with
+    // zoom because the perspective globe is not that span — icon size is NOT
+    // exaggerated. The nominal span stays as the icon-size reference (it maps
+    // the 2D craft-icons curve) and as the off-screen bake fallback.
+    const nominalMpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom());
+    const pd = options.defaultProjectionData;
+    const isGlobe = variant === "globe";
+    const c2p = map?.transform?.clipSpaceToPixelsMatrix as ArrayLike<number> | undefined;
+    // Camera meters-per-px, scaled by the icon-size curve exactly like the
+    // nominal fallback (nominalMpp folds in iconScaleAt; the bake's per-craft
+    // override must, or the icon loses its 0.5@z0→1.1@z9 sizing).
+    const iconScale = iconScaleAt(deps.zoom());
+    const cameraMppAt =
+      isGlobe && c2p
+        ? (c: Air3dCraft): number | null => {
+            const m = cameraMetersPerPx(c, exag, true, pd.mainMatrix, c2p);
+            return m == null ? null : m * iconScale;
+          }
+        : undefined;
     if (!layout || atlasCheckNeeded) ensureAtlas();
     atlasCheckNeeded = false;
-    if (dataDirty || atlasDirty || exag !== lastExag || mpp !== lastMpp) rebuildData(exag, mpp);
+    const bakeOpts = {
+      cameraMetersPerPx: cameraMppAt,
+      pitchDeg: (c: Air3dCraft) => flightPathAngle(c.vRateFpm, c.speedKt),
+    };
+    if (dataDirty || atlasDirty || exag !== lastExag || nominalMpp !== lastMpp) rebuildData(exag, nominalMpp, bakeOpts);
     if (trailDirty || (trail.length > 0 && exag !== lastExag)) rebuildTrail(exag);
     lastExag = exag;
-    lastMpp = mpp;
-    const pd = options.defaultProjectionData;
+    lastMpp = nominalMpp;
 
     g.activeTexture(GL.TEXTURE0);
     g.bindTexture(GL.TEXTURE_2D, texture);
 
-    // Icons atop leader lines (user ruling 2026-12-02): under the painter's
-    // 3D depth the leader lines would WRITE depth, so every icon drawn
-    // after a nearer line fails LEQUAL and gets cut by the line — own-
-    // endpoint speckle and foreground lines slicing background silhouettes.
-    // Lines still depth-TEST (the globe prepass and walls keep occluding
-    // them); they just never occlude the icons. The mask is restored even
-    // when the draw throws — the painter caches depth state, so a leaked
-    // false would silently disable depth for every later layer.
+    // Depth-clean bubble (render-through fix): the whole air-3d pass —
+    // leader lines, lifted trail AND the icon quads — draws with depth WRITE
+    // OFF and depth TEST still ON.
+    //
+    //  • TEST ON (the globe prepass + walls + trails wrote depth): far-side
+    //    craft stay occluded by the sphere and terrain — exactly what a
+    //    "disable TEST" bubble would have destroyed (a far-side plane punching
+    //    through the globe).
+    //  • WRITE OFF: the orientation wave baked each quad with PER-CORNER
+    //    elevation + depth WRITE, so two craft at a similar altitude are
+    //    coplanar sheets that Z-FIGHT into salt-and-pepper where they overlap
+    //    ("spazzing through each other while rendering through one another").
+    //    With no write they resolve by draw order instead — the later craft
+    //    cleanly over the earlier (stable enough for altitude-placed silhouettes)
+    //    — while leader lines/trails/walls still occlude them as terrain.
+    //
+    // The mask is restored even when a draw throws — the painter caches depth
+    // state, so a leaked false would silently disable depth for every later
+    // translucent layer.
     g.depthMask(false);
     try {
       g.useProgram(pair.line.program);
@@ -1044,23 +1201,23 @@ export function createAir3dLayer(deps: {
       g.lineWidth(1.5);
       g.bindVertexArray(vaos.get("line") ?? null);
       if (lineCount > 0) g.drawArrays(GL.LINES, 0, lineCount);
-      // Lifted trail after the leader lines, before the icons: same depth
-      // rule (depth-TEST, never WRITE) so it can occlude nothing either.
+      // Lifted trail after the leader lines, before the icons.
       if (trailCount >= 2) {
         g.bindVertexArray(vaos.get("trail") ?? null);
         g.drawArrays(GL.LINE_STRIP, 0, trailCount);
       }
+      // Icons last: atop their own leader lines, and no depth write means no
+      // coplanar Z-fighting between craft (painter order within the bubble).
+      g.useProgram(pair.quad.program);
+      bindProjection(pair.quad, pd);
+      const u = pair.quad.uniforms;
+      if (u.get("u_atlas")) g.uniform1i(u.get("u_atlas")!, 0);
+      g.bindVertexArray(vaos.get("quad") ?? null);
+      if (quadCount > 0) g.drawArrays(GL.TRIANGLES, 0, quadCount);
+      g.bindVertexArray(null);
     } finally {
       g.depthMask(true);
     }
-
-    g.useProgram(pair.quad.program);
-    bindProjection(pair.quad, pd);
-    const u = pair.quad.uniforms;
-    if (u.get("u_atlas")) g.uniform1i(u.get("u_atlas")!, 0);
-    g.bindVertexArray(vaos.get("quad") ?? null);
-    if (quadCount > 0) g.drawArrays(GL.TRIANGLES, 0, quadCount);
-    g.bindVertexArray(null);
 
     rebuildProjected(variant, pd, exag);
   }
