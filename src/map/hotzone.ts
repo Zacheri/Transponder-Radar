@@ -64,7 +64,13 @@ export function addHotzoneLayer(map: maplibregl.Map): void {
     if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: emptyFc() });
   }
   const below = (["craft-icons", "craft-labels"] as const).find((id) => map.getLayer(id));
-  for (const layer of [...hotzoneDefs(), hotzoneWallsDef()]) map.addLayer(layer, below);
+  for (const layer of hotzoneDefs()) map.addLayer(layer, below);
+  // Walls paint at the very TOP of the style (appended, no before-id):
+  // fill-extrusion writes real depth where it draws, so a wall placed before
+  // the craft layers depth-buries air-3d, the icons and the lifted trail
+  // behind its near face. Painting last, the marker band only tints over
+  // content (and nothing depth-reads after it).
+  map.addLayer(hotzoneWallsDef());
 }
 
 type ZoneRect = { center: LonLat; halfW: number; halfH: number; count: number; color: string };

@@ -632,8 +632,10 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `regions.ts` = user-region fill/outline + preview layers
   + `region-walls` (fill-extrusion rings to 50 km — `wallRing` pure math:
   outer + inset hole, degenerate→footprint — on a dedicated
-  `region-walls-src`, below `craft-icons`, above the ais-tile outlines;
-  non-interactive) + the rectangle `createRegionDrawer` FSM (single teardown
+  `region-walls-src`; appended at the very TOP of the style — fill-extrusion
+  writes real depth at its draw position, so anywhere below the craft layers
+  depth-buries air-3d/craft/trails behind the near face; painting last they
+  only tint over content — non-interactive) + the rectangle `createRegionDrawer` FSM (single teardown
   restores gestures, canvas cursor, preview), `controls.ts` = the horizontal control row
   IControl (see map controls above)), `data/`
   (socket client, client store, feature building (live frames take a

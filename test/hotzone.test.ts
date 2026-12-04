@@ -78,13 +78,16 @@ function fakeMap(existingLayers: string[]) {
 }
 
 describe("addHotzoneLayer", () => {
-  it("adds both sources and inserts all three layers below craft-icons, walls after the outline", () => {
+  it("adds both sources; fill/outline below craft-icons, walls appended at the style top", () => {
     const { map, added, sources } = fakeMap(["craft-icons", "craft-labels"]);
     addHotzoneLayer(map);
     expect(added).toEqual([
       { id: HOTZONE_LAYER, before: "craft-icons" },
       { id: "hotzone-outline", before: "craft-icons" },
-      { id: "hotzone-walls", before: "craft-icons" },
+      // Walls carry NO before-id (see region-layers.test.ts): they paint after
+      // every craft/trail/label layer, so their extrusion depth can never
+      // depth-bury them.
+      { id: "hotzone-walls", before: undefined },
     ]);
     expect(sources.has(HOTZONE_SOURCE)).toBe(true);
     expect(sources.has(HOTZONE_WALLS_SOURCE)).toBe(true);
@@ -93,7 +96,7 @@ describe("addHotzoneLayer", () => {
   it("falls back to craft-labels, then to plain append", () => {
     const a = fakeMap(["craft-labels"]);
     addHotzoneLayer(a.map);
-    expect(a.added.every((l) => l.before === "craft-labels")).toBe(true);
+    expect(a.added.slice(0, 2).every((l) => l.before === "craft-labels")).toBe(true);
     const b = fakeMap([]);
     addHotzoneLayer(b.map);
     expect(b.added.every((l) => l.before === undefined)).toBe(true);

@@ -3,7 +3,9 @@
 // in-progress drag rect. Inserted below craft-icons (after the hotzone and
 // ais-tile outlines — added after them with the same before-id chain).
 // Walls (spec w13 §A): a fill-extrusion ring (outer + inset hole) per region
-// on a dedicated source — four translucent walls, always on at 50 km.
+// on a dedicated source — four translucent walls, always on at 50 km,
+// painted at the very TOP of the style (they write depth where they draw —
+// anywhere earlier depth-buries the craft layers; see addRegionLayers).
 // Layers are non-interactive: no click handlers are registered, so craft
 // clicks are never stolen. Pure defs + data builder + an injectable draw FSM.
 
@@ -98,10 +100,11 @@ export function regionPreviewDefs(): LayerSpecification[] {
 }
 
 /**
- * Idempotent. beforeId overrides the lookup; by default fill/outline/walls +
- * the preview pair go directly below craft-icons (craft-labels fallback, then
+ * Idempotent. beforeId overrides the lookup; by default fill/outline + the
+ * preview pair go directly below craft-icons (craft-labels fallback, then
  * plain append), added after hotzone/aisTiles so regions land on top of those
- * outlines; walls sit directly above the outline in the same before-id chain.
+ * outlines; the walls layer is appended at the very TOP of the style (paints
+ * over everything, never depth-buries — see addRegionLayers).
  */
 export function addRegionLayers(map: maplibregl.Map, beforeId?: string): void {
   if (map.getLayer(REGION_FILL)) return;
@@ -112,8 +115,14 @@ export function addRegionLayers(map: maplibregl.Map, beforeId?: string): void {
       map.addSource(source, { type: "geojson", data: emptyFc() });
     }
   }
-  const layers = [...regionDefs(), regionWallsDef(), ...regionPreviewDefs()];
+  const layers = [...regionDefs(), ...regionPreviewDefs()];
   for (const layer of layers) map.addLayer(layer, before);
+  // Walls paint at the very TOP of the style (appended, after the hot-zone
+  // walls): fill-extrusion writes real depth where it draws, so a wall placed
+  // before the craft layers depth-buries air-3d, the icons and the lifted
+  // trail behind its near face. Painting last, the marker band only tints
+  // over content (and nothing depth-reads after it).
+  map.addLayer(regionWallsDef());
   flushPending(map);
 }
 

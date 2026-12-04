@@ -8,6 +8,7 @@ import * as satellite from "./cases/satellite";
 import * as satelliteapp from "./cases/satelliteapp";
 import * as sizeorder from "./cases/sizeorder";
 import * as textureProbe from "./cases/texture-probe";
+import * as walls from "./cases/walls";
 
 // Real-browser verification harness. `npm run verify:browser [case...]`
 // (default: the gate cases) drives headless Chrome with WebGL2 (SwiftShader)
@@ -41,6 +42,7 @@ const CASES: VerifyCase[] = [
   satellite as VerifyCase,
   { ...satelliteapp, page: "app" } as VerifyCase,
   textureProbe as VerifyCase,
+  walls as VerifyCase,
   { ...projection, advisory: true } as VerifyCase,
 ];
 

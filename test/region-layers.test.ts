@@ -53,6 +53,17 @@ describe("region layer defs", () => {
     expect(def(REGION_WALLS).paint["fill-extrusion-color"]).toEqual(["get", "color"]);
     expect(def(REGION_WALLS).paint["fill-extrusion-opacity"]).toBe(0.5);
   });
+
+  // The occlusion-bug contract (2026-12-04): fill-extrusion WRITES depth at
+  // its style-order position (LEQUAL ReadWrite), so walls placed anywhere
+  // before the craft layers depth-cut air-3d, the icons and the lifted trail.
+  // addRegionLayers therefore appends the walls layer (no before-id): it paints
+  // last, tinting over content instead of burying it.
+  it("the walls def is a marker band, never a plate: order pinned by addRegionLayers (last, appended)", () => {
+    const { map, added } = fakeMap(["craft-icons", "craft-labels", "flight-trail"]);
+    addRegionLayers(map);
+    expect(added[added.length - 1]).toEqual({ id: REGION_WALLS, before: undefined });
+  });
 });
 
 const geojsonSource = { type: "geojson", data: { type: "FeatureCollection", features: [] } };
@@ -126,16 +137,19 @@ const adsb = (id = "a"): Region => ({ id, kind: "adsb", b: [[10, 20], [30, 40]] 
 const ais = (id = "b"): Region => ({ id, kind: "ais", b: [[-5, -6], [5, 6]] });
 
 describe("addRegionLayers", () => {
-  it("adds the three sources and inserts all five layers below craft-icons, walls after the outline, preview last", () => {
+  it("adds the three sources; fill/outline/preview below craft-icons, walls appended at the style top", () => {
     const { map, added, sources } = fakeMap(["craft-icons", "craft-labels"]);
     addRegionLayers(map);
     expect(added).toEqual([
       { id: REGION_FILL, before: "craft-icons" },
       { id: "region-outline", before: "craft-icons" },
-      { id: REGION_WALLS, before: "craft-icons" },
       { id: "region-preview-fill", before: "craft-icons" },
       { id: "region-preview-outline", before: "craft-icons" },
+      // Walls carry NO before-id: appended, they paint after every craft/
+      // trail/label layer, so their extrusion depth can never depth-bury them.
+      { id: REGION_WALLS, before: undefined },
     ]);
+    expect(added[added.length - 1].id).toBe(REGION_WALLS);
     expect([...sources.keys()].sort()).toEqual([
       REGIONS_WALLS_SOURCE,
       REGIONS_PREVIEW_SOURCE,
@@ -143,13 +157,13 @@ describe("addRegionLayers", () => {
     ]);
   });
 
-  it("uses an explicit beforeId, else craft-labels, else plain append", () => {
+  it("uses an explicit beforeId for the paint layers, else craft-labels, else plain append", () => {
     const a = fakeMap(["craft-icons"]);
     addRegionLayers(a.map, "ais-tile-outline");
-    expect(a.added.every((l) => l.before === "ais-tile-outline")).toBe(true);
+    expect(a.added.slice(0, 4).every((l) => l.before === "ais-tile-outline")).toBe(true);
     const b = fakeMap(["craft-labels"]);
     addRegionLayers(b.map);
-    expect(b.added.every((l) => l.before === "craft-labels")).toBe(true);
+    expect(b.added.slice(0, 4).every((l) => l.before === "craft-labels")).toBe(true);
     const c = fakeMap([]);
     addRegionLayers(c.map);
     expect(c.added.every((l) => l.before === undefined)).toBe(true);
