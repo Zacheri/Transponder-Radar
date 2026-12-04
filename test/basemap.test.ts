@@ -18,6 +18,7 @@ import {
   probeSatelliteDate,
   newestRealSatelliteDate,
   resolveSatelliteDate,
+  healStaleSatelliteDate,
 } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -294,6 +295,163 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
     expect(await resolveBasemap(fetchImpl, storage)).toBe("gibs");
     expect(storage.getItem("radar.satelliteDate")).toBe("2026-12-01");
+  });
+
+  // Fix wave 2026-12-04 — provenance matrix for the resolver. A seeded date
+  // re-resolves every boot (GIBS ages days into validity); an explicit pick
+  // (cleared marker) is honored with no fetch at all.
+  describe("resolveSatelliteDate provenance", () => {
+    it("seeds nothing-stored and records the seed marker", async () => {
+      const storage = recordingStorage();
+      const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
+      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+    });
+
+    it("seeded-identical re-resolves each boot (a newer real day wins, marker moves)", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-01", "radar.satelliteDateSeeded": "2026-12-01" });
+      const fetchImpl = policyFetch({ "2026-12-02": "real" });
+      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-02");
+      expect(storage.writes).toContain("radar.satelliteDate=2026-12-02");
+      expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-02");
+    });
+
+    it("seeded-stale (marker ≠ stored) honors the stored date with no fetch", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "2026-12-01" });
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-20");
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("explicit (cleared marker) honors the pick with no fetch at all", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "" });
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("legacy stored date (no marker) is honored here — the stale-date heal owns it", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15" });
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("corrupt marker falls back to honoring the stored date", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "banana" });
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(storage.writes).toEqual([]);
+    });
+  });
+
+  describe("healStaleSatelliteDate (stale-page trap, fix wave 2026-12-04)", () => {
+    it("bad stored date without provenance → re-resolves and seed-marker records", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
+      const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal).toEqual({ date: "2026-12-01", state: "missing", healed: true, hint: false });
+      expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+    });
+
+    it("bad seeded date re-resolves too (seeded is not explicit)", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-02", "radar.satelliteDateSeeded": "2026-12-02" });
+      const fetchImpl = policyFetch({ "2026-12-02": "uniform", "2026-12-01": "real" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal.date).toBe("2026-12-01");
+      expect(heal.healed).toBe(true);
+    });
+
+    it("explicit pick is NEVER overwritten — hint instead", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03", "radar.satelliteDateSeeded": "" });
+      const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-01": "real" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal).toEqual({ date: "2026-12-03", state: "missing", healed: false, hint: true });
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("real date: pass-through, no writes", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-01" });
+      const fetchImpl = policyFetch({ "2026-12-01": "real" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal).toEqual({ date: "2026-12-01", state: "real", healed: false, hint: false });
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("network failure: inconclusive → no swap, no hint, no writes", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
+      const heal = await healStaleSatelliteDate(throwingFetch(), storage, now);
+      expect(heal).toEqual({ date: "2026-12-03", state: "network", healed: false, hint: false });
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("bad date with no real day in the window: hint, leave storage alone", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
+      const fetchImpl = policyFetch({ "2026-12-03": "uniform" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal.date).toBe("2026-12-03");
+      expect(heal.healed).toBe(false);
+      expect(heal.hint).toBe(true);
+      expect(storage.writes).toEqual([]);
+    });
+  });
+
+  describe("probeSatelliteDate z0 sampling (fix wave 2026-12-04)", () => {
+    const dark = (blackFrac: number, distinct = 1000) => async () => ({ blackFrac, distinct });
+
+    it("reads 0/0/0 alongside the z2 set — a real whole-world tile is imagery", async () => {
+      const urls: string[] = [];
+      const fetchImpl = (async (input: unknown) => {
+        urls.push(String(input));
+        const coord = String(input).includes("0/0/0") ? "0/0/0" : "z2";
+        return tileRes(200, bytes(...Array.from(coord, (c) => c.charCodeAt(0))));
+      }) as unknown as typeof fetch;
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl)).toBe("real");
+      expect(urls.some((u) => u.includes("/0/0/0."))).toBe(true);
+    });
+
+    it("all-black day: z0 rides in the byte-identical set (uniform, not real)", async () => {
+      const fetchImpl = (async () => tileRes(200, bytes(0x00, 0x01))) as unknown as typeof fetch;
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl)).toBe("uniform");
+    });
+
+    it("a dithered-black z0 disqualifies the day even when its bytes differ (the 2026-12-02 trap)", async () => {
+      // z0 ≠ the byte-identical z2 placeholder (JPEG dither noise on black),
+      // but 99.5 % black px — the luma check must veto it.
+      const fetchImpl = (async (input: unknown) =>
+        tileRes(200, String(input).includes("0/0/0") ? bytes(0x01, 0x02) : bytes(0xff, 0x00))) as unknown as typeof fetch;
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.995, 134))).toBe("uniform");
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.38))).toBe("real");
+      // A tile that is 99.5 % black but NOISY (a real night side: 12k colors)
+      // is imagery, not the placeholder:
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.995, 12_000))).toBe("real");
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, async () => null)).toBe("real"); // undecodable → bytes-only
+    });
+
+    it("a black z0 vetoes the day even with real z2 imagery (the boot renders coarse tiles)", async () => {
+      // The mirrored trap z2-only missed: 2/0/1 differs (some child filled)
+      // while the whole-world tile the boot view paints is still black.
+      const fetchImpl = (async (input: unknown) =>
+        tileRes(200, String(input).includes("2/0/1") ? bytes(0x0a, 0x0b) : bytes(0xff, 0x00))) as unknown as typeof fetch;
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.99, 1))).toBe("uniform");
+      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.2))).toBe("real");
+    });
+
+    it("samples the z1 centre tiles (progressive publication, the 2026-12-01 trap)", async () => {
+      // Live-measured: 12-01 answered real z2 tiles while the centre-view
+      // z1/z3/z4 tiles were STILL the placeholder — opaque but black where
+      // the boot globe looks. The probe set includes 1/0/0 and 1/0/1; here
+      // only z2 differs, z0 stays the black placeholder → vetoed.
+      const urls: string[] = [];
+      const fetchImpl = (async (input: unknown) => {
+        urls.push(String(input));
+        const z2 = String(input).includes("/2/");
+        return tileRes(200, z2 ? bytes(0x0a, 0x0b, String(input).length) : bytes(0xff, 0x00));
+      }) as unknown as typeof fetch;
+      expect(await probeSatelliteDate("2026-12-01", fetchImpl, dark(1, 1))).toBe("uniform");
+      expect(urls.some((u) => u.includes("/1/0/0."))).toBe(true);
+      expect(urls.some((u) => u.includes("/1/0/1."))).toBe(true);
+      // Undecodable → the byte rule alone (degraded, never worse than before).
+      expect(await probeSatelliteDate("2026-12-01", fetchImpl, async () => null)).toBe("real");
+    });
   });
 });
 

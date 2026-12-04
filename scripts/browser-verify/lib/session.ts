@@ -87,13 +87,21 @@ const sameBytes = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
  * The newest date (searching backwards from `now`, up to `maxBack` days)
  * whose GIBS tiles are REAL, through the server's own /tiles route: a
  * missing/black composite is a 200 whose tiles are byte-identical blobs,
- * real composites differ per tile. Cases use this so a black upstream day
- * can never masquerade as a client rendering bug.
+ * real composites differ per tile — and (fix wave 2026-12-04, mirroring the
+ * client's probeSatelliteDate) a candidate additionally needs a NOT-black
+ * z0 whole-world tile: NASA's unfinished days serve dithered-black z0 tiles
+ * whose bytes differ from the placeholder. Cases pass `darknessOf` (decode
+ * the tile → black-pixel fraction + capped distinct-color count; null =
+ * undecodable) so a black upstream day can never masquerade as a client
+ * rendering bug — or a partially published day as a real one. Mirrors the
+ * shipped probeSatelliteDate rule exactly (same tile set, same thresholds).
  */
 export async function pickRealGibsDate(
   base: string,
   maxBack = 7,
   now = new Date(),
+  darknessOf?: (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>,
+  extraTiles?: string[],
 ): Promise<{ date: string | null; tried: { date: string; state: string }[] }> {
   const tried: { date: string; state: string }[] = [];
   for (let back = 1; back <= maxBack; back++) {
@@ -106,12 +114,29 @@ export async function pickRealGibsDate(
         return null;
       }
     };
-    const [a, b, c] = await Promise.all([get("2/0/1"), get("2/3/1"), get("2/1/1")]);
-    if (!a || !b || !c) {
+    // GIBS publication is progressive per zoom: a date can answer real z0–z2
+    // while centre-view z3/z4 tiles still serve the pure-black placeholder
+    // (measured live 2026-12-04). Cases that render deeper zooms pass those
+    // centre-view coords in extraTiles so the pick covers what they render.
+    const tiles = await Promise.all([...["0/0/0", "1/0/0", "1/0/1", "2/0/1", "2/3/1"], ...(extraTiles ?? [])].map(get));
+    if (tiles.some((t) => !t)) {
       tried.push({ date: d, state: "missing" });
       continue;
     }
-    if (sameBytes(a, b) && sameBytes(a, c)) {
+    const got = tiles as ArrayBuffer[];
+    if (got.every((t) => sameBytes(t, got[0]))) {
+      tried.push({ date: d, state: "uniform" });
+      continue;
+    }
+    let placeholderDark = false;
+    for (const t of got) {
+      const dd = (await darknessOf?.(t)) ?? null;
+      if (dd !== null && dd.blackFrac >= 0.9 && dd.distinct <= 256) {
+        placeholderDark = true;
+        break;
+      }
+    }
+    if (placeholderDark) {
       tried.push({ date: d, state: "uniform" });
       continue;
     }
@@ -119,6 +144,39 @@ export async function pickRealGibsDate(
     return { date: d, tried };
   }
   return { date: null, tried };
+}
+
+/**
+ * Tile darkness decode run IN the page (createImageBitmap + canvas) —
+ * feeds pickRealGibsDate so the Node-side walk applies the same
+ * placeholder-darkness rule the shipped probeSatelliteDate does.
+ */
+export function pageDarknessOf(
+  page: Page,
+): (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null> {
+  return async (buf) => {
+    try {
+      return await page.evaluate(async (bytes: Uint8Array) => {
+        const bmp = await createImageBitmap(new Blob([bytes.slice().buffer as ArrayBuffer], { type: "image/jpeg" }));
+        const canvas = document.createElement("canvas");
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.drawImage(bmp, 0, 0);
+        const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+        let black = 0;
+        const colors = new Set<number>();
+        for (let i = 0; i < d.length; i += 4) {
+          if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 8) black++;
+          if (colors.size <= 259) colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+        }
+        return { blackFrac: black / (d.length / 4), distinct: colors.size };
+      }, new Uint8Array(buf));
+    } catch {
+      return null;
+    }
+  };
 }
 
 const SCRATCH_HTML = `<!doctype html>

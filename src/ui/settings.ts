@@ -34,6 +34,10 @@ import { formatBytes, formatPinRange } from "./format.js";
 const TAB_KEY = "radar.settingsTab";
 const PARK_TEXT = "Park AIS fill tile here";
 const PARK_TEXT_NOKEY = "Needs AISCAST_API_KEY";
+const DATE_LABEL = "Satellite date";
+const DATE_LABEL_NO_IMAGERY = "Satellite date (no imagery for this date)";
+const DATE_LABEL_HINT_DEFAULT =
+  "NASA imagery for the current day fills in through the day — yesterday is the newest complete day.";
 
 // Tabbed dialog: every control lives in exactly one pane (panes are
 // display:none, never lazy-created, so refs — and setStats pushes — stay
@@ -78,6 +82,9 @@ export interface SettingsApi {
   // Re-arm the satellite-date input's committed baseline from outside
   // (main's corrupt→today heal); never emits.
   setSatelliteDate: (iso: string) => void;
+  // Boot-probe verdict on the effective satellite date (fix wave 2026-12-04
+  // (c)): true labels the date row "no imagery"; never emits.
+  setSatelliteDateHint: (on: boolean) => void;
   // Pushed from main on every projection change (wave 15 R3): mercator
   // disables the 3D rows with the honest hint; never emits.
   setGlobe: (on: boolean) => void;
@@ -190,6 +197,10 @@ export function createSettings(
     // blend stack has no carto base to sit on (spec §F4): it stays disabled
     // at 100 (pure satellite) even then. Absent → available.
     cartoAvailable?: boolean;
+    // True when the boot probe found no imagery for the EFFECTIVE satellite
+    // date and it will not be swapped (explicit pick / nothing better) —
+    // labels the date row honestly (fix wave 2026-12-04 (c)).
+    satelliteDateHint?: boolean;
     // Fires on every open/close (including Escape/scrim), so the gear can
     // keep aria-pressed honest without owning the dialog.
     onVisibility?: (open: boolean) => void;
@@ -516,10 +527,21 @@ export function createSettings(
   const dateRow = document.createElement("div");
   dateRow.className = "settings-row";
   const dateLabel = document.createElement("label");
-  dateLabel.textContent = "Satellite date";
+  dateLabel.textContent = DATE_LABEL;
   // Same-day GIBS composites fill in progressively through the UTC day —
   // the default is yesterday (the newest complete day); say so once.
-  dateLabel.title = "NASA imagery for the current day fills in through the day — yesterday is the newest complete day.";
+  dateLabel.title = DATE_LABEL_HINT_DEFAULT;
+  // Fix wave 2026-12-04 (c): when the boot probe found no imagery for the
+  // EFFECTIVE date and the pick was explicit (never auto-swapped), the row
+  // says so — a holey globe with a silent label reads as a broken app.
+  let dateHint = opts.satelliteDateHint === true;
+  const syncDateLabel = (): void => {
+    dateLabel.textContent = dateHint ? DATE_LABEL_NO_IMAGERY : DATE_LABEL;
+    dateLabel.title = dateHint
+      ? "No satellite imagery is published for this date. Pick another date, or reload once NASA publishes it."
+      : DATE_LABEL_HINT_DEFAULT;
+  };
+  syncDateLabel();
   const dateInput = document.createElement("input");
   dateInput.type = "date";
   dateInput.setAttribute("aria-label", "Satellite date");
@@ -1097,6 +1119,13 @@ export function createSettings(
     dateInput.value = iso;
   }
 
+  // A fresh commit changes the date the boot verdict was about — main turns
+  // the hint off at the commit seam; this setter is the idempotent mirror.
+  function setSatelliteDateHint(on: boolean): void {
+    dateHint = on;
+    syncDateLabel();
+  }
+
   function setGlobe(on: boolean): void {
     globeOn = on;
     syncAir3dRows();
@@ -1115,6 +1144,7 @@ export function createSettings(
     setRegionArmed,
     setRegionActivity,
     setSatelliteDate,
+    setSatelliteDateHint,
     setGlobe,
     setAir3dChecked,
     feedRates: feedGroup,

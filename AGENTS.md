@@ -123,9 +123,22 @@ commit it; delete it to reset all cached data.
   opacity; forced 100 without a working carto key). Boot seed: GIBS publishes its newest UTC
   days as a UNIFORM all-black placeholder composite (byte-identical tiles;
   404→502 while mid-composite) — `resolveSatelliteDate` walks back to the
-  newest NON-uniform day via the LOCAL tile route (z2 probes; never NASA
-  from the browser, R10), seeding only when no date was explicitly stored
-  (a deliberate pick, even a black day, is honored verbatim).
+  newest real day via the LOCAL tile route (never NASA from the browser,
+  R10). Provenance since 2026-12-04: `radar.satelliteDateSeeded` holds the
+  seeded day, `""` an explicit user commit (`markSatelliteDateExplicit` at
+  main's onSatelliteDate seam), absent = legacy/unknown — the resolver
+  re-seeds when nothing is stored OR the stored date is its own seed
+  (GIBS ages days into validity) and never touches an explicit pick. The
+  probe samples z0 + both z1 + two z2 tiles and vetoes placeholder-dark
+  samples (≥90 % black px AND ≤256 distinct colors — publication is
+  progressive per zoom: a candidate day can have a real z0 under
+  still-placeholder coarse tiles, and dithered-black placeholder tiles
+  differ in bytes from the pure-black one, while a real night side has
+  JPEG noise, hundreds+ of colors). Stale-page heal (`healStaleSatelliteDate`,
+  createMap gibs boot): probes the EFFECTIVE date — a legacy-stored
+  missing/black day re-resolves + seed-marks; an explicit bad pick is kept
+  verbatim and the settings date row labels it "no imagery for this date"
+  (`satelliteDateHint`, cleared on commit); network-inconclusive never acts.
   Basemap swaps anchor the
   raster BELOW the whole overlay chain (first present of flight-trail →
   hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring

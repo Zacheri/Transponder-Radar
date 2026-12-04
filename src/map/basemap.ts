@@ -4,7 +4,8 @@ import {
   saveBasemap,
   loadSatelliteDate,
   saveSatelliteDate,
-  hasStoredSatelliteDate,
+  satelliteDateProvenance,
+  saveSatelliteDateSeed,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
@@ -112,16 +113,67 @@ export async function resolveBasemap(
 
 export type SatDateProbe = "real" | "uniform" | "missing" | "network";
 
-// Three z2 tiles far apart (same coords the server's own Carto probe uses):
-// real JPEGs of different hemispheres are never byte-identical; the missing-day
-// placeholder is identical at every coordinate. z2, not z1: a mid-composite day
-// can partially fill two z1 tiles while the actual imagery (z2+) is still the
-// uniform placeholder — three z2 tiles all-equal is the robust signature. A
-// 404/502 (missing) is not "network" — network is a failed fetch (server
-// unreachable).
+// A sample tile counts as placeholder-black at ≥ this black-pixel fraction…
+export const DARK_TILE_BLACK_FRAC = 0.9;
+// …combined with ≤ this many distinct colors. The AND is what separates the
+// placeholder (1 pure color, or NASA's dithered black at 134 colors on
+// 99.5 % black) from a REAL night-side tile: true-color night looks black
+// but carries JPEG noise — hundreds-to-thousands of distinct colors.
+export const DARK_TILE_DISTINCT = 256;
+
+/** Darkness profile of a tile: black-pixel fraction + distinct-color count
+ * (capped), or null = cannot decode. */
+export type TileDarkness = (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>;
+
+// Browser default: decode the JPEG through createImageBitmap + a 2-D canvas.
+// Absent (Node/vitest) yields null = the probe degrades to bytes-only rules.
+const browserTileDarkness: TileDarkness = async (buf) => {
+  if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") return null;
+  try {
+    const bmp = await createImageBitmap(new Blob([buf], { type: "image/jpeg" }));
+    const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(bmp, 0, 0);
+    const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+    let black = 0;
+    const colors = new Set<number>();
+    for (let i = 0; i < d.length; i += 4) {
+      if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 8) black++;
+      // Stop adding one PAST the cap — an exact count above it is
+      // meaningless, but "capped at 258" must stay distinguishable from
+      // "truly 1 color" (the placeholder) vs noisy real tiles.
+      if (colors.size <= DARK_TILE_DISTINCT + 2) colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    }
+    return { blackFrac: black / (d.length / 4), distinct: colors.size };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The tiles the BOOT VIEW actually renders (zoom ~1.5 → z0/z1) plus two
+ * distant z2 samples: 0/0/0, 1/0/0, 1/0/1, 2/0/1, 2/3/1. Real JPEGs of
+ * different hemispheres are never byte-identical; the all-black placeholder
+ * is (1665 identical bytes at every coordinate on the user's 2026-12-02
+ * day). Byte equality alone is not enough (fix wave 2026-12-04, every trap
+ * measured live): publication is PROGRESSIVE — 2026-12-01 measured real z2
+ * tiles with the centre-view z1/z3/z4 tiles STILL placeholder (opaque-but-
+ * black globe), and a newer day serves dithered-black tiles whose bytes
+ * differ from the placeholder (99.5 % black px, 134 colors). So: any byte
+ * disagreement across the set makes the day a candidate, and the candidate
+ * is real only if NO sample decodes as placeholder-dark (≥ 90 % black px
+ * AND ≤ 256 distinct colors — a real night tile has JPEG noise, hundreds
+ * of colors+). Undecodable samples degrade to the byte rule. A 404/502
+ * (missing) is not "network" — network is a failed fetch (server
+ * unreachable).
+ */
+export const PROBE_TILES = ["0/0/0", "1/0/0", "1/0/1", "2/0/1", "2/3/1"] as const;
+
 export async function probeSatelliteDate(
   date: string,
   fetchImpl: typeof fetch = fetch,
+  darkness: TileDarkness = browserTileDarkness,
 ): Promise<SatDateProbe> {
   const get = async (tile: string): Promise<{ status: number; buf: ArrayBuffer | null } | null> => {
     try {
@@ -131,19 +183,23 @@ export async function probeSatelliteDate(
       return null; // fetch threw → network
     }
   };
-  const tiles = await Promise.all([get("2/0/1"), get("2/3/1"), get("2/1/1")]);
+  const tiles = await Promise.all(PROBE_TILES.map((t) => get(t)));
   if (tiles.some((t) => !t)) return "network";
   const got = tiles as { status: number; buf: ArrayBuffer | null }[];
   if (got.some((t) => t.status !== 200 || !t.buf)) return "missing";
-  const [a, b, c] = got.map((t) => new Uint8Array(t.buf!));
+  const bytes = got.map((t) => new Uint8Array(t.buf!));
   const same = (x: Uint8Array, y: Uint8Array): boolean => {
     if (x.length !== y.length) return false;
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
     return true;
   };
-  // Uniform = every tile byte-identical (the placeholder). Any two differing →
-  // real imagery.
-  return same(a, b) && same(a, c) ? "uniform" : "real";
+  if (bytes.every((b) => same(b, bytes[0]))) return "uniform";
+  for (const t of got) {
+    const d = await darkness(t.buf!);
+    if (d !== null && d.blackFrac >= DARK_TILE_BLACK_FRAC && d.distinct <= DARK_TILE_DISTINCT)
+      return "uniform";
+  }
+  return "real";
 }
 
 // The newest date with real tiles, at most `maxBack` days old, else null.
@@ -151,29 +207,73 @@ export async function newestRealSatelliteDate(
   fetchImpl: typeof fetch = fetch,
   now = new Date(),
   maxBack = 7,
+  darkness: TileDarkness = browserTileDarkness,
 ): Promise<string | null> {
   for (let back = 1; back <= maxBack; back++) {
     const d = shiftIsoDate(todayIso(now), -back, now);
-    if ((await probeSatelliteDate(d, fetchImpl)) === "real") return d;
+    if ((await probeSatelliteDate(d, fetchImpl, darkness)) === "real") return d;
   }
   return null;
 }
 
-// Seeds radar.satelliteDate with the newest real day — but ONLY when the date
-// was never explicitly chosen (the absent default). An explicit pick is honored
-// verbatim (the user may want a specific black/historical day). On network
-// failure it leaves storage untouched, so an offline reload replays the cache.
+// Seeds radar.satelliteDate with the newest real day — whenever the stored
+// date was not an explicit user pick: nothing stored, or a stored value the
+// resolver itself seeded (marker match — re-resolves EVERY boot, so GIBS
+// days that age into validity are picked up). An explicit pick (marker
+// cleared by a settings commit) is honored verbatim forever, and a legacy
+// stored date whose provenance was lost (marker absent/stale) is honored
+// here too — the boot heal owns that trap. On network failure storage is
+// left untouched, so an offline reload replays the cache.
 // Returns the effective date the boot should render.
 export async function resolveSatelliteDate(
   fetchImpl: typeof fetch = fetch,
   storage: StorageLike = localStorage,
   now = new Date(),
 ): Promise<string> {
-  if (hasStoredSatelliteDate(storage)) return loadSatelliteDate(storage, now);
+  const prov = satelliteDateProvenance(storage);
+  if (prov !== "none" && prov !== "seeded") return loadSatelliteDate(storage, now);
   const real = await newestRealSatelliteDate(fetchImpl, now);
   if (!real) return loadSatelliteDate(storage, now); // all-missing or offline: default (yesterday)
   saveSatelliteDate(real, storage);
+  saveSatelliteDateSeed(real, storage);
   return real;
+}
+
+/**
+ * Stale-page heal (fix wave 2026-12-04, user stuck on 2026-12-03): the
+ * resolver only runs its walk for none/seeded provenance, so a date stored
+ * by an older build (provenance lost) can 404 or ride the all-black
+ * placeholder forever — the map silently holes out. At boot, probe the
+ * EFFECTIVE date; if it is missing/uniform, re-resolve to the newest real
+ * day and seed-marker the result (so it now re-validates each boot). An
+ * explicit pick is NEVER overwritten — the user chose it — the caller only
+ * surfaces the hint. Inconclusive probes (network) never act.
+ */
+export type SatelliteDateHeal = {
+  /** The date to render (possibly re-seeded). */
+  date: string;
+  /** What the probe said about the EFFECTIVE date before any heal. */
+  state: SatDateProbe;
+  healed: boolean;
+  /** True = bad date stays shown and the UI should say why. */
+  hint: boolean;
+};
+
+export async function healStaleSatelliteDate(
+  fetchImpl: typeof fetch = fetch,
+  storage: StorageLike = localStorage,
+  now = new Date(),
+  darkness: TileDarkness = browserTileDarkness,
+): Promise<SatelliteDateHeal> {
+  const date = loadSatelliteDate(storage, now);
+  const state = await probeSatelliteDate(date, fetchImpl, darkness);
+  if (state === "real" || state === "network") return { date, state, healed: false, hint: false };
+  if (satelliteDateProvenance(storage) === "explicit") return { date, state, healed: false, hint: true };
+  const real = await newestRealSatelliteDate(fetchImpl, now, 7, darkness);
+  if (!real) return { date, state, healed: false, hint: true };
+  saveSatelliteDate(real, storage);
+  saveSatelliteDateSeed(real, storage);
+  return { date: real, state, healed: true, hint: false };
 }
 
 // --- Satellite basemaps (wave 14 §B/§C) -----------------------------------

@@ -10,6 +10,9 @@ import {
   saveSatelliteDate,
   loadSatelliteBlend,
   saveSatelliteBlend,
+  satelliteDateProvenance,
+  saveSatelliteDateSeed,
+  markSatelliteDateExplicit,
 } from "../src/data/basemap-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -151,5 +154,54 @@ describe("satellite blend", () => {
     expect(s.map.get("radar.satelliteBlend")).toBe("65");
     expect(loadSatelliteBlend(s)).toBe(65);
     expect(() => saveSatelliteBlend(50, throwingStorage())).not.toThrow();
+  });
+});
+
+// Fix wave 2026-12-04 — seeded-date provenance. radar.satelliteDateSeeded
+// stores the value the boot resolver seeded (or "" once an explicit user
+// commit cleared it), so an old build's default can never masquerade as an
+// explicit pick forever.
+describe("satellite-date provenance (radar.satelliteDateSeeded)", () => {
+  it("none: no valid stored date (marker alone does not count)", () => {
+    expect(satelliteDateProvenance(stubStorage())).toBe("none");
+    expect(satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "banana" }))).toBe("none");
+    expect(satelliteDateProvenance(stubStorage({ "radar.satelliteDateSeeded": "2026-12-01" }))).toBe("none");
+  });
+  it("seeded: the marker equals the stored date", () => {
+    expect(
+      satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "2026-12-01", "radar.satelliteDateSeeded": "2026-12-01" })),
+    ).toBe("seeded");
+  });
+  it("explicit: the cleared (empty-string) marker sentinel", () => {
+    expect(
+      satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "" })),
+    ).toBe("explicit");
+  });
+  it("unknown: legacy stored date, stale marker, or corrupt marker", () => {
+    expect(satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "2026-11-15" }))).toBe("unknown");
+    expect(
+      satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "2026-12-01" })),
+    ).toBe("unknown");
+    expect(
+      satelliteDateProvenance(stubStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "banana" })),
+    ).toBe("unknown");
+  });
+  it("unknown: a throwing storage (never defaults to explicit)", () => {
+    expect(satelliteDateProvenance(throwingStorage())).toBe("unknown");
+  });
+  it("saveSatelliteDateSeed records the day; invalid values never land", () => {
+    const s = stubStorage();
+    saveSatelliteDateSeed("2026-12-01", s);
+    expect(s.map.get("radar.satelliteDateSeeded")).toBe("2026-12-01");
+    saveSatelliteDateSeed("nope", s);
+    expect(s.map.get("radar.satelliteDateSeeded")).toBe("2026-12-01");
+    expect(() => saveSatelliteDateSeed("2026-12-01", throwingStorage())).not.toThrow();
+  });
+  it("markSatelliteDateExplicit writes the sentinel and leaves the date alone", () => {
+    const s = stubStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "2026-12-01" });
+    markSatelliteDateExplicit(s);
+    expect(s.map.get("radar.satelliteDateSeeded")).toBe("");
+    expect(s.map.get("radar.satelliteDate")).toBe("2026-11-15");
+    expect(satelliteDateProvenance(s)).toBe("explicit");
   });
 });

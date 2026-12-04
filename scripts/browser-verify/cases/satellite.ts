@@ -1,5 +1,5 @@
 import type { Page } from "playwright-core";
-import { runPageModule, pickRealGibsDate, DEV_ORIGIN } from "../lib/session";
+import { runPageModule, pickRealGibsDate, pageDarknessOf, DEV_ORIGIN } from "../lib/session";
 import type { Evidence, CondResult } from "../pages/satellite.page";
 
 // Bug wave 2026-12-03 ("satellite feed still seems borked"): proves the
@@ -14,7 +14,15 @@ export const name = "satellite";
 export const description = "gibs satellite raster renders on globe at z1–z4 (+pitch, +blend), real tiles";
 
 export async function run(page: Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }> {
-  const picked = await pickRealGibsDate(DEV_ORIGIN);
+  // Centre-view ([-98,40]) z3/z4 tiles: this case renders down to z4, and
+  // GIBS publication is progressive per zoom — the pick must prove those
+  // tiles too (pure-black placeholders measured live 2026-12-04).
+  const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), pageDarknessOf(page), [
+    "3/1/2",
+    "3/1/3",
+    "4/3/5",
+    "4/2/6",
+  ]);
   console.log(`  gibs date ${picked.date ?? "NONE"} — ${picked.tried.map((t) => `${t.date}:${t.state}`).join(" ")}`);
   if (!picked.date) {
     return {

@@ -104,15 +104,46 @@ export function saveSatelliteDate(iso: string, storage: StorageLike): void {
   }
 }
 
-// True only when a valid date was EXPLICITLY stored (not the absent-default
-// yield). The boot resolver honors an explicit pick (even a black day — the
-// user chose it) and only ever seeds a date when none was stored, so it can
-// never fight the settings date control.
-export function hasStoredSatelliteDate(storage: StorageLike): boolean {
+// Seeded-date provenance (fix wave 2026-12-04): radar.satelliteDateSeeded
+// records the date the BOOT RESOLVER last seeded — or "" once an explicit
+// user commit cleared it (clear = sentinel write, so "cleared" stays
+// distinguishable from "never existed"). Without it, an old build's default
+// or its own earlier seed masquerades as an explicit pick forever (the
+// resolver's old hasStoredSatelliteDate gate could never tell them apart).
+const SEED_KEY = "radar.satelliteDateSeeded";
+
+export type SatDateProvenance = "none" | "seeded" | "explicit" | "unknown";
+
+export function satelliteDateProvenance(storage: StorageLike): SatDateProvenance {
   try {
-    return isValidIsoDate(storage.getItem(DATE_KEY) ?? "");
+    const raw = storage.getItem(DATE_KEY);
+    if (!isValidIsoDate(raw ?? "")) return "none";
+    const marker = storage.getItem(SEED_KEY);
+    if (marker === "") return "explicit";
+    if (marker === null) return "unknown"; // legacy stored date, provenance lost
+    if (isValidIsoDate(marker) && marker === raw) return "seeded";
+    return "unknown"; // stale or corrupt marker: never evidence of intent
   } catch {
-    return false;
+    return "unknown";
+  }
+}
+
+export function saveSatelliteDateSeed(iso: string, storage: StorageLike): void {
+  if (!isValidIsoDate(iso)) return;
+  try {
+    storage.setItem(SEED_KEY, iso);
+  } catch {
+    // storage unavailable
+  }
+}
+
+// The explicit-commit marker: the date below is the user's, honored verbatim
+// forever after (resolver and heal both stand down).
+export function markSatelliteDateExplicit(storage: StorageLike): void {
+  try {
+    storage.setItem(SEED_KEY, "");
+  } catch {
+    // storage unavailable
   }
 }
 

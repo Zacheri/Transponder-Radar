@@ -192,6 +192,7 @@ function setup(
     date?: string;
     blend?: number;
     cartoAvailable?: boolean;
+    hint?: boolean;
   } = {},
   air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
 ) {
@@ -221,6 +222,7 @@ function setup(
     blendInitial: mapDisplay.blend ?? 100,
     onBlend: vi.fn(),
     ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
+    ...(mapDisplay.hint === undefined ? {} : { satelliteDateHint: mapDisplay.hint }),
     air3dOn: air3d.on ?? true,
     setAir3d: vi.fn(),
     air3dExag: air3d.exag ?? "auto",
@@ -290,6 +292,11 @@ function setup(
     today: () => must(byClass(root, "settings-boost-today"), "cr-today span"),
     basemapSel: () => byAria("Basemap", "select"),
     satDate: () => byAria("Satellite date", "input"),
+    dateLabel: () =>
+      must(
+        find(root, (el) => el.tag === "label" && typeof el.textContent === "string" && el.textContent.startsWith("Satellite date")),
+        "satellite-date label",
+      ),
     dayBtn: (label: string) =>
       must(
         find(root, (el) => el.tag === "button" && attr(el, "aria-label") === label),
@@ -938,6 +945,28 @@ describe("settings Map display group", () => {
       expect(disabled(el)).toBe(false);
       expect(attr(el, "aria-disabled")).toBe("false");
     }
+  });
+
+  // Fix wave 2026-12-04 (c): honest no-imagery signal — the boot probe's
+  // verdict on the effective date renders in the label, never an auto-swap.
+  it("the date label is plain when the boot probe found imagery", () => {
+    const { dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    expect(dateLabel().textContent).toBe("Satellite date");
+  });
+
+  it("a hinted boot labels the row no-imagery with an explanatory tooltip", () => {
+    const { dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", hint: true });
+    expect(dateLabel().textContent).toBe("Satellite date (no imagery for this date)");
+    expect(String((dateLabel() as unknown as { title?: string }).title ?? "").length).toBeGreaterThan(10);
+  });
+
+  it("setSatelliteDateHint flips the label both ways", () => {
+    const { ui, dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const plain = dateLabel().textContent;
+    ui.setSatelliteDateHint(true);
+    expect(dateLabel().textContent).toBe("Satellite date (no imagery for this date)");
+    ui.setSatelliteDateHint(false);
+    expect(dateLabel().textContent).toBe(plain);
   });
 
   it("the native calendar picker commits via change (the no-keydown path)", () => {
