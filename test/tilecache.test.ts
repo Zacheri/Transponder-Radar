@@ -740,7 +740,9 @@ describe("GET /tiles/gibs/:date/... — dated true color", () => {
     await cache.init();
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
-    expect(res.headers["cache-control"]).toBe("public, max-age=86400");
+    // Young under the injected clock (a few ms past epoch): dated sources
+    // answer no-cache until the day ages past the maturity window.
+    expect(res.headers["cache-control"]).toBe("no-cache");
     const again = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
     expect(new Uint8Array(again.rawPayload)).toEqual(png(5));
     await app.close();
@@ -1177,6 +1179,96 @@ describe("date and source segments cannot traverse", () => {
     const res = await app.inject({ method: "GET", url });
     expect([400, 404]).toContain(res.statusCode);
     expect(urls).toHaveLength(0);
+    await app.close();
+  });
+});
+
+describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
+  // GIBS re-publishes tiles for a YOUNG date (placeholder -> partial -> real
+  // imagery under the same URL). The disk cache must not freeze those bytes
+  // forever: dates newer than `now - 3 days` get a 2 h TTL and a stale-serve
+  // fallback, and their responses tell the browser to revalidate. Older days
+  // are immutable and cache exactly as before.
+  const DAY = 86_400_000;
+  const TTL = 7_200_000;
+  const base = Date.UTC(2026, 11, 5, 12); // 2026-12-05T12:00Z
+  let clockMs: number;
+
+  type Body = { ok: boolean; contentType: string; body: Uint8Array };
+  function makeAged(dir: string, bodies: (call: number) => Body[]) {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      const seq = bodies(calls);
+      const r = seq[Math.min(calls++, seq.length - 1)];
+      return {
+        ok: r.ok,
+        status: r.ok ? 200 : 404,
+        headers: { get: (k: string) => (k === "content-type" ? r.contentType : null) },
+        arrayBuffer: async () => r.body.buffer.slice(r.body.byteOffset, r.body.byteOffset + r.body.byteLength) as ArrayBuffer,
+      };
+    }) as unknown as typeof fetch;
+    clockMs = base;
+    const cache = createTileCache({
+      sources: defaultSources("test-key"),
+      dir,
+      fetchImpl,
+      now: () => clockMs,
+      log: () => {},
+    });
+    return { cache, calls: () => calls };
+  }
+  const real = (n: number) => ({ ok: true, contentType: "image/jpeg", body: png(n) });
+  const gone = { ok: false, contentType: "", body: new Uint8Array() };
+  const url = (d: string) => `/tiles/gibs/${d}/1/0/0.jpg`;
+  const YOUNG = "2026-12-05"; // = clock day -> immature
+  const OLD = "2026-12-01"; // 4 days old -> mature
+
+  it("young dates revalidate after the TTL and adopt re-published bytes", async () => {
+    const dir = await tmpDir();
+    const { cache, calls } = makeAged(dir, () => [real(5), real(9)]);
+    await cache.init();
+    const app = await serve(cache);
+    const a = await app.inject({ method: "GET", url: url(YOUNG) });
+    expect(a.statusCode).toBe(200);
+    expect(a.headers["cache-control"]).toBe("no-cache");
+    clockMs += TTL - 60_000; // still young-of-age, still within TTL
+    const b = await app.inject({ method: "GET", url: url(YOUNG) });
+    expect(new Uint8Array(b.rawPayload)).toEqual(png(5));
+    expect(calls()).toBe(1);
+    clockMs += TTL; // past the TTL -> refetch and adopt the new bytes
+    const c = await app.inject({ method: "GET", url: url(YOUNG) });
+    expect(new Uint8Array(c.rawPayload)).toEqual(png(9));
+    expect(calls()).toBe(2);
+    await app.close();
+  });
+
+  it("when the refresh fails a young tile serves stale rather than 502", async () => {
+    const dir = await tmpDir();
+    const { cache, calls } = makeAged(dir, () => [real(5), gone]);
+    await cache.init();
+    const app = await serve(cache);
+    await app.inject({ method: "GET", url: url(YOUNG) });
+    clockMs += TTL + 1;
+    const stale = await app.inject({ method: "GET", url: url(YOUNG) });
+    expect(stale.statusCode).toBe(200);
+    expect(new Uint8Array(stale.rawPayload)).toEqual(png(5));
+    expect(stale.headers["cache-control"]).toBe("no-cache");
+    expect(calls()).toBe(2); // the refresh was genuinely attempted
+    await app.close();
+  });
+
+  it("mature dates stay immutable: one fetch, full cache headers, forever", async () => {
+    const dir = await tmpDir();
+    const { cache, calls } = makeAged(dir, () => [real(5)]);
+    await cache.init();
+    const app = await serve(cache);
+    const a = await app.inject({ method: "GET", url: url(OLD) });
+    expect(a.headers["cache-control"]).toBe("public, max-age=86400");
+    clockMs += 100 * DAY;
+    const b = await app.inject({ method: "GET", url: url(OLD) });
+    expect(new Uint8Array(b.rawPayload)).toEqual(png(5));
+    expect(b.headers["cache-control"]).toBe("public, max-age=86400");
+    expect(calls()).toBe(1);
     await app.close();
   });
 });

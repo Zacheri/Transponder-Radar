@@ -83,6 +83,19 @@ export function defaultSources(cartoKey = ""): Record<string, TileSource> {
 const MAX_Z = 19; // global shape cap (>= every source's maxzoom)
 export const TILE_CACHE_MAX_BYTES_DEFAULT = 524_288_000; // 500 MB
 const CACHE_CONTROL = "public, max-age=86400";
+
+// GIBS re-publishes tiles for a YOUNG date (placeholder -> partial -> real
+// under the same URL), so dated sources are only immutable after aging.
+// Young dates: 2 h disk TTL, browser revalidation, and stale-serve when a
+// refresh fails (a stale tile beats a hole). (2026-12-05: placeholder-era
+// tiles froze in the cache and served black forever.)
+const DAY_MS = 86_400_000;
+const IMMATURE_WINDOW_DAYS = 3;
+const IMMATURE_TTL_MS = 2 * 3600_000;
+function immatureDate(dateIso: string, nowMs: number): boolean {
+  const t = Date.parse(`${dateIso}T00:00:00Z`);
+  return Number.isFinite(t) && t > nowMs - IMMATURE_WINDOW_DAYS * DAY_MS;
+}
 const COORD_RE = /^\d+$/; // no signs, decimals or traversal
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SEGMENT_RE = /^(?:static|\d{4}-\d{2}-\d{2})$/; // cache-path segment under a source
@@ -100,7 +113,7 @@ export interface TileCacheStatus {
 }
 
 export type TileResult =
-  | { status: 200; body: Buffer; contentType: string }
+  | { status: 200; body: Buffer; contentType: string; noStore?: boolean }
   | { status: 400 | 404 | 502 | 503; error: string };
 
 /**
@@ -163,6 +176,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   const sources = new Map(Object.entries(opts.sources ?? defaultSources()));
   const maxBytes = opts.maxBytes ?? TILE_CACHE_MAX_BYTES_DEFAULT;
   const now = opts.now ?? Date.now;
+  // Write time per cache id from the INJECTED clock — fs mtime would compare
+  // a wall clock against test time and could not expire deterministically.
+  const writtenAt = new Map<string, number>();
   const log = opts.log ?? (() => {});
 
   // id "<source>/<segment>/<z>/<x>/<y>" → on-disk path (relative; adopted
@@ -365,6 +381,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     const rel = `${id}.${src.ext}`;
     const contentType = IMAGE_TYPE[src.ext];
 
+    const young = src.cacheDates ? immatureDate(date as string, now()) : false;
+    const youngMark = young ? ({ noStore: true } as const) : {};
+    // On a TTL-expired young hit the body is kept as stale-serve insurance:
+    // if the refresh fails, a slightly old tile beats a 502 hole.
+    let stale: { body: Buffer; contentType: string } | null = null;
     const known = index.get(id);
     if (known) {
       // Adopted flat files live at their scanned path, not the canonical one.
@@ -375,8 +396,13 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // the store below overwrite or fail honestly instead of serving an
         // empty 200 forever.
         if (body.length > 0) {
-          index.set(id, { ...known, atime: now() }); // touch-on-hit
-          return { status: 200, body, contentType };
+          const written = writtenAt.get(id);
+          const fresh = written === undefined || now() - written <= IMMATURE_TTL_MS;
+          if (!young || fresh) {
+            index.set(id, { ...known, atime: now() }); // touch-on-hit
+            return { status: 200, body, contentType, ...youngMark };
+          }
+          stale = { body, contentType };
         }
       } catch {
         /* raced eviction — fall through to a refetch */
@@ -389,8 +415,10 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       try {
         const body = await readFile(join(opts.dir, rel));
         if (body.length > 0) {
+          // Drop-in canonical files have unknown age: young ones are served
+          // but re-fetched on the next request (no writtenAt entry).
           index.set(id, { path: rel, size: body.length, atime: now() });
-          return { status: 200, body, contentType };
+          return { status: 200, body, contentType, ...youngMark };
         }
       } catch {
         /* miss */
@@ -403,6 +431,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!res.ok) {
         lastFailed = true;
         log(`tiles: upstream ${res.status} for ${id}`);
+        if (stale) return { status: 200, ...stale, noStore: true };
         return { status: 502, error: "upstream failed" };
       }
       const ctype = res.headers.get("content-type") ?? "";
@@ -411,10 +440,12 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!ctype.startsWith(contentType)) {
         lastFailed = true;
         log(`tiles: upstream served ${ctype || "unknown type"} for ${id}`);
+        if (stale) return { status: 200, ...stale, noStore: true };
         return { status: 502, error: "upstream failed" };
       }
       if (await store(id, src.ext, body)) {
         index.set(id, { path: rel, size: body.length, atime: now() });
+        writtenAt.set(id, now());
         if (adopted) {
           // The canonical file replaces the adopted legacy spelling; retire
           // it, or both spellings sit on disk and the flat one lingers as
@@ -425,10 +456,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         await evict();
       }
       // Even when the store failed the bytes are valid — serve them.
-      return { status: 200, body, contentType };
+      return { status: 200, body, contentType, ...youngMark };
     } catch (e) {
       lastFailed = true;
       log(`tiles: ${id} fetch failed — ${errText(e)}`);
+      if (stale) return { status: 200, ...stale, noStore: true };
       return { status: 502, error: "upstream failed" };
     } finally {
       inflight--;
@@ -481,7 +513,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void {
   const sendTile = (reply: FastifyReply, r: TileResult): unknown => {
     if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
-    reply.header("Cache-Control", CACHE_CONTROL);
+    reply.header("Cache-Control", r.noStore ? "no-cache" : CACHE_CONTROL);
     return reply.type(r.contentType).send(r.body);
   };
 

@@ -101,8 +101,14 @@ commit it; delete it to reset all cached data.
   (https://carto.com/basemaps/apikey) passed as **`?key=`** — `?apiKey=` is
   silently ignored. Since wave 13 the browser never talks to Carto: the server
   proxies tiles through `GET /tiles/{z}/{x}/{y}.png` with an atime-LRU disk
-  cache (`data/tiles/`, `server/tilecache.ts`, `TILE_CACHE_MAX_BYTES` cap) —
+  cache (`data/tiles/`, `TILE_CACHE_MAX_BYTES` cap) —
   revisited areas render offline; the key never ships to the client.
+  **Dated sources age** (GIBS re-publishes young dates!): dates newer than
+  `now − 3 d` cache with a 2 h TTL (injected-clock `writtenAt`, not fs mtime),
+  serve `Cache-Control: no-cache`, refresh-then-adopt upstream's new bytes,
+  and serve STALE rather than 502 when the refresh fails; matured days stay
+  immutable (`public, max-age=86400`). Placeholder-era tiles froze in the
+  cache once and served black forever — never again by construction.
 - Keyless/invalid requests return the **"API KEY REQUIRED" placeholder as a
   normal 200 `image/png`** — HTTP status cannot detect failure. The placeholder
   is byte-identical at every coordinate; real tiles differ. `GET /tiles/probe`
