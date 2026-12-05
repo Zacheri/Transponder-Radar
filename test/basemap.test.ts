@@ -342,14 +342,28 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     });
   });
 
-  describe("healStaleSatelliteDate (stale-page trap, fix wave 2026-12-04)", () => {
+  // Fix wave 2026-12-05 — the provenance × state matrix. A MISSING date
+  // (404/502 everywhere) is not renderable at all, so it heals regardless of
+  // provenance; an explicit wish heals into radar.satelliteDateWanted and the
+  // "switched" hint names both days. A UNIFORM (all-black composite) date
+  // DOES render, so an explicit pick is kept — with the "placeholder" hint
+  // carrying the newest real day for a one-click switch. When nothing in the
+  // window is real, the stored date stays under the "no-data" hint.
+  describe("healStaleSatelliteDate (provenance × state matrix, fix wave 2026-12-05)", () => {
     it("bad stored date without provenance → re-resolves and seed-marker records", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
       const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
-      expect(heal).toEqual({ date: "2026-12-01", state: "missing", healed: true, hint: false });
+      expect(heal).toEqual({
+        date: "2026-12-01",
+        state: "missing",
+        healed: true,
+        hint: { kind: "none" },
+      });
       expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
       expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+      // Never theirs — no wish to remember, no switched label.
+      expect(storage.writes).not.toContain("radar.satelliteDateWanted=2026-12-03");
     });
 
     it("bad seeded date re-resolves too (seeded is not explicit)", async () => {
@@ -358,38 +372,75 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal.date).toBe("2026-12-01");
       expect(heal.healed).toBe(true);
+      expect(heal.hint).toEqual({ kind: "none" });
     });
 
-    it("explicit pick is NEVER overwritten — hint instead", async () => {
+    it("explicit MISSING date heals too — the wish is remembered, hint switched", async () => {
+      // A 404-everywhere day renders NOTHING; honoring it verbatim strands
+      // the user on a blank map with a label they'll never connect. The wish
+      // survives in radar.satelliteDateWanted; the label names both days.
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03", "radar.satelliteDateSeeded": "" });
-      const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-01": "real" });
+      const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
-      expect(heal).toEqual({ date: "2026-12-03", state: "missing", healed: false, hint: true });
+      expect(heal).toEqual({
+        date: "2026-12-01",
+        state: "missing",
+        healed: true,
+        hint: { kind: "switched", wanted: "2026-12-03" },
+      });
+      expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteDateWanted=2026-12-03");
+      // The healed day is seeded, so later boots re-validate it.
+      expect(storage.map.get("radar.satelliteDateSeeded")).toBe("2026-12-01");
+    });
+
+    it("explicit UNIFORM date is kept — placeholder hint offers the newest real day", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-02", "radar.satelliteDateSeeded": "" });
+      const fetchImpl = policyFetch({ "2026-12-02": "uniform", "2026-12-01": "real" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal).toEqual({
+        date: "2026-12-02",
+        state: "uniform",
+        healed: false,
+        hint: { kind: "placeholder", useDate: "2026-12-01" },
+      });
       expect(storage.writes).toEqual([]);
+      expect(storage.map.get("radar.satelliteDateSeeded")).toBe("");
     });
 
     it("real date: pass-through, no writes", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-01" });
       const fetchImpl = policyFetch({ "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
-      expect(heal).toEqual({ date: "2026-12-01", state: "real", healed: false, hint: false });
+      expect(heal).toEqual({ date: "2026-12-01", state: "real", healed: false, hint: { kind: "none" } });
       expect(storage.writes).toEqual([]);
     });
 
     it("network failure: inconclusive → no swap, no hint, no writes", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
       const heal = await healStaleSatelliteDate(throwingFetch(), storage, now);
-      expect(heal).toEqual({ date: "2026-12-03", state: "network", healed: false, hint: false });
+      expect(heal).toEqual({ date: "2026-12-03", state: "network", healed: false, hint: { kind: "none" } });
       expect(storage.writes).toEqual([]);
     });
 
-    it("bad date with no real day in the window: hint, leave storage alone", async () => {
+    it("bad date with no real day in the window: keep the date, no-data hint", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
       const fetchImpl = policyFetch({ "2026-12-03": "uniform" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal.date).toBe("2026-12-03");
       expect(heal.healed).toBe(false);
-      expect(heal.hint).toBe(true);
+      expect(heal.hint).toEqual({ kind: "no-data" });
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("explicit bad date with no real day in the window: kept under the no-data hint", async () => {
+      const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03", "radar.satelliteDateSeeded": "" });
+      const fetchImpl = policyFetch({ "2026-12-03": "missing" });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal.date).toBe("2026-12-03");
+      expect(heal.healed).toBe(false);
+      expect(heal.hint).toEqual({ kind: "no-data" });
       expect(storage.writes).toEqual([]);
     });
   });

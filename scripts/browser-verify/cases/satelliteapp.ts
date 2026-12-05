@@ -15,9 +15,11 @@ import { decodePng } from "../lib/png";
 //       uniform, provenance marker absent (an old build's stored default) →
 //       the boot heal probes the effective date, re-resolves to the newest
 //       real day, seed-marker records it, and the surface paints imagery.
-//   (c) explicit pick of that same bad day (marker = "" sentinel) → the boot
-//       keeps the date VERBATIM and the settings date row labels it
-//       "no imagery for this date".
+//   (c) explicit pick of that same bad day (marker = "" sentinel) →
+//       fix wave 2026-12-05 matrix: MISSING → heals anyway (a 404 field is
+//       not renderable), the wish moves to radar.satelliteDateWanted and the
+//       label names both days; UNIFORM → kept (it renders), the label says
+//       no-imagery and a "Use <newest real day>" button offers one-click out.
 //
 // Evidence:
 //   1. the boot resolved + persisted a real-tile date (matching the Node-side
@@ -28,7 +30,7 @@ import { decodePng } from "../lib/png";
 
 export const name = "satelliteapp";
 export const description =
-  "real app boot with radar.basemap=gibs: seed, stale-date heal (marker provenance), and the no-imagery hint on an explicit bad pick";
+  "real app boot with radar.basemap=gibs: seed, stale-date heal, and the explicit-pick matrix (missing heals + wish, uniform keeps + one-click switch)";
 
 const GIBS_TILE_RE = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\/\d+\/\d+\/\d+\.jpg/;
 
@@ -172,14 +174,19 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: `bg ${(s2.bgFrac * 100).toFixed(1)}%, black ${(s2.blackFrac * 100).toFixed(1)}% of ${s2.n} px`,
   });
 
-  // --- boot 3 (explicit bad pick): the SAME bad date with the cleared-marker
-  // sentinel. Honored verbatim — storage untouched, and the settings date row
-  // says why the globe is empty.
+  // --- boot 3 (explicit bad pick, fix wave 2026-12-05): the SAME bad date
+  // with the cleared-marker sentinel. A MISSING day (404/502 everywhere)
+  // renders nothing, so it heals: storage moves to the newest real day, the
+  // seed marker records it, the wish lands in radar.satelliteDateWanted, and
+  // the date row names both days. A UNIFORM day does render, so it stays with
+  // the no-imagery label plus the one-click "Use <real>" button.
+  const badState = picked.tried.find((t) => t.date === badDate)?.state;
   await page.context().addInitScript((d: string) => {
     localStorage.setItem("radar.satelliteDate", d);
     localStorage.setItem("radar.satelliteDateSeeded", "");
     localStorage.setItem("radar.basemap", "gibs");
     localStorage.setItem("radar.projection", "globe");
+    localStorage.removeItem("radar.satelliteDateWanted");
   }, badDate);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector(".maplibregl-canvas", { timeout: 20_000 });
@@ -188,19 +195,60 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   const explicit = await page.evaluate(() => ({
     date: localStorage.getItem("radar.satelliteDate"),
     marker: localStorage.getItem("radar.satelliteDateSeeded"),
+    wanted: localStorage.getItem("radar.satelliteDateWanted"),
   }));
-  checks.push({
-    name: "an explicit bad-date pick is honored verbatim (no swap, marker kept)",
-    pass: explicit.date === badDate && explicit.marker === "",
-    detail: `date ${explicit.date ?? "null"} marker ${JSON.stringify(explicit.marker ?? null)} (expect ${badDate} / "")`,
-  });
-  const label3 = await readDateLabel(page);
-  checks.push({
-    name: "the hinted boot labels the date row no-imagery",
-    pass: label3 === "Satellite date (no imagery for this date)",
-    detail: `date label = ${JSON.stringify(label3)}`,
-  });
+  if (badState === "uniform") {
+    checks.push({
+      name: "an explicit UNIFORM pick is kept with a one-click switch offered",
+      pass: explicit.date === badDate && explicit.marker === "",
+      detail: `date ${explicit.date ?? "null"} marker ${JSON.stringify(explicit.marker ?? null)} (expect ${badDate} / "")`,
+    });
+    const label3 = await readDateLabel(page);
+    checks.push({
+      name: "the uniform pick labels the date row no-imagery",
+      pass: label3 === "Satellite date (no imagery for this date)",
+      detail: `date label = ${JSON.stringify(label3)}`,
+    });
+    const useText = await readUseButton(page);
+    checks.push({
+      name: "the placeholder hint offers the newest real day at one click",
+      pass: useText === `Use ${realDate}`,
+      detail: `Use button = ${JSON.stringify(useText)} (expect "Use ${realDate ?? "NONE"}")`,
+    });
+  } else {
+    // missing (the standing live state 2026-12-05: recent days 404): the heal
+    // must swap, remember the wish, and label honestly.
+    checks.push({
+      name: "an explicit MISSING pick heals to the newest real day, wish remembered",
+      pass: !!realDate && explicit.date === realDate && explicit.marker === realDate && explicit.wanted === badDate,
+      detail: `stored ${badDate} (missing) → date ${explicit.date ?? "null"} marker ${explicit.marker ?? "null"} wanted ${explicit.wanted ?? "null"} (expect ${realDate ?? "NONE"} / ${realDate ?? "NONE"} / ${badDate})`,
+    });
+    const label3 = await readDateLabel(page);
+    checks.push({
+      name: "the switched boot names the lost wish and the shown day",
+      pass: label3 === `Satellite date (${badDate} has no imagery — showing ${realDate})`,
+      detail: `date label = ${JSON.stringify(label3)}`,
+    });
+    const s3 = await sampleSurface(page);
+    checks.push({
+      name: "the switched boot paints real imagery, not a 404 field",
+      pass: s3.bgFrac <= 0.05 && s3.blackFrac <= 0.6,
+      detail: `bg ${(s3.bgFrac * 100).toFixed(1)}%, black ${(s3.blackFrac * 100).toFixed(1)}% of ${s3.n} px`,
+    });
+  }
   return { checks };
+}
+
+// Gear → Map tab → the placeholder hint's one-click button text (null when absent).
+async function readUseButton(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    (document.querySelector(".map-control-settings") as HTMLElement | null)?.click();
+    (document.querySelector("#settings-tab-map") as HTMLElement | null)?.click();
+    const btn = [...document.querySelectorAll<HTMLButtonElement>(".settings-date-btn")].find(
+      (b) => !b.hidden && (b.textContent ?? "").startsWith("Use "),
+    );
+    return btn?.textContent ?? null;
+  });
 }
 
 // Gear → Map tab → the satellite-date row's label text (null when missing).

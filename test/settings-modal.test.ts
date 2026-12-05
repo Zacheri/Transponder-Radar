@@ -3,7 +3,7 @@ import { createSettings } from "../src/ui/settings.js";
 import type { SettingsStats } from "../src/ui/settings.js";
 import { DEFAULT_ZONES_AUTO, type ZonesCfg } from "../src/ui/zones-cfg.js";
 import type { Region } from "../src/data/regions.js";
-import type { BasemapChoice } from "../src/data/basemap-cfg.js";
+import type { BasemapChoice, SatelliteDateHint } from "../src/data/basemap-cfg.js";
 import { todayIso } from "../src/data/basemap-cfg.js";
 
 // Node-env Vitest without jsdom: a minimal DOM shim covering exactly what
@@ -192,7 +192,7 @@ function setup(
     date?: string;
     blend?: number;
     cartoAvailable?: boolean;
-    hint?: boolean;
+    hint?: SatelliteDateHint;
   } = {},
   air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
 ) {
@@ -301,6 +301,13 @@ function setup(
       must(
         find(root, (el) => el.tag === "button" && attr(el, "aria-label") === label),
         `${label} button`,
+      ),
+    // The one-click switch offered by the placeholder hint (fix wave
+    // 2026-12-05): text and aria-label are dynamic ("Use 2026-12-02").
+    useBtn: () =>
+      must(
+        find(root, (el) => el.tag === "button" && el.textContent.startsWith("Use ")),
+        "use-day button",
       ),
     blendSlider: () => byAria("Satellite blend", "input"),
     air3dCb: () => byAria("3D altitude view", "input"),
@@ -947,25 +954,72 @@ describe("settings Map display group", () => {
     }
   });
 
-  // Fix wave 2026-12-04 (c): honest no-imagery signal — the boot probe's
-  // verdict on the effective date renders in the label, never an auto-swap.
+  // Fix wave 2026-12-05 — the date row renders the boot heal's verdict:
+  // "switched" names the lost wish and the shown day, "placeholder" keeps the
+  // no-imagery label and offers a one-click switch, "no-data" says nothing is
+  // published anywhere yet.
   it("the date label is plain when the boot probe found imagery", () => {
     const { dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
     expect(dateLabel().textContent).toBe("Satellite date");
   });
 
-  it("a hinted boot labels the row no-imagery with an explanatory tooltip", () => {
-    const { dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", hint: true });
+  it("a switched hint names the wanted and shown days with an explanatory tooltip", () => {
+    const { dateLabel, satDate } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "gibs",
+      date: "2026-12-02",
+      hint: { kind: "switched", wanted: "2026-12-04" },
+    });
+    expect(dateLabel().textContent).toBe("Satellite date (2026-12-04 has no imagery — showing 2026-12-02)");
+    expect(String((dateLabel() as unknown as { title?: string }).title ?? "")).toBe(
+      "This day is published later; the newest real imagery is shown automatically.",
+    );
+    // The input shows the SHOWN date — the map renders it, so the row lies by
+    // omission otherwise.
+    expect(satDate().value).toBe("2026-12-02");
+  });
+
+  it("a placeholder hint keeps the no-imagery label and offers a one-click Use button", () => {
+    const { dateLabel, useBtn, opts } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "gibs",
+      date: "2026-12-04",
+      hint: { kind: "placeholder", useDate: "2026-12-02" },
+    });
     expect(dateLabel().textContent).toBe("Satellite date (no imagery for this date)");
     expect(String((dateLabel() as unknown as { title?: string }).title ?? "").length).toBeGreaterThan(10);
+    const btn = useBtn();
+    expect(btn.textContent).toBe("Use 2026-12-02");
+    btn.fire("click");
+    expect(opts.onSatelliteDate).toHaveBeenCalledTimes(1);
+    expect(opts.onSatelliteDate).toHaveBeenCalledWith("2026-12-02");
+  });
+
+  it("a no-data hint says nothing is published yet", () => {
+    const { dateLabel } = setup(true, undefined, DEFAULT_CFG, {
+      basemap: "gibs",
+      hint: { kind: "no-data" },
+    });
+    expect(dateLabel().textContent).toBe("Satellite date (no satellite imagery available yet)");
+    expect(String((dateLabel() as unknown as { title?: string }).title ?? "").length).toBeGreaterThan(10);
+  });
+
+  it("no Use button while the row carries no placeholder hint", () => {
+    const { root, ui } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const anyUse = () =>
+      find(root, (el) => el.tag === "button" && el.textContent.startsWith("Use "));
+    expect(anyUse()).toBeUndefined();
+    ui.setSatelliteDateHint({ kind: "placeholder", useDate: "2026-12-02" });
+    expect(anyUse()).toBeDefined();
+    expect((anyUse() as unknown as { hidden?: boolean }).hidden).not.toBe(true);
+    ui.setSatelliteDateHint({ kind: "none" });
+    expect((anyUse() as unknown as { hidden?: boolean }).hidden).toBe(true);
   });
 
   it("setSatelliteDateHint flips the label both ways", () => {
     const { ui, dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
     const plain = dateLabel().textContent;
-    ui.setSatelliteDateHint(true);
-    expect(dateLabel().textContent).toBe("Satellite date (no imagery for this date)");
-    ui.setSatelliteDateHint(false);
+    ui.setSatelliteDateHint({ kind: "no-data" });
+    expect(dateLabel().textContent).toBe("Satellite date (no satellite imagery available yet)");
+    ui.setSatelliteDateHint({ kind: "none" });
     expect(dateLabel().textContent).toBe(plain);
   });
 

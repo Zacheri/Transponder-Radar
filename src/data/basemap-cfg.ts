@@ -147,6 +147,52 @@ export function markSatelliteDateExplicit(storage: StorageLike): void {
   }
 }
 
+// Remembered wish (fix wave 2026-12-05): when the boot heal swaps an EXPLICIT
+// date that has no imagery at all (404/502 everywhere — not renderable), the
+// picked day is recorded here so the settings date row can name it
+// ("2026-12-04 has no imagery — showing 2026-12-02"). An explicit commit at
+// the settings seam clears it.
+const WANTED_KEY = "radar.satelliteDateWanted";
+
+export function loadSatelliteDateWanted(storage: StorageLike): string | null {
+  try {
+    const raw = storage.getItem(WANTED_KEY);
+    return raw !== null && isValidIsoDate(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSatelliteDateWanted(iso: string, storage: StorageLike): void {
+  if (!isValidIsoDate(iso)) return;
+  try {
+    storage.setItem(WANTED_KEY, iso);
+  } catch {
+    // storage unavailable
+  }
+}
+
+export function clearSatelliteDateWanted(storage: StorageLike): void {
+  try {
+    storage.removeItem(WANTED_KEY);
+  } catch {
+    // storage unavailable
+  }
+}
+
+// Boot verdict on the effective satellite date, rendered by the settings date
+// row (fix wave 2026-12-05 refines the wave-12-04 boolean):
+// - "switched": an explicit day had no imagery at all; the heal swapped in
+//   the newest real one and the label names both days.
+// - "placeholder": the shown day renders only the uniform all-black
+//   composite; useDate is the newest real day, offered at one click.
+// - "no-data": nothing in the probe window is usable; the date stays.
+export type SatelliteDateHint =
+  | { kind: "none" }
+  | { kind: "switched"; wanted: string }
+  | { kind: "placeholder"; useDate: string }
+  | { kind: "no-data" };
+
 // Satellite blend (radar.satelliteBlend, spec §C): integer percent of
 // satellite over the carto base; default 100 = pure satellite. Non-numeric
 // or absent storage yields the default; finite out-of-range values self-heal

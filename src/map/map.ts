@@ -9,7 +9,7 @@ import {
 } from "./basemap.js";
 import { applyStoredProjection, createMapControls, type MapControlRow } from "./controls.js";
 import { loadSatelliteBlend, loadSatelliteDate } from "../data/basemap-cfg.js";
-import type { BasemapChoice } from "../data/basemap-cfg.js";
+import type { BasemapChoice, SatelliteDateHint } from "../data/basemap-cfg.js";
 import { loadProjection } from "../data/projection-cfg.js";
 
 /**
@@ -25,10 +25,9 @@ export async function createMap(
   map: maplibregl.Map;
   basemap: BasemapChoice;
   controls: MapControlRow;
-  /** Boot-probe verdict on the effective satellite date (fix wave 2026-12-04
-   * (c)): true = no imagery for the date being shown, and nothing was
-   * swapped — the settings date row says so. */
-  satelliteDateHint: boolean;
+  /** Boot-heal verdict on the effective satellite date (fix wave
+   * 2026-12-05): drives the settings date row's honest labeling. */
+  satelliteDateHint: SatelliteDateHint;
 }> {
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
@@ -45,7 +44,7 @@ export async function createMap(
   // applyStoredProjection then applies the stored wish with one
   // in-place setProjection after the first load.
   let style: string | maplibregl.StyleSpecification;
-  let satelliteDateHint = false;
+  let satelliteDateHint: SatelliteDateHint = { kind: "none" };
   if (choice === "carto") style = { ...cartoStyle(), projection };
   else if (choice === "openfreemap") style = OPENFREEMAP_STYLE_URL;
   else {
@@ -54,11 +53,11 @@ export async function createMap(
     // the probe was rightly skipped — so the stack assumes it can; the
     // ruling lives on main's cartoAvailable.
     //
-    // Stale-page heal first (fix wave 2026-12-04 (b)): a date stored by an
-    // older build (provenance lost) can 404 or ride the all-black
-    // placeholder forever — re-probe the EFFECTIVE date and re-seed it to
-    // the newest real day before the style pins the tile URL; an explicit
-    // pick is never swapped, only hinted.
+    // Stale-page heal first (fix wave 2026-12-05): re-probe the EFFECTIVE
+    // date before the style pins the tile URL. A missing (404-everywhere)
+    // day heals regardless of provenance — an explicit wish moves to
+    // radar.satelliteDateWanted and the hint names both days; an explicit
+    // uniform day stays, hinted with the newest real day.
     if (choice === "gibs") {
       const heal = await healStaleSatelliteDate();
       satelliteDateHint = heal.hint;

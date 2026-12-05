@@ -8,6 +8,7 @@ import {
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
+  type SatelliteDateHint,
 } from "../data/basemap-cfg.js";
 import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
 import {
@@ -36,8 +37,15 @@ const PARK_TEXT = "Park AIS fill tile here";
 const PARK_TEXT_NOKEY = "Needs AISCAST_API_KEY";
 const DATE_LABEL = "Satellite date";
 const DATE_LABEL_NO_IMAGERY = "Satellite date (no imagery for this date)";
+const DATE_LABEL_NO_DATA = "Satellite date (no satellite imagery available yet)";
 const DATE_LABEL_HINT_DEFAULT =
   "NASA imagery for the current day fills in through the day — yesterday is the newest complete day.";
+const DATE_LABEL_NO_IMAGERY_HINT =
+  "No satellite imagery is published for this date. Pick another date, or reload once NASA publishes it.";
+const DATE_LABEL_SWITCHED_HINT =
+  "This day is published later; the newest real imagery is shown automatically.";
+const DATE_LABEL_NO_DATA_HINT =
+  "No satellite imagery is published for any recent day — check back later.";
 
 // Tabbed dialog: every control lives in exactly one pane (panes are
 // display:none, never lazy-created, so refs — and setStats pushes — stay
@@ -82,9 +90,10 @@ export interface SettingsApi {
   // Re-arm the satellite-date input's committed baseline from outside
   // (main's corrupt→today heal); never emits.
   setSatelliteDate: (iso: string) => void;
-  // Boot-probe verdict on the effective satellite date (fix wave 2026-12-04
-  // (c)): true labels the date row "no imagery"; never emits.
-  setSatelliteDateHint: (on: boolean) => void;
+  // Boot-probe verdict on the effective satellite date (fix wave 2026-12-05):
+  // drives the date row's label and the placeholder hint's Use button; never
+  // emits.
+  setSatelliteDateHint: (hint: SatelliteDateHint) => void;
   // Pushed from main on every projection change (wave 15 R3): mercator
   // disables the 3D rows with the honest hint; never emits.
   setGlobe: (on: boolean) => void;
@@ -197,10 +206,10 @@ export function createSettings(
     // blend stack has no carto base to sit on (spec §F4): it stays disabled
     // at 100 (pure satellite) even then. Absent → available.
     cartoAvailable?: boolean;
-    // True when the boot probe found no imagery for the EFFECTIVE satellite
-    // date and it will not be swapped (explicit pick / nothing better) —
-    // labels the date row honestly (fix wave 2026-12-04 (c)).
-    satelliteDateHint?: boolean;
+    // The boot heal's verdict on the effective satellite date (fix wave
+    // 2026-12-05): labels the date row honestly — a swapped explicit wish,
+    // a placeholder day with a one-click way out, or nothing published yet.
+    satelliteDateHint?: SatelliteDateHint;
     // Fires on every open/close (including Escape/scrim), so the gear can
     // keep aria-pressed honest without owning the dialog.
     onVisibility?: (open: boolean) => void;
@@ -531,17 +540,10 @@ export function createSettings(
   // Same-day GIBS composites fill in progressively through the UTC day —
   // the default is yesterday (the newest complete day); say so once.
   dateLabel.title = DATE_LABEL_HINT_DEFAULT;
-  // Fix wave 2026-12-04 (c): when the boot probe found no imagery for the
-  // EFFECTIVE date and the pick was explicit (never auto-swapped), the row
-  // says so — a holey globe with a silent label reads as a broken app.
-  let dateHint = opts.satelliteDateHint === true;
-  const syncDateLabel = (): void => {
-    dateLabel.textContent = dateHint ? DATE_LABEL_NO_IMAGERY : DATE_LABEL;
-    dateLabel.title = dateHint
-      ? "No satellite imagery is published for this date. Pick another date, or reload once NASA publishes it."
-      : DATE_LABEL_HINT_DEFAULT;
-  };
-  syncDateLabel();
+  // Fix wave 2026-12-05: the date row renders the boot heal's verdict (see
+  // SatelliteDateHint) — an explicit wish swapped away is named, a
+  // placeholder day gets a one-click way out, and a dead upstream says so.
+  let dateHint: SatelliteDateHint = opts.satelliteDateHint ?? { kind: "none" };
   const dateInput = document.createElement("input");
   dateInput.type = "date";
   dateInput.setAttribute("aria-label", "Satellite date");
@@ -589,7 +591,36 @@ export function createSettings(
   const prevBtn = dayBtn("Previous day", "←", () => commitDate(shiftIsoDate(committedDate, -1)));
   const nextBtn = dayBtn("Next day", "→", () => commitDate(shiftIsoDate(committedDate, 1)));
   const todayBtn = dayBtn("Today", "Today", () => commitDate(todayIso()));
-  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn);
+  // One-click exit from a placeholder day (fix wave 2026-12-05): commits the
+  // newest real day through the same seam as the arrows — main persists it
+  // as an explicit pick (marker cleared, wish cleared).
+  const useBtn = dayBtn("Use newest satellite day", "", () => {
+    if (dateHint.kind === "placeholder") commitDate(dateHint.useDate);
+  });
+  useBtn.hidden = true;
+  const syncDateLabel = (): void => {
+    if (dateHint.kind === "switched") {
+      dateLabel.textContent = `${DATE_LABEL} (${dateHint.wanted} has no imagery \u2014 showing ${committedDate})`;
+      dateLabel.title = DATE_LABEL_SWITCHED_HINT;
+    } else if (dateHint.kind === "placeholder") {
+      dateLabel.textContent = DATE_LABEL_NO_IMAGERY;
+      dateLabel.title = DATE_LABEL_NO_IMAGERY_HINT;
+    } else if (dateHint.kind === "no-data") {
+      dateLabel.textContent = DATE_LABEL_NO_DATA;
+      dateLabel.title = DATE_LABEL_NO_DATA_HINT;
+    } else {
+      dateLabel.textContent = DATE_LABEL;
+      dateLabel.title = DATE_LABEL_HINT_DEFAULT;
+    }
+    useBtn.hidden = dateHint.kind !== "placeholder";
+    if (dateHint.kind === "placeholder") {
+      const text = `Use ${dateHint.useDate}`;
+      useBtn.textContent = text;
+      useBtn.setAttribute("aria-label", text);
+    }
+  };
+  syncDateLabel();
+  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, useBtn);
 
   const blendRow = document.createElement("div");
   blendRow.className = "settings-row";
@@ -621,7 +652,7 @@ export function createSettings(
   // Date is GIBS-only: the cloudless mosaic is annual, carto has no date.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
-    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn]) {
+    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, useBtn]) {
       ctl.disabled = off;
       ctl.setAttribute("aria-disabled", String(off));
     }
@@ -1121,8 +1152,8 @@ export function createSettings(
 
   // A fresh commit changes the date the boot verdict was about — main turns
   // the hint off at the commit seam; this setter is the idempotent mirror.
-  function setSatelliteDateHint(on: boolean): void {
-    dateHint = on;
+  function setSatelliteDateHint(hint: SatelliteDateHint): void {
+    dateHint = hint;
     syncDateLabel();
   }
 

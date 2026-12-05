@@ -13,6 +13,9 @@ import {
   satelliteDateProvenance,
   saveSatelliteDateSeed,
   markSatelliteDateExplicit,
+  loadSatelliteDateWanted,
+  saveSatelliteDateWanted,
+  clearSatelliteDateWanted,
 } from "../src/data/basemap-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -203,5 +206,34 @@ describe("satellite-date provenance (radar.satelliteDateSeeded)", () => {
     expect(s.map.get("radar.satelliteDateSeeded")).toBe("");
     expect(s.map.get("radar.satelliteDate")).toBe("2026-11-15");
     expect(satelliteDateProvenance(s)).toBe("explicit");
+  });
+});
+
+// Fix wave 2026-12-05 — remembered wish. When the boot heal swaps an EXPLICIT
+// date that has no imagery at all (404/502 everywhere — not renderable), the
+// picked day is remembered here so the settings date row can name it
+// ("2026-12-04 has no imagery — showing 2026-12-02"). An explicit commit at
+// the settings seam clears it.
+describe("satellite-date wanted marker (radar.satelliteDateWanted)", () => {
+  it("load: the stored ISO day; absent/corrupt/throwing yield null", () => {
+    expect(loadSatelliteDateWanted(stubStorage({ "radar.satelliteDateWanted": "2026-12-04" }))).toBe("2026-12-04");
+    expect(loadSatelliteDateWanted(stubStorage())).toBeNull();
+    expect(loadSatelliteDateWanted(stubStorage({ "radar.satelliteDateWanted": "banana" }))).toBeNull();
+    expect(loadSatelliteDateWanted(throwingStorage())).toBeNull();
+  });
+  it("save records the day; invalid values never land; throwing storage survives", () => {
+    const s = stubStorage();
+    saveSatelliteDateWanted("2026-12-04", s);
+    expect(s.map.get("radar.satelliteDateWanted")).toBe("2026-12-04");
+    saveSatelliteDateWanted("nope", s);
+    expect(s.map.get("radar.satelliteDateWanted")).toBe("2026-12-04");
+    expect(() => saveSatelliteDateWanted("2026-12-04", throwingStorage())).not.toThrow();
+  });
+  it("clear removes only the marker (the explicit-commit path)", () => {
+    const s = stubStorage({ "radar.satelliteDateWanted": "2026-12-04", "radar.satelliteDate": "2026-12-02" });
+    clearSatelliteDateWanted(s);
+    expect(s.map.has("radar.satelliteDateWanted")).toBe(false);
+    expect(s.map.get("radar.satelliteDate")).toBe("2026-12-02");
+    expect(() => clearSatelliteDateWanted(throwingStorage())).not.toThrow();
   });
 });

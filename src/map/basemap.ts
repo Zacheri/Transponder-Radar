@@ -6,9 +6,11 @@ import {
   saveSatelliteDate,
   satelliteDateProvenance,
   saveSatelliteDateSeed,
+  saveSatelliteDateWanted,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
+  type SatelliteDateHint,
 } from "../data/basemap-cfg.js";
 import type { StorageLike } from "../data/icon-colors.js";
 
@@ -240,14 +242,16 @@ export async function resolveSatelliteDate(
 }
 
 /**
- * Stale-page heal (fix wave 2026-12-04, user stuck on 2026-12-03): the
- * resolver only runs its walk for none/seeded provenance, so a date stored
- * by an older build (provenance lost) can 404 or ride the all-black
- * placeholder forever — the map silently holes out. At boot, probe the
- * EFFECTIVE date; if it is missing/uniform, re-resolve to the newest real
- * day and seed-marker the result (so it now re-validates each boot). An
- * explicit pick is NEVER overwritten — the user chose it — the caller only
- * surfaces the hint. Inconclusive probes (network) never act.
+ * Stale-page heal (fix wave 2026-12-04, matrix revised 2026-12-05): probe the
+ * EFFECTIVE date at boot and act on state × provenance. A MISSING date
+ * (404/502 everywhere) renders nothing, so it re-resolves to the newest real
+ * day REGARDLESS of provenance — an explicit wish that cannot render is not
+ * honored verbatim, it is remembered (radar.satelliteDateWanted) and the
+ * "switched" hint names both days. A UNIFORM date does render (the all-black
+ * composite), so an explicit pick stays — but the "placeholder" hint carries
+ * the newest real day for a one-click way out. When nothing in the window is
+ * real, the date stays under the "no-data" hint; a silently 404-ing globe is
+ * never an option. Inconclusive probes (network) never act.
  */
 export type SatelliteDateHeal = {
   /** The date to render (possibly re-seeded). */
@@ -255,8 +259,8 @@ export type SatelliteDateHeal = {
   /** What the probe said about the EFFECTIVE date before any heal. */
   state: SatDateProbe;
   healed: boolean;
-  /** True = bad date stays shown and the UI should say why. */
-  hint: boolean;
+  /** The settings date row's verdict (see SatelliteDateHint). */
+  hint: SatelliteDateHint;
 };
 
 export async function healStaleSatelliteDate(
@@ -267,13 +271,26 @@ export async function healStaleSatelliteDate(
 ): Promise<SatelliteDateHeal> {
   const date = loadSatelliteDate(storage, now);
   const state = await probeSatelliteDate(date, fetchImpl, darkness);
-  if (state === "real" || state === "network") return { date, state, healed: false, hint: false };
-  if (satelliteDateProvenance(storage) === "explicit") return { date, state, healed: false, hint: true };
+  if (state === "real" || state === "network") return { date, state, healed: false, hint: { kind: "none" } };
+  const explicit = satelliteDateProvenance(storage) === "explicit";
+  // Uniform imagery renders (a black globe), so an explicit pick stands; the
+  // actionable hint offers the newest real day when one exists.
+  if (explicit && state === "uniform") {
+    const real = await newestRealSatelliteDate(fetchImpl, now, 7, darkness);
+    const hint: SatelliteDateHint = real ? { kind: "placeholder", useDate: real } : { kind: "no-data" };
+    return { date, state, healed: false, hint };
+  }
   const real = await newestRealSatelliteDate(fetchImpl, now, 7, darkness);
-  if (!real) return { date, state, healed: false, hint: true };
+  if (!real) return { date, state, healed: false, hint: { kind: "no-data" } };
   saveSatelliteDate(real, storage);
   saveSatelliteDateSeed(real, storage);
-  return { date: real, state, healed: true, hint: false };
+  if (explicit) {
+    // The wish survives the heal; the row says whose day was swapped.
+    saveSatelliteDateWanted(date, storage);
+    return { date: real, state, healed: true, hint: { kind: "switched", wanted: date } };
+  }
+  // Never the user's day (seeded/unknown/absent) — swapped silently, as ever.
+  return { date: real, state, healed: true, hint: { kind: "none" } };
 }
 
 // --- Satellite basemaps (wave 14 §B/§C) -----------------------------------

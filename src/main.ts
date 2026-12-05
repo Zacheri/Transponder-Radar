@@ -31,6 +31,7 @@ import { greatCircle, destinationPoint } from "../shared/geo.js";
 import type { LonLat } from "../shared/geo.js";
 import { effectiveColor, loadIconColors, saveIconColors, setKindColor, type IconColorState } from "./data/icon-colors.js";
 import {
+  clearSatelliteDateWanted,
   loadSatelliteBlend,
   loadSatelliteDate,
   markSatelliteDateExplicit,
@@ -260,12 +261,14 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     satelliteDate = normalizeSatelliteDate(iso); // corrupt → default (yesterday)
     saveSatelliteDate(satelliteDate, localStorage);
     // A settings commit is an explicit pick: provenance marker cleared, so
-    // the boot resolver/heal honor it verbatim forever (fix wave 2026-12-04).
+    // the boot resolver/heal honor it verbatim forever (fix wave 2026-12-04),
+    // and a boot-heal's remembered wish no longer applies (fix wave 2026-12-05).
     markSatelliteDateExplicit(localStorage);
+    clearSatelliteDateWanted(localStorage);
     // The boot verdict was about the old date; this one is unprobed (the
     // next boot re-judges).
     settingsUi.setSatelliteDate(satelliteDate);
-    settingsUi.setSatelliteDateHint(false);
+    settingsUi.setSatelliteDateHint({ kind: "none" });
     // The date rides the tile URL: re-apply the source so every tile refetches.
     if (basemapChoice === "gibs") {
       const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
