@@ -145,6 +145,15 @@ commit it; delete it to reset all cached data.
   missing/black day re-resolves + seed-marks; an explicit bad pick is kept
   verbatim and the settings date row labels it "no imagery for this date"
   (`satelliteDateHint`, cleared on commit); network-inconclusive never acts.
+  **Boot probe budget + cache (2026-12-05, second half)**: resolve/heal run
+  on the map-creation critical path — wrapped in `withinBudget` (default
+  6000 ms; overrun = "network" = never act) and verdicts cached 10 min in
+  sessionStorage (`radar.satProbe.<date>`, network never cached) via
+  `makeCachedSatProbe`/`browserSatProbe()` — EXPLICITLY injected at the
+  browser call sites, never an implicit default (Node's global sessionStorage
+  leaked verdicts across unit tests when it was). The watchdog covers what
+  the budget couldn't answer. A slow-upstream boot hung the canvas 20+ s
+  before this — never block boot on probes.
   **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
   `[radar] basemap=gibs date=… provenance=healed|explicit|seeded|fresh` info
   line (word = pure `satelliteBootProvenance` × the pre-resolver seed marker,

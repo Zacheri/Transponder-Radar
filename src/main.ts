@@ -45,6 +45,7 @@ import {
   applyBasemap,
   effectiveSatelliteBlend,
   gibsTilesUrl,
+  browserSatProbe,
   healStaleSatelliteDate,
   needsBasemapReload,
   setSatelliteBlend,
@@ -1169,7 +1170,7 @@ async function selfHealSatellite(): Promise<void> {
   try {
     const serving = String(src.serialize?.()?.tiles?.[0] ?? "");
     const served = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\//.exec(serving)?.[1] ?? satelliteDate;
-    const heal = await healStaleSatelliteDate();
+    const heal = await healStaleSatelliteDate(fetch, localStorage, undefined, undefined, undefined, browserSatProbe());
     if (heal.healed || heal.date !== satelliteDate) {
       satelliteDate = heal.date;
       settingsUi.setSatelliteDate(heal.date);

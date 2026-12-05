@@ -15,6 +15,8 @@ import {
   SAT_LAYER_ID,
   gibsTilesUrl,
   cloudlessTilesUrl,
+  makeCachedSatProbe,
+  SAT_PROBE_TTL_MS,
   probeSatelliteDate,
   newestRealSatelliteDate,
   resolveSatelliteDate,
@@ -234,6 +236,68 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       return tileRes(200, bytes(...Array.from(m[2], (c) => c.charCodeAt(0))));
     }) as unknown as typeof fetch;
   }
+
+  it("the probe cache replays verdicts within its TTL and refetches after", async () => {
+    let calls = 0;
+    const realFetch = policyFetch({ "2026-11-02": "real", "2026-11-03": "real" });
+    const counting = (async (input: RequestInfo | URL) => {
+      calls++;
+      return realFetch(input);
+    }) as unknown as typeof fetch;
+    let t = 1_000;
+    const session = recordingStorage();
+    const probe = makeCachedSatProbe(session, () => t);
+    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(calls).toBe(5); // one probe = 5 tiles; second call replayed from cache
+    t += SAT_PROBE_TTL_MS + 1;
+    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(calls).toBe(10); // TTL expiry forces a fresh probe
+    // network verdicts are NEVER cached (a blip must not stick):
+    const throwing = throwingFetch();
+    expect(await probe("2026-11-03", throwing)).toBe("network");
+    expect(await probe("2026-11-03", counting)).toBe("real");
+    expect(calls).toBe(15); // the real probe ran — cache held no "network"
+  });
+
+  it("an absent session storage degrades to plain probing", async () => {
+    let calls = 0;
+    const realFetch = policyFetch({ "2026-11-02": "real", "2026-11-03": "real" });
+    const counting = (async (input: RequestInfo | URL) => {
+      calls++;
+      return realFetch(input);
+    }) as unknown as typeof fetch;
+    const probe = makeCachedSatProbe(undefined);
+    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(calls).toBe(10); // no cache: two full 5-tile probes
+  });
+
+  it("boot probes never block longer than the deadline budget", async () => {
+    const slowInner = policyFetch({});
+    const slow = (async (input: RequestInfo | URL) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return slowInner(input); // throws "offline"-ish either way; speed is the subject
+    }) as unknown as typeof fetch;
+    const storage = recordingStorage();
+    storage.setItem("radar.satelliteDate", "2026-11-02");
+    const heal = await healStaleSatelliteDate(slow, storage, new Date("2026-11-03T12:00:00Z"), undefined, 30);
+    expect(heal.state).toBe("network"); // overrun = inconclusive = never act
+    expect(heal.healed).toBe(false);
+    expect(storage.getItem("radar.satelliteDate")).toBe("2026-11-02"); // untouched
+    const picked = await resolveSatelliteDate(slow, storage, new Date("2026-11-03T12:00:00Z"), 30);
+    expect(picked).toBe("2026-11-02"); // default stands on overrun
+  });
+
+  it("within the budget the boot paths still heal/seed normally", async () => {
+    const storage = recordingStorage();
+    storage.setItem("radar.satelliteDate", "2026-11-02");
+    storage.setItem("radar.satelliteDateSeeded", ""); // explicit
+    const f = policyFetch({ "2026-11-02": "missing", "2026-11-01": "real" });
+    const heal = await healStaleSatelliteDate(f, storage, new Date("2026-11-03T12:00:00Z"), undefined, 5000);
+    expect(heal.healed).toBe(true);
+    expect(heal.date).toBe("2026-11-01");
+  });
 
   it("probeSatelliteDate separates real / uniform / missing / network", async () => {
     // A "real" fetcher keyed only by date can't vary per tile, so the shared

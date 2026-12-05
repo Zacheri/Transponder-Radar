@@ -79,6 +79,7 @@ export async function probeCarto(fetchImpl: typeof fetch = fetch): Promise<Carto
 export async function resolveBasemap(
   fetchImpl: typeof fetch = fetch,
   storage: StorageLike = localStorage,
+  satProbe?: SatProbeFn,
 ): Promise<BasemapChoice> {
   const stored = loadBasemap(storage);
   if (stored === "gibs" || stored === "cloudless") {
@@ -89,7 +90,7 @@ export async function resolveBasemap(
     // users into a black globe ("satellite feed still seems borked"). Seed the
     // newest non-uniform day — only when none was explicitly chosen, so this
     // never overrides a deliberate pick, and never touches the basemap choice.
-    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage);
+    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage, undefined, undefined, satProbe);
     return stored;
   }
   const outcome = await probeCarto(fetchImpl);
@@ -173,6 +174,76 @@ const browserTileDarkness: TileDarkness = async (buf) => {
  */
 export const PROBE_TILES = ["0/0/0", "1/0/0", "1/0/1", "2/0/1", "2/3/1"] as const;
 
+// Boot probes are budgeted and cached: the day-walk runs on the CRITICAL
+// PATH before the map is created, and a slow upstream must not gate the boot
+// (harness caught a 20 s canvas-less boot on 2026-12-05). Overrun reports
+// "network" — inconclusive, never acts — and the runtime tile-error watchdog
+// covers whatever the budget could not answer. Verdicts cached in
+// sessionStorage (survives the page reloads that are the expensive case);
+// "network" is never cached. No in-memory mirror: without session storage
+// (Node) the cache is a no-op and behavior is pre-cache exactly.
+export const SAT_PROBE_TTL_MS = 600_000;
+export const BOOT_PROBE_BUDGET_MS = 6000;
+const PROBE_CACHE_PREFIX = "radar.satProbe.";
+const SAT_PROBE_STATES = new Set<SatDateProbe>(["real", "uniform", "missing"]);
+
+export type SatProbeFn = (date: string, fetchImpl: typeof fetch) => Promise<SatDateProbe>;
+
+export function makeCachedSatProbe(
+  session: StorageLike | undefined,
+  now: () => number = Date.now,
+  darkness: TileDarkness = browserTileDarkness,
+): SatProbeFn {
+  return async (date, fetchImpl) => {
+    const key = PROBE_CACHE_PREFIX + date;
+    if (session) {
+      try {
+        const hit = JSON.parse(session.getItem(key) ?? "null") as { state: SatDateProbe; at: number } | null;
+        if (hit && SAT_PROBE_STATES.has(hit.state) && now() - hit.at <= SAT_PROBE_TTL_MS) return hit.state;
+      } catch {
+        /* corrupt entry: probe fresh */
+      }
+    }
+    const state = await probeSatelliteDate(date, fetchImpl, darkness);
+    if (session && SAT_PROBE_STATES.has(state)) {
+      try {
+        session.setItem(key, JSON.stringify({ state, at: now() }));
+      } catch {
+        /* storage full: cache-off is fine */
+      }
+    }
+    return state;
+  };
+}
+
+export const plainSatProbe: SatProbeFn = (date, fetchImpl) => probeSatelliteDate(date, fetchImpl);
+
+// The browser boot/watchdog probe: sessionStorage-cached (page reloads are
+// the expensive case). Explicitly injected at every call site — never an
+// implicit default — so unit tests stay hermetic (Node's global
+// sessionStorage would silently share verdicts across tests otherwise).
+let bootProbeSingleton: SatProbeFn | null = null;
+export function browserSatProbe(): SatProbeFn {
+  if (!bootProbeSingleton) {
+    let session: StorageLike | undefined;
+    try {
+      session = typeof sessionStorage === "undefined" ? undefined : (sessionStorage as unknown as StorageLike);
+    } catch {
+      session = undefined;
+    }
+    bootProbeSingleton = makeCachedSatProbe(session);
+  }
+  return bootProbeSingleton;
+}
+
+// Race a probe chain against a wall-clock budget. The losing chain is not
+// aborted (fetches finish harmlessly); a late resolveSatelliteDate write that
+// lands after the fallback is benign and helps the next boot.
+function withinBudget<T>(ms: number, work: Promise<T>, fallback: T): Promise<T> {
+  if (!(ms > 0) || !Number.isFinite(ms)) return work;
+  return Promise.race([work, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+}
+
 export async function probeSatelliteDate(
   date: string,
   fetchImpl: typeof fetch = fetch,
@@ -232,11 +303,21 @@ export async function resolveSatelliteDate(
   fetchImpl: typeof fetch = fetch,
   storage: StorageLike = localStorage,
   now = new Date(),
+  deadlineMs = BOOT_PROBE_BUDGET_MS,
+  probeOpt?: SatProbeFn,
 ): Promise<string> {
   const prov = satelliteDateProvenance(storage);
   if (prov !== "none" && prov !== "seeded") return loadSatelliteDate(storage, now);
-  const real = await newestRealSatelliteDate(fetchImpl, now);
-  if (!real) return loadSatelliteDate(storage, now); // all-missing or offline: default (yesterday)
+  const probe: SatProbeFn = probeOpt ?? plainSatProbe;
+  const walk = (async () => {
+    for (let back = 1; back <= 7; back++) {
+      const d = shiftIsoDate(todayIso(now), -back, now);
+      if ((await probe(d, fetchImpl)) === "real") return d;
+    }
+    return null;
+  })();
+  const real = await withinBudget(deadlineMs, walk, null);
+  if (!real) return loadSatelliteDate(storage, now); // all-missing, offline, or budget overrun
   saveSatelliteDate(real, storage);
   saveSatelliteDateSeed(real, storage);
   return real;
@@ -288,19 +369,45 @@ export async function healStaleSatelliteDate(
   storage: StorageLike = localStorage,
   now = new Date(),
   darkness: TileDarkness = browserTileDarkness,
+  deadlineMs = BOOT_PROBE_BUDGET_MS,
+  probe?: SatProbeFn,
 ): Promise<SatelliteDateHeal> {
   const date = loadSatelliteDate(storage, now);
-  const state = await probeSatelliteDate(date, fetchImpl, darkness);
+  return withinBudget(deadlineMs, healStaleSatelliteInner(fetchImpl, storage, now, darkness, probe), {
+    date,
+    state: "network", // budget overrun is inconclusive: keep the date, act on nothing
+    healed: false,
+    hint: { kind: "none" },
+  });
+}
+
+async function healStaleSatelliteInner(
+  fetchImpl: typeof fetch,
+  storage: StorageLike,
+  now: Date,
+  darkness: TileDarkness,
+  probeOpt?: SatProbeFn,
+): Promise<SatelliteDateHeal> {
+  const probe: SatProbeFn = probeOpt ?? ((d, f) => probeSatelliteDate(d, f, darkness));
+  const walkReal = async (): Promise<string | null> => {
+    for (let back = 1; back <= 7; back++) {
+      const d = shiftIsoDate(todayIso(now), -back, now);
+      if ((await probe(d, fetchImpl)) === "real") return d;
+    }
+    return null;
+  };
+  const date = loadSatelliteDate(storage, now);
+  const state = await probe(date, fetchImpl);
   if (state === "real" || state === "network") return { date, state, healed: false, hint: { kind: "none" } };
   const explicit = satelliteDateProvenance(storage) === "explicit";
   // Uniform imagery renders (a black globe), so an explicit pick stands; the
   // actionable hint offers the newest real day when one exists.
   if (explicit && state === "uniform") {
-    const real = await newestRealSatelliteDate(fetchImpl, now, 7, darkness);
+    const real = await walkReal();
     const hint: SatelliteDateHint = real ? { kind: "placeholder", useDate: real } : { kind: "no-data" };
     return { date, state, healed: false, hint };
   }
-  const real = await newestRealSatelliteDate(fetchImpl, now, 7, darkness);
+  const real = await walkReal();
   if (!real) return { date, state, healed: false, hint: { kind: "no-data" } };
   saveSatelliteDate(real, storage);
   saveSatelliteDateSeed(real, storage);

@@ -2,6 +2,7 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   OPENFREEMAP_STYLE_URL,
+  browserSatProbe,
   cartoStyle,
   healStaleSatelliteDate,
   resolveBasemap,
@@ -42,7 +43,7 @@ export async function createMap(
   // the resolver seeds radar.satelliteDate(+marker) for a gibs boot, which
   // would erase the "fresh" (nothing stored) case the boot telemetry reports.
   const provBefore = loadBasemap(localStorage) === "gibs" ? satelliteDateProvenance(localStorage) : null;
-  const choice = await resolveBasemap();
+  const choice = await resolveBasemap(fetch, localStorage, browserSatProbe());
   const inline = choice !== "openfreemap";
   const projection = { type: loadProjection(localStorage) };
   // MapOptions still has no `projection` in 5.24.1, but an inline style
@@ -69,7 +70,7 @@ export async function createMap(
     // radar.satelliteDateWanted and the hint names both days; an explicit
     // uniform day stays, hinted with the newest real day.
     if (choice === "gibs") {
-      const heal = await healStaleSatelliteDate();
+      const heal = await healStaleSatelliteDate(fetch, localStorage, undefined, undefined, undefined, browserSatProbe());
       satelliteDateHint = heal.hint;
       // Boot telemetry (fix wave 2026-12-05): the saga that hid WHAT an open
       // page believed for three days ends here — one honest, greppable line.
