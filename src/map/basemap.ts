@@ -10,6 +10,7 @@ import {
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
+  type SatDateProvenance,
   type SatelliteDateHint,
 } from "../data/basemap-cfg.js";
 import type { StorageLike } from "../data/icon-colors.js";
@@ -262,6 +263,25 @@ export type SatelliteDateHeal = {
   /** The settings date row's verdict (see SatelliteDateHint). */
   hint: SatelliteDateHint;
 };
+
+/**
+ * The boot telemetry's provenance word (fix wave 2026-12-05: a three-day
+ * stale-page saga debugged blind — the page never said which date it picked
+ * or why). `stored` is the radar.satelliteDate provenance read BEFORE the
+ * resolver ran (null = non-gibs context). A heal that swapped the day wins
+ * the word; an honored explicit pick is "explicit"; nothing stored before
+ * the resolver seeded is "fresh"; a stored app-chosen day — a prior boot's
+ * seed or a legacy unknown — is "seeded" (app-managed, never a user wish).
+ */
+export function satelliteBootProvenance(
+  healed: boolean,
+  stored: SatDateProvenance | null,
+): "healed" | "explicit" | "seeded" | "fresh" {
+  if (healed) return "healed";
+  if (stored === "explicit") return "explicit";
+  if (stored === "none" || stored === null) return "fresh";
+  return "seeded";
+}
 
 export async function healStaleSatelliteDate(
   fetchImpl: typeof fetch = fetch,

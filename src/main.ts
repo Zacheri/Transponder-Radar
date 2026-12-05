@@ -40,8 +40,17 @@ import {
   saveSatelliteBlend,
   saveSatelliteDate,
 } from "./data/basemap-cfg.js";
-import { applyBasemap, effectiveSatelliteBlend, needsBasemapReload, setSatelliteBlend } from "./map/basemap.js";
+import {
+  SAT_SOURCE_ID,
+  applyBasemap,
+  effectiveSatelliteBlend,
+  gibsTilesUrl,
+  healStaleSatelliteDate,
+  needsBasemapReload,
+  setSatelliteBlend,
+} from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
+import { createTileWatch } from "./data/tilewatch.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
@@ -1127,6 +1136,84 @@ map.on("mouseleave", "craft-icons", () => {
 map.on("projectiontransition", () => {
   applyAir3d(air3dOn);
   settingsUi.setGlobe(isGlobeProjection());
+});
+
+// Runtime satellite self-heal (fix wave 2026-12-05): GIBS re-publishes dated
+// composites under the same URLs, so a date that booted real can rot into a
+// 404 field WHILE a page sits open — and the boot heal cannot touch an open
+// page (a three-day user saga of streaming 502s). This tile-error watchdog
+// counts satellite tile-fetch failures and re-runs the heal, swapping the
+// live source's tile template in place via RasterTileSource.setTiles (bundle
+// 5.24.1: reloads every in-view tile, no page reload). When the probe says
+// the served date is fine yet tiles keep failing, the same URL is re-served
+// under a cache-buster — the other failure mode is the browser replaying
+// poisoned cached bytes. gibs-only: cloudless is an undated mosaic.
+let satelliteRev = 0;
+let healing = false;
+
+type RasterSetTiles = {
+  serialize?: () => { tiles?: unknown[] };
+  setTiles: (tiles: string[]) => void;
+};
+
+function satelliteSourceHandle(): RasterSetTiles | null {
+  const src = map.getSource(SAT_SOURCE_ID) as { setTiles?: unknown } | undefined;
+  return src && typeof src.setTiles === "function" ? (src as unknown as RasterSetTiles) : null;
+}
+
+async function selfHealSatellite(): Promise<void> {
+  if (healing || basemapChoice !== "gibs") return;
+  const src = satelliteSourceHandle();
+  if (!src) return;
+  healing = true;
+  try {
+    const serving = String(src.serialize?.()?.tiles?.[0] ?? "");
+    const served = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\//.exec(serving)?.[1] ?? satelliteDate;
+    const heal = await healStaleSatelliteDate();
+    if (heal.healed || heal.date !== satelliteDate) {
+      satelliteDate = heal.date;
+      settingsUi.setSatelliteDate(heal.date);
+      settingsUi.setSatelliteDateHint(heal.hint);
+      src.setTiles([gibsTilesUrl(heal.date)]);
+      console.info(`[radar] satellite self-heal: ${served} → ${heal.date} (tile-error watchdog)`);
+    } else if (heal.hint.kind !== "none") {
+      // Same date, but the probe knows why it hurts — let the settings date
+      // row say so (same plumbing as the boot heal's verdict).
+      settingsUi.setSatelliteDateHint(heal.hint);
+    } else {
+      // Probe-real date, tiles still failing: replayed cache bytes are the
+      // remaining suspect — re-request every tile under a fresh URL.
+      satelliteRev++;
+      src.setTiles([`${gibsTilesUrl(satelliteDate)}?rev=${satelliteRev}`]);
+      console.info(`[radar] satellite self-heal: ${served} kept — cache-bust rev=${satelliteRev} (tile-error watchdog)`);
+    }
+  } catch {
+    // Heal threw: stay put. The cooldown re-arm lets the next error burst
+    // try again.
+  } finally {
+    healing = false;
+  }
+}
+
+const tileWatch = createTileWatch({
+  threshold: 8,
+  windowMs: 15_000,
+  onTrigger: () => void selfHealSatellite(),
+});
+
+// Tile outcomes (maplibre 5.24.1, bundle-verified): the source's per-tile
+// fetch errors bubble to map 'error' events with sourceId merged in by the
+// TileManager parent data (404s are silent there, but the tile cache maps
+// upstream 404 → 502, so a dead date surfaces as a burst of errors); loaded
+// tiles announce themselves as 'sourcedata' events carrying `tile`.
+map.on("error", (e) => {
+  if (basemapChoice !== "gibs" || (e as { sourceId?: unknown }).sourceId !== SAT_SOURCE_ID) return;
+  tileWatch.error();
+});
+map.on("sourcedata", (e) => {
+  if (basemapChoice !== "gibs") return;
+  const ev = e as { sourceId?: unknown; tile?: unknown };
+  if (ev.sourceId === SAT_SOURCE_ID && ev.tile !== undefined) tileWatch.success();
 });
 
 // aiscast follow tile: push the settled viewport center, 1 s debounce,

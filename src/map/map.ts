@@ -5,10 +5,16 @@ import {
   cartoStyle,
   healStaleSatelliteDate,
   resolveBasemap,
+  satelliteBootProvenance,
   satelliteStyle,
 } from "./basemap.js";
 import { applyStoredProjection, createMapControls, type MapControlRow } from "./controls.js";
-import { loadSatelliteBlend, loadSatelliteDate } from "../data/basemap-cfg.js";
+import {
+  loadBasemap,
+  loadSatelliteBlend,
+  loadSatelliteDate,
+  satelliteDateProvenance,
+} from "../data/basemap-cfg.js";
 import type { BasemapChoice, SatelliteDateHint } from "../data/basemap-cfg.js";
 import { loadProjection } from "../data/projection-cfg.js";
 
@@ -32,6 +38,10 @@ export async function createMap(
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
   // inconclusive probes (offline reloads keep using the tile cache).
+  // The pre-boot satellite provenance must be read BEFORE resolveBasemap:
+  // the resolver seeds radar.satelliteDate(+marker) for a gibs boot, which
+  // would erase the "fresh" (nothing stored) case the boot telemetry reports.
+  const provBefore = loadBasemap(localStorage) === "gibs" ? satelliteDateProvenance(localStorage) : null;
   const choice = await resolveBasemap();
   const inline = choice !== "openfreemap";
   const projection = { type: loadProjection(localStorage) };
@@ -61,6 +71,18 @@ export async function createMap(
     if (choice === "gibs") {
       const heal = await healStaleSatelliteDate();
       satelliteDateHint = heal.hint;
+      // Boot telemetry (fix wave 2026-12-05): the saga that hid WHAT an open
+      // page believed for three days ends here — one honest, greppable line.
+      const prov = satelliteBootProvenance(heal.healed, provBefore);
+      const hint =
+        heal.hint.kind === "none"
+          ? ""
+          : heal.hint.kind === "switched"
+            ? ` hint=switched wanted=${heal.hint.wanted}`
+            : heal.hint.kind === "placeholder"
+              ? ` hint=placeholder use=${heal.hint.useDate}`
+              : " hint=no-data";
+      console.info(`[radar] basemap=gibs date=${heal.date} provenance=${prov}${hint}`);
     }
     style = {
       ...satelliteStyle(choice, {

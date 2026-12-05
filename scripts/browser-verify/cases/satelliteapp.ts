@@ -20,6 +20,10 @@ import { decodePng } from "../lib/png";
 //       not renderable), the wish moves to radar.satelliteDateWanted and the
 //       label names both days; UNIFORM → kept (it renders), the label says
 //       no-imagery and a "Use <newest real day>" button offers one-click out.
+//   (d) the RUNTIME trap (fix wave 2026-12-05 watchdog): boot healthy, then
+//       pin storage + the live source to a missing day IN PLACE (no reload —
+//       what the pre-heal build left behind) and poke: the tile-error
+//       watchdog must re-heal the source by itself within seconds.
 //
 // Evidence:
 //   1. the boot resolved + persisted a real-tile date (matching the Node-side
@@ -30,7 +34,10 @@ import { decodePng } from "../lib/png";
 
 export const name = "satelliteapp";
 export const description =
-  "real app boot with radar.basemap=gibs: seed, stale-date heal, and the explicit-pick matrix (missing heals + wish, uniform keeps + one-click switch)";
+  "real app boot with radar.basemap=gibs: seed, stale-date heal, the explicit-pick matrix, and the runtime tile-error watchdog";
+
+// Four boots with waits + a live watchdog episode: the default 90 s is tight.
+export const timeoutMs = 180_000;
 
 const GIBS_TILE_RE = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\/\d+\/\d+\/\d+\.jpg/;
 
@@ -75,15 +82,25 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   // date for boots 2 and 3 (fallback: today, whose composite never exists
   // earlier in the UTC day).
   const badDate = picked.tried.find((t) => t.state !== "real")?.date ?? new Date().toISOString().slice(0, 10);
+  // Boot 4 needs a date whose tiles ERROR (missing → server 502): a uniform
+  // day answers 200-black and produces no tile errors for the watchdog.
+  const deadDate = picked.tried.find((t) => t.state === "missing")?.date ?? badDate;
 
   const tileHits: { url: string; status: number; date: string }[] = [];
   page.on("response", (res) => {
     const m = GIBS_TILE_RE.exec(res.url());
     if (m) tileHits.push({ url: new URL(res.url()).pathname, status: res.status(), date: m[1] });
   });
+  // The app's [radar] telemetry lines (boot provenance, self-heal) — a
+  // permanent, asserted surface since the stale-page saga wave.
+  const radarLines: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.text().includes("[radar]")) radarLines.push(msg.text());
+  });
 
   // --- boot 1: choice + projection only, NO radar.satelliteDate, so the
   // app's resolveSatelliteDate must pick the day.
+  let linesMark = radarLines.length;
   await page.context().addInitScript(() => {
     localStorage.removeItem("radar.satelliteDate");
     localStorage.removeItem("radar.satelliteDateSeeded");
@@ -133,6 +150,15 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     name: "a real-date boot leaves the date row unhinted",
     pass: label1 === "Satellite date",
     detail: `date label = ${JSON.stringify(label1)}`,
+  });
+  // Boot telemetry (fix wave 2026-12-05): exactly one honest console line
+  // naming the day and why it was picked. Fresh boot = nothing stored, the
+  // resolver seeded this boot.
+  const lines1 = radarLines.slice(linesMark);
+  checks.push({
+    name: "the boot prints one basemap telemetry line with date and provenance",
+    pass: lines1.some((l) => new RegExp(`\\[radar\\] basemap=gibs date=${realDate} provenance=fresh`).test(l)),
+    detail: `[radar] lines this boot: ${JSON.stringify(lines1)}`,
   });
   const { tmpdir } = await import("node:os");
   const { writeFile } = await import("node:fs/promises");
@@ -236,6 +262,132 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
       detail: `bg ${(s3.bgFrac * 100).toFixed(1)}%, black ${(s3.blackFrac * 100).toFixed(1)}% of ${s3.n} px`,
     });
   }
+
+  // --- boot 4 (runtime tile-error watchdog, fix wave 2026-12-05): the saga
+  // state the boot heal cannot reach — a page already open when GIBS
+  // re-publishes its served day into a 404 field. Simulated IN PLACE without
+  // a reload: storage AND the live source re-pinned to a missing day (exactly
+  // what the user's pre-heal build left behind), then poked like a browsing
+  // user. The app must notice the tile-error burst, re-run the heal and swap
+  // the source's tiles — no reload, self-healed. This is the acceptance
+  // proof; the runtime localStorage+setTiles pin is the honest simulation
+  // (no test-only seams in the app).
+  if (!realDate) {
+    checks.push({ name: "watchdog boot needs a real day", pass: false, detail: "no real GIBS day this run" });
+    return { checks };
+  }
+  linesMark = radarLines.length;
+  await page.context().addInitScript((d: string) => {
+    localStorage.setItem("radar.satelliteDate", d);
+    localStorage.setItem("radar.satelliteDateSeeded", d);
+    localStorage.setItem("radar.basemap", "gibs");
+    localStorage.setItem("radar.projection", "globe");
+    localStorage.removeItem("radar.satelliteDateWanted");
+  }, realDate);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".maplibregl-canvas", { timeout: 20_000 });
+  await page.waitForTimeout(BOOT_WAIT_MS);
+
+  const lines4 = radarLines.slice(linesMark);
+  checks.push({
+    name: "a healthy boot labels its day seeded in telemetry",
+    pass: lines4.some((l) => new RegExp(`\\[radar\\] basemap=gibs date=${realDate} provenance=seeded`).test(l)),
+    detail: `[radar] lines this boot: ${JSON.stringify(lines4)}`,
+  });
+
+  const hitsMark = tileHits.length;
+  const watchMark = radarLines.length;
+  await page.evaluate(async (bad: string) => {
+    const m = (
+      globalThis as {
+        __radarMap?: {
+          getSource(id: string): { setTiles(tiles: string[]): unknown } | undefined;
+          panBy(offset: [number, number], opts?: { duration?: number }): unknown;
+          getZoom(): number;
+          zoomTo(z: number, opts?: { duration?: number }): unknown;
+        };
+      }
+    ).__radarMap;
+    if (!m) throw new Error("__radarMap missing (dev build expected)");
+    localStorage.setItem("radar.satelliteDate", bad);
+    m.getSource("satellite")?.setTiles([`/tiles/gibs/${bad}/{z}/{x}/{y}.jpg`]);
+    // Pan/zoom so the requests are enough to trip the watchdog: the view
+    // reload alone can sit below the 8-error threshold. (Inline promises:
+    // a named helper arrow would carry esbuild's __name into page.evaluate.)
+    await new Promise((r) => setTimeout(r, 600));
+    m.panBy([500, 0], { duration: 0 });
+    await new Promise((r) => setTimeout(r, 600));
+    m.zoomTo(m.getZoom() + 1.2, { duration: 0 });
+    await new Promise((r) => setTimeout(r, 600));
+    m.panBy([-400, 0], { duration: 0 });
+  }, deadDate);
+
+  const healedTo = await page
+    .waitForFunction(
+      (d: string) => {
+        const m = (
+          globalThis as {
+            __radarMap?: { getSource(id: string): { serialize?(): { tiles?: string[] } } | undefined };
+          }
+        ).__radarMap;
+        const t = m?.getSource("satellite")?.serialize?.()?.tiles?.[0] ?? "";
+        return t.includes(d);
+      },
+      realDate,
+      { timeout: 25_000, polling: 500 },
+    )
+    .then(() => true)
+    .catch(() => false);
+
+  const after = tileHits.slice(hitsMark);
+  const deadFails = after.filter((t) => t.date === deadDate && t.status !== 200);
+  const okAfter = after.filter((t) => t.date === realDate && t.status === 200).length;
+  const watchLines = radarLines.slice(watchMark);
+  const healLine = watchLines.find((l) => l.includes("satellite self-heal"));
+
+  checks.push({
+    name: "the pinned dead day floods the app with tile errors (watchdog fuel)",
+    pass: deadFails.length >= 8,
+    detail: `${deadFails.length} non-200 tile responses for ${deadDate} after pinning`,
+  });
+  checks.push({
+    name: "the watchdog swaps the source back to the real day within ~25 s — no reload",
+    pass: healedTo,
+    detail: `source ${healedTo ? `back on ${realDate}` : `NOT back on ${realDate}`}; heal line ${JSON.stringify(healLine ?? null)}; [radar] ${JSON.stringify(watchLines.slice(0, 3))}`,
+  });
+  checks.push({
+    name: "the self-heal logs one telemetry line naming both days",
+    pass: !!healLine && healLine.includes(`${deadDate} → ${realDate} (tile-error watchdog)`),
+    detail: `line = ${JSON.stringify(healLine ?? null)}`,
+  });
+  const healedStore = await page.evaluate(() => localStorage.getItem("radar.satelliteDate"));
+  checks.push({
+    name: "the self-healed day is persisted",
+    pass: healedStore === realDate,
+    detail: `radar.satelliteDate = ${healedStore ?? "null"} (expect ${realDate})`,
+  });
+  checks.push({
+    name: "fresh 200 tile responses arrive after the swap",
+    pass: okAfter > 0,
+    detail: `${okAfter} 200 responses for ${realDate} after pinning`,
+  });
+  if (healedTo) {
+    // Sample the STANDARD boot vantage (the pokes ended on a zoomed,
+    // panned view whose black fraction is the night side, not a failure).
+    await page.evaluate(() => {
+      const m = (
+        globalThis as { __radarMap?: { jumpTo(o: { center: [number, number]; zoom: number }): unknown } }
+      ).__radarMap;
+      m?.jumpTo({ center: [-98, 40], zoom: 1.5 });
+    });
+    await page.waitForTimeout(3000);
+  }
+  const s4 = await sampleSurface(page);
+  checks.push({
+    name: "the self-healed page paints imagery again (night side allowed, black bounded)",
+    pass: s4.bgFrac <= 0.05 && s4.blackFrac <= 0.6,
+    detail: `bg ${(s4.bgFrac * 100).toFixed(1)}%, black ${(s4.blackFrac * 100).toFixed(1)}% of ${s4.n} px`,
+  });
   return { checks };
 }
 

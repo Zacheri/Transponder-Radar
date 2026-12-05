@@ -19,6 +19,7 @@ import {
   newestRealSatelliteDate,
   resolveSatelliteDate,
   healStaleSatelliteDate,
+  satelliteBootProvenance,
 } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -780,5 +781,27 @@ describe("needsBasemapReload — openfreemap is either-side (vector base lingers
     expect(needsBasemapReload("carto", "gibs")).toBe(false);
     expect(needsBasemapReload("gibs", "cloudless")).toBe(false);
     expect(needsBasemapReload("carto", "carto")).toBe(false);
+  });
+});
+
+// Boot telemetry word (fix wave 2026-12-05): the three-day stale-page saga was
+// debugged blind because the page never said which date it picked or why. One
+// greppable info line at boot; this is its honest provenance word.
+describe("satelliteBootProvenance — the boot telemetry word", () => {
+  it("a heal that swapped the date is 'healed' regardless of provenance", () => {
+    expect(satelliteBootProvenance(true, "explicit")).toBe("healed");
+    expect(satelliteBootProvenance(true, "none")).toBe("healed");
+    expect(satelliteBootProvenance(true, null)).toBe("healed");
+  });
+  it("an honored explicit pick is 'explicit'", () => {
+    expect(satelliteBootProvenance(false, "explicit")).toBe("explicit");
+  });
+  it("nothing stored before the resolver ran is 'fresh' (this boot seeded it)", () => {
+    expect(satelliteBootProvenance(false, "none")).toBe("fresh");
+    expect(satelliteBootProvenance(false, null)).toBe("fresh");
+  });
+  it("a stored app-chosen day — prior seed or legacy unknown — is 'seeded'", () => {
+    expect(satelliteBootProvenance(false, "seeded")).toBe("seeded");
+    expect(satelliteBootProvenance(false, "unknown")).toBe("seeded");
   });
 });

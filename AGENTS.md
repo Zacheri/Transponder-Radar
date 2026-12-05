@@ -145,6 +145,25 @@ commit it; delete it to reset all cached data.
   missing/black day re-resolves + seed-marks; an explicit bad pick is kept
   verbatim and the settings date row labels it "no imagery for this date"
   (`satelliteDateHint`, cleared on commit); network-inconclusive never acts.
+  **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
+  `[radar] basemap=gibs date=… provenance=healed|explicit|seeded|fresh` info
+  line (word = pure `satelliteBootProvenance` × the pre-resolver seed marker,
+  + `hint=` fields) — the saga was debugged blind for three days. An OPEN
+  page recovers itself when its served date rots (GIBS re-publishes under the
+  same URLs): `src/data/tilewatch.ts` `createTileWatch` (pure — sliding-window
+  count, fires once, re-arms on a success OR on errors after a 5-min cooldown;
+  success-only re-arm starves an idle map) fed by map `'error'` events
+  (`e.sourceId === SAT_SOURCE_ID` — maplibre 5.24.1 bubbles per-tile fetch
+  errors with sourceId, 404-silent but tilecache maps 404→502) and
+  `'sourcedata'` successes (`e.tile != null`). Trigger (`main.ts
+  selfHealSatellite`, gibs-only): re-runs `healStaleSatelliteDate`; healed →
+  `source.setTiles([gibsTilesUrl])` IN PLACE (RasterTileSource.setTiles
+  reloads every in-view tile; no reload — repo rule) + settings date-row/hint
+  refresh + `[radar] satellite self-heal: X → Y (tile-error watchdog)`; same
+  date + hint → reflects the hint; probe-real but still erroring (browser
+  cache poisoning) → re-serves the template with `?rev=N` (tilecache ignores
+  the query). Harness: satelliteapp boot (d) pins storage+source to a dead
+  day at runtime and asserts the no-reload swap.
   Basemap swaps anchor the
   raster BELOW the whole overlay chain (first present of flight-trail →
   hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring
