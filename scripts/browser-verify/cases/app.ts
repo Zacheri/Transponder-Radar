@@ -235,8 +235,15 @@ async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolea
     const cb = document.querySelector(`input[type=checkbox][data-kind="${kind}"]`) as HTMLInputElement | null;
     if (cb && !cb.checked) cb.click();
   }, airVictim);
-  await page.waitForTimeout(1500); // sample the re-check WHILE 3D is still live
-  const d2 = await projectedOf(airVictim);
+  // Poll for the re-check to land rather than a fixed sleep: under parallel
+  // load the projected cache can lag past any fixed wait (one-shot reads
+  // raced once every ~10 runs on 2026-12-05). Sample while 3D is still live.
+  let d2 = await projectedOf(airVictim);
+  const d1n = d1.projected ?? 0;
+  for (let i = 0; i < 10 && (d2.projected === null || d2.projected <= d1n * 1.05); i++) {
+    await page.waitForTimeout(500);
+    d2 = await projectedOf(airVictim);
+  }
   await page.evaluate(() => {
     (document.querySelector("#settings-tab-map") as HTMLElement).click();
     const box = document.querySelector('input[aria-label="3D altitude view"]') as HTMLInputElement | null;
