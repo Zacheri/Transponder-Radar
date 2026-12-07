@@ -33,7 +33,6 @@ import { effectiveColor, loadIconColors, saveIconColors, setKindColor, type Icon
 import {
   clearSatelliteDateWanted,
   loadSatelliteBlend,
-  loadSatelliteDate,
   markSatelliteDateExplicit,
   normalizeSatelliteDate,
   saveBasemap,
@@ -44,10 +43,10 @@ import {
   SAT_SOURCE_ID,
   applyBasemap,
   effectiveSatelliteBlend,
-  gibsTilesUrl,
-  browserSatProbe,
+  browserSessionStorage,
   healStaleSatelliteDate,
   needsBasemapReload,
+  plainSatProbe,
   setSatelliteBlend,
 } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
@@ -103,7 +102,11 @@ if (import.meta.env.DEV) (globalThis as { __radarMap?: unknown }).__radarMap = m
 // intended look anyway.
 const cartoAvailable = boot.basemap !== "openfreemap";
 let basemapChoice = boot.basemap;
-let satelliteDate = loadSatelliteDate(localStorage);
+// The EFFECTIVE boot date from createMap's heal (fix wave 2026-12-07): on a
+// boot-budget overrun it may carry a probe-cache render preference that
+// storage never got — reading localStorage here instead would disagree with
+// what the map is actually painting.
+let satelliteDate = boot.satelliteDate;
 let satelliteBlend = loadSatelliteBlend(localStorage);
 const store = new ClientStore();
 const infoCache = new Map<string, AircraftInfo | null>();
@@ -1143,50 +1146,84 @@ map.on("projectiontransition", () => {
 // composites under the same URLs, so a date that booted real can rot into a
 // 404 field WHILE a page sits open — and the boot heal cannot touch an open
 // page (a three-day user saga of streaming 502s). This tile-error watchdog
-// counts satellite tile-fetch failures and re-runs the heal, swapping the
-// live source's tile template in place via RasterTileSource.setTiles (bundle
-// 5.24.1: reloads every in-view tile, no page reload). When the probe says
-// the served date is fine yet tiles keep failing, the same URL is re-served
-// under a cache-buster — the other failure mode is the browser replaying
-// poisoned cached bytes. gibs-only: cloudless is an undated mosaic.
-let satelliteRev = 0;
+// counts satellite tile-fetch failures and re-runs the heal. A DATE SWAP
+// rebuilds the source via applyBasemap (remove+add, exactly the Settings
+// date-commit path): the fresh tile cache cannot contain the errored/reloading
+// coverage tiles whose texture-less draw crashes maplibre 5.24.1's raster
+// path mid-reload (Firefox 2026-12-05: draw_raster texture-undefined +
+// image_request abortController-undefined every frame; Chrome mirror
+// `reading 'bind'` at draw_raster). An in-place RasterTileSource.setTiles
+// reloads the POISONED cache and throws that burst — measured even on one
+// clean swap with fade-duration 0 (harness 2026-12-07): never use it to heal.
+// The same-date "probe says real but tiles fail" branch never re-serves at
+// all — it warns and labels. gibs-only: cloudless is an undated mosaic.
 let healing = false;
-
-type RasterSetTiles = {
-  serialize?: () => { tiles?: unknown[] };
-  setTiles: (tiles: string[]) => void;
-};
-
-function satelliteSourceHandle(): RasterSetTiles | null {
-  const src = map.getSource(SAT_SOURCE_ID) as { setTiles?: unknown } | undefined;
-  return src && typeof src.setTiles === "function" ? (src as unknown as RasterSetTiles) : null;
-}
 
 async function selfHealSatellite(): Promise<void> {
   if (healing || basemapChoice !== "gibs") return;
-  const src = satelliteSourceHandle();
+  const src = map.getSource(SAT_SOURCE_ID) as { serialize?: () => { tiles?: unknown[] } } | undefined;
   if (!src) return;
   healing = true;
   try {
     const serving = String(src.serialize?.()?.tiles?.[0] ?? "");
     const served = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\//.exec(serving)?.[1] ?? satelliteDate;
-    const heal = await healStaleSatelliteDate(fetch, localStorage, undefined, undefined, undefined, browserSatProbe());
-    if (heal.healed || heal.date !== satelliteDate) {
+    // Fresh probing (fix wave 2026-12-07): tile errors ARE the proof that
+    // any cached probe verdict is stale, so the watchdog never trusts the
+    // probe cache — plainSatProbe hits the network. No boot budget applies
+    // (nothing renders blocked on this): a live-measured dead-day walk is
+    // ~20 cold-miss tile fetches at the 2 s-per-tile upstream retry window,
+    // so the day-walk gets 45 s (a 15 s budget overran in-harness and
+    // forced the inconclusive path). The session only feeds the overrun
+    // fallback (cached-real preference).
+    const heal = await healStaleSatelliteDate(
+      fetch,
+      localStorage,
+      undefined,
+      undefined,
+      45_000,
+      plainSatProbe,
+      browserSessionStorage(),
+    );
+    // Tile errors + template ≠ effective date = the source itself is broken,
+    // act even on an inconclusive verdict (harness 2026-12-07: the fresh
+    // walk overran, the cached-real fallback made heal.date match the
+    // effective date, and the still-live template kept streaming a dead
+    // day the warn branch then mislabeled). The template is what the map
+    // serves — that is what the errors put on trial.
+    if (heal.healed || heal.date !== satelliteDate || served !== heal.date) {
       satelliteDate = heal.date;
-      settingsUi.setSatelliteDate(heal.date);
+      settingsUi.setSatelliteDate(satelliteDate);
       settingsUi.setSatelliteDateHint(heal.hint);
-      src.setTiles([gibsTilesUrl(heal.date)]);
-      console.info(`[radar] satellite self-heal: ${served} → ${heal.date} (tile-error watchdog)`);
+      if (served !== heal.date) {
+        // Rebuild, do not re-serve: fresh source, fresh tile cache (see the
+        // block comment — this is the crash-free swap; the Settings date
+        // commit has always applied the date this way).
+        applyBasemap(map, "gibs", {
+          date: satelliteDate,
+          blend: effectiveSatelliteBlend(satelliteBlend, cartoAvailable),
+          cartoAvailable,
+        });
+      }
+      console.info(
+        served === heal.date
+          ? `[radar] satellite self-heal: ${heal.date} kept — template already serving, storage re-synced (tile-error watchdog)`
+          : `[radar] satellite self-heal: ${served} → ${heal.date} (tile-error watchdog)`,
+      );
     } else if (heal.hint.kind !== "none") {
       // Same date, but the probe knows why it hurts — let the settings date
       // row say so (same plumbing as the boot heal's verdict).
       settingsUi.setSatelliteDateHint(heal.hint);
     } else {
-      // Probe-real date, tiles still failing: replayed cache bytes are the
-      // remaining suspect — re-request every tile under a fresh URL.
-      satelliteRev++;
-      src.setTiles([`${gibsTilesUrl(satelliteDate)}?rev=${satelliteRev}`]);
-      console.info(`[radar] satellite self-heal: ${served} kept — cache-bust rev=${satelliteRev} (tile-error watchdog)`);
+      // A FRESH probe says the served date is real yet its tiles keep
+      // failing (poisoned browser cache, or an upstream serving holes).
+      // Do NOT re-serve the same URL: setTiles mid-error churn is the
+      // raster-crash class above. Name the situation once per re-arm and
+      // reflect it on the settings date row; a date change or reload is a
+      // user action now.
+      settingsUi.setSatelliteDateHint({ kind: "no-data" });
+      console.warn(
+        `[radar] satellite: a fresh probe says ${satelliteDate} has imagery but its tiles keep failing — same-date re-serve skipped (mid-error setTiles churn crashes the raster renderer); pick another satellite date in Settings or reload if this persists.`,
+      );
     }
   } catch {
     // Heal threw: stay put. The cooldown re-arm lets the next error burst

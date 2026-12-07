@@ -3,6 +3,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import {
   OPENFREEMAP_STYLE_URL,
   browserSatProbe,
+  browserSessionStorage,
   cartoStyle,
   healStaleSatelliteDate,
   resolveBasemap,
@@ -35,6 +36,11 @@ export async function createMap(
   /** Boot-heal verdict on the effective satellite date (fix wave
    * 2026-12-05): drives the settings date row's honest labeling. */
   satelliteDateHint: SatelliteDateHint;
+  /** The EFFECTIVE satellite date the map booted on (fix wave 2026-12-07):
+   * heal.date, which on a budget overrun may carry a probe-cache render
+   * preference that storage deliberately does not get. main seeds its date
+   * state from here, not from a second loadSatelliteDate read. */
+  satelliteDate: string;
 }> {
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
@@ -56,6 +62,7 @@ export async function createMap(
   // in-place setProjection after the first load.
   let style: string | maplibregl.StyleSpecification;
   let satelliteDateHint: SatelliteDateHint = { kind: "none" };
+  let satelliteDate = loadSatelliteDate(localStorage);
   if (choice === "carto") style = { ...cartoStyle(), projection };
   else if (choice === "openfreemap") style = OPENFREEMAP_STYLE_URL;
   else {
@@ -68,10 +75,21 @@ export async function createMap(
     // date before the style pins the tile URL. A missing (404-everywhere)
     // day heals regardless of provenance — an explicit wish moves to
     // radar.satelliteDateWanted and the hint names both days; an explicit
-    // uniform day stays, hinted with the newest real day.
+    // uniform day stays, hinted with the newest real day. On a budget
+    // overrun the fallback prefers a probe-cache-vouched real day (fix wave
+    // 2026-12-07) — the render reads heal.date, not a second storage load.
     if (choice === "gibs") {
-      const heal = await healStaleSatelliteDate(fetch, localStorage, undefined, undefined, undefined, browserSatProbe());
+      const heal = await healStaleSatelliteDate(
+        fetch,
+        localStorage,
+        undefined,
+        undefined,
+        undefined,
+        browserSatProbe(),
+        browserSessionStorage(),
+      );
       satelliteDateHint = heal.hint;
+      satelliteDate = heal.date;
       // Boot telemetry (fix wave 2026-12-05): the saga that hid WHAT an open
       // page believed for three days ends here — one honest, greppable line.
       const prov = satelliteBootProvenance(heal.healed, provBefore);
@@ -86,10 +104,7 @@ export async function createMap(
       console.info(`[radar] basemap=gibs date=${heal.date} provenance=${prov}${hint}`);
     }
     style = {
-      ...satelliteStyle(choice, {
-        date: loadSatelliteDate(localStorage),
-        blend: loadSatelliteBlend(localStorage),
-      }),
+      ...satelliteStyle(choice, { date: satelliteDate, blend: loadSatelliteBlend(localStorage) }),
       projection,
     };
   }
@@ -107,5 +122,5 @@ export async function createMap(
   map.addControl(controls, "top-right");
   map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
   if (!inline) applyStoredProjection(map, localStorage);
-  return { map, basemap: choice, controls, satelliteDateHint };
+  return { map, basemap: choice, controls, satelliteDateHint, satelliteDate };
 }

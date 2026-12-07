@@ -156,23 +156,24 @@ const browserTileDarkness: TileDarkness = async (buf) => {
 };
 
 /**
- * The tiles the BOOT VIEW actually renders (zoom ~1.5 → z0/z1) plus two
- * distant z2 samples: 0/0/0, 1/0/0, 1/0/1, 2/0/1, 2/3/1. Real JPEGs of
- * different hemispheres are never byte-identical; the all-black placeholder
- * is (1665 identical bytes at every coordinate on the user's 2026-12-02
- * day). Byte equality alone is not enough (fix wave 2026-12-04, every trap
- * measured live): publication is PROGRESSIVE — 2026-12-01 measured real z2
- * tiles with the centre-view z1/z3/z4 tiles STILL placeholder (opaque-but-
- * black globe), and a newer day serves dithered-black tiles whose bytes
- * differ from the placeholder (99.5 % black px, 134 colors). So: any byte
- * disagreement across the set makes the day a candidate, and the candidate
- * is real only if NO sample decodes as placeholder-dark (≥ 90 % black px
- * AND ≤ 256 distinct colors — a real night tile has JPEG noise, hundreds
- * of colors+). Undecodable samples degrade to the byte rule. A 404/502
- * (missing) is not "network" — network is a failed fetch (server
- * unreachable).
+ * The tiles the probe samples: the coarse set the BOOT VIEW renders (zoom
+ * ~1.5 → z0/z1 + a z2) PLUS two z4 samples (4/6/4 = Europe/Africa, 4/3/6 =
+ * the centre view over North America). Real JPEGs of different hemispheres
+ * are never byte-identical; the all-black placeholder is (1665 identical
+ * bytes at every coordinate on the user's 2026-12-02 day). Byte equality
+ * alone is not enough (fix waves 2026-12-04 and 2026-12-07, every trap
+ * measured live): publication is PROGRESSIVE PER ZOOM — 2026-12-04 measured
+ * real z2 tiles with the centre-view z3/z4 tiles STILL placeholder
+ * (opaque-but-black globe), and 2026-12-05 measured a day (12-04) publishing
+ * z0–z2 while every z3+ tile 502'd — a z0–z2-only probe called it real and
+ * the user's z3–z7 view was a 502 field the watchdog then oscillated on. So
+ * the set reaches z4, any fetch throw is network, any non-200 is missing, any
+ * byte disagreement across the set makes the day a candidate, and the
+ * candidate is real only if NO sample decodes as placeholder-dark (≥ 90 %
+ * black px AND ≤ 256 distinct colors — a real night tile has JPEG noise,
+ * hundreds of colors+). Undecodable samples degrade to the byte rule.
  */
-export const PROBE_TILES = ["0/0/0", "1/0/0", "1/0/1", "2/0/1", "2/3/1"] as const;
+export const PROBE_TILES = ["0/0/0", "1/0/0", "2/0/1", "4/6/4", "4/3/6"] as const;
 
 // Boot probes are budgeted and cached: the day-walk runs on the CRITICAL
 // PATH before the map is created, and a slow upstream must not gate the boot
@@ -218,21 +219,58 @@ export function makeCachedSatProbe(
 
 export const plainSatProbe: SatProbeFn = (date, fetchImpl) => probeSatelliteDate(date, fetchImpl);
 
+// Explicit sessionStorage accessor for call sites that need the probe cache —
+// never an implicit default (Node's global sessionStorage leaked verdicts
+// across unit tests once; see the makeCachedSatProbe call-site rule).
+export function browserSessionStorage(): StorageLike | undefined {
+  try {
+    return typeof sessionStorage === "undefined" ? undefined : (sessionStorage as unknown as StorageLike);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Newest date whose probe-cache entry (radar.satProbe.<date>, written by
+ * makeCachedSatProbe) still holds a `real` verdict inside its TTL. The boot
+ * budget-overrun fallback uses this to prefer a date the probes already
+ * vouched for over loadSatelliteDate's blind default (fix wave 2026-12-07:
+ * an overrun rendered the unpublished "yesterday", which was a 502 field).
+ * A render-time preference only — never a storage write; the runtime tile-
+ * error watchdog stays the backstop. Corrupt/expired entries are ignored;
+ * absent or throwing storage yields null.
+ */
+export function newestCachedRealDate(session: StorageLike | undefined, now = Date.now(), maxBack = 7): string | null {
+  if (!session) return null;
+  try {
+    const today = new Date(now);
+    for (let back = 1; back <= maxBack; back++) {
+      const d = shiftIsoDate(todayIso(today), -back, today);
+      let hit: unknown;
+      try {
+        hit = JSON.parse(session.getItem(PROBE_CACHE_PREFIX + d) ?? "null");
+      } catch {
+        continue; // corrupt entry: not evidence
+      }
+      if (typeof hit !== "object" || hit === null) continue;
+      const { state, at } = hit as { state?: unknown; at?: unknown };
+      if (state !== "real" || typeof at !== "number") continue;
+      if (now - at > SAT_PROBE_TTL_MS) continue;
+      return d;
+    }
+  } catch {
+    /* storage blocked: no preference */
+  }
+  return null;
+}
+
 // The browser boot/watchdog probe: sessionStorage-cached (page reloads are
 // the expensive case). Explicitly injected at every call site — never an
 // implicit default — so unit tests stay hermetic (Node's global
 // sessionStorage would silently share verdicts across tests otherwise).
 let bootProbeSingleton: SatProbeFn | null = null;
 export function browserSatProbe(): SatProbeFn {
-  if (!bootProbeSingleton) {
-    let session: StorageLike | undefined;
-    try {
-      session = typeof sessionStorage === "undefined" ? undefined : (sessionStorage as unknown as StorageLike);
-    } catch {
-      session = undefined;
-    }
-    bootProbeSingleton = makeCachedSatProbe(session);
-  }
+  if (!bootProbeSingleton) bootProbeSingleton = makeCachedSatProbe(browserSessionStorage());
   return bootProbeSingleton;
 }
 
@@ -371,11 +409,19 @@ export async function healStaleSatelliteDate(
   darkness: TileDarkness = browserTileDarkness,
   deadlineMs = BOOT_PROBE_BUDGET_MS,
   probe?: SatProbeFn,
+  session?: StorageLike,
 ): Promise<SatelliteDateHeal> {
   const date = loadSatelliteDate(storage, now);
+  // Budget-overrun fallback chain (fix wave 2026-12-07): a cached REAL
+  // verdict beats the stored/blind default — on 2026-12-05 an overrun fell
+  // back to loadSatelliteDate's yesterday default, which was unpublished,
+  // and the page rendered a 502 field until the watchdog caught it. Render-
+  // time preference only (no storage write); a stored explicit pick still
+  // beats the default, and the watchdog stays the backstop.
+  const fallback = newestCachedRealDate(session, now.getTime()) ?? date;
   return withinBudget(deadlineMs, healStaleSatelliteInner(fetchImpl, storage, now, darkness, probe), {
-    date,
-    state: "network", // budget overrun is inconclusive: keep the date, act on nothing
+    date: fallback,
+    state: "network", // budget overrun is inconclusive: act on nothing
     healed: false,
     hint: { kind: "none" },
   });
@@ -453,11 +499,21 @@ export function satelliteSource(choice: SatelliteChoice, date: string): maplibre
     : { type: "raster", tiles: [cloudlessTilesUrl()], tileSize: 256, maxzoom: 14, attribution: CLOUDLESS_ATTRIBUTION };
 }
 
+// No raster cross-fade in satellite styles (fix wave 2026-12-07): maplibre
+// 5.24.1's fade set keeps tiles across their reload, and a fade member whose
+// load failed (502 — the satellite failure mode) is still drawn by the
+// cross-fade pass and throws `tile.texture.bind` on undefined (Firefox
+// draw_raster "texture is undefined" every frame, Chrome "reading 'bind' at
+// Object.raster"). Fade registration is gated on `_rasterFadeDuration > 0`,
+// so 0 keeps tiles out of the fade path entirely. Visual cost: tile swaps
+// snap instead of a 300 ms cross-fade.
+const NO_FADE_PAINT = { "raster-fade-duration": 0 } as const;
+
 const satelliteLayer = (opacity?: number): maplibregl.LayerSpecification => ({
   id: SAT_LAYER_ID,
   type: "raster",
   source: SAT_SOURCE_ID,
-  ...(opacity === undefined ? {} : { paint: { "raster-opacity": opacity } }),
+  paint: { ...NO_FADE_PAINT, ...(opacity === undefined ? {} : { "raster-opacity": opacity }) },
 });
 
 export function gibsStyle(date: string): maplibregl.StyleSpecification {
@@ -500,7 +556,16 @@ export function satelliteStyle(choice: SatelliteChoice, opts: SatelliteStackOpts
       ...(beneath ? base.sources : {}),
       [SAT_SOURCE_ID]: satelliteSource(choice, opts.date),
     },
-    layers: [...(beneath ? base.layers ?? [] : []), satelliteLayer(opts.blend / 100)],
+    layers: [
+      ...(beneath
+        ? (base.layers ?? []).map((l) =>
+            l.type === "raster"
+              ? { ...l, paint: { ...(l.paint ?? {}), ...NO_FADE_PAINT } }
+              : l,
+          )
+        : []),
+      satelliteLayer(opts.blend / 100),
+    ],
   };
 }
 

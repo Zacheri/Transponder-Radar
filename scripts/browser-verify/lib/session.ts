@@ -114,11 +114,13 @@ export async function pickRealGibsDate(
         return null;
       }
     };
-    // GIBS publication is progressive per zoom: a date can answer real z0–z2
-    // while centre-view z3/z4 tiles still serve the pure-black placeholder
-    // (measured live 2026-12-04). Cases that render deeper zooms pass those
-    // centre-view coords in extraTiles so the pick covers what they render.
-    const tiles = await Promise.all([...["0/0/0", "1/0/0", "1/0/1", "2/0/1", "2/3/1"], ...(extraTiles ?? [])].map(get));
+    // GIBS publication is progressive PER ZOOM — coarse zooms publish FIRST:
+    // 2026-12-04 measured real z0–z2 with centre-view z3/z4 tiles STILL the
+    // pure-black placeholder, and 2026-12-05 measured a day published at
+    // z0–z2 with every z3+ tile 502-ing. The mirrored probe set reaches z4 so
+    // a half-published day cannot masquerade as real; deeper-rendering cases
+    // pass their own coords in extraTiles.
+    const tiles = await Promise.all([...["0/0/0", "1/0/0", "2/0/1", "4/6/4", "4/3/6"], ...(extraTiles ?? [])].map(get));
     if (tiles.some((t) => !t)) {
       tried.push({ date: d, state: "missing" });
       continue;

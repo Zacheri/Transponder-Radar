@@ -16,6 +16,8 @@ import {
   gibsTilesUrl,
   cloudlessTilesUrl,
   makeCachedSatProbe,
+  newestCachedRealDate,
+  PROBE_TILES,
   SAT_PROBE_TTL_MS,
   probeSatelliteDate,
   newestRealSatelliteDate,
@@ -308,11 +310,11 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     expect(await probeSatelliteDate("2026-11-02", throwingFetch())).toBe("network");
   });
 
-  it("probeSatelliteDate reads three z2 tiles (a partial-fill day is not real)", async () => {
-    // Regression: a mid-composite day can differ at two z1 tiles while every
-    // z2 tile is still the placeholder. The probe must sample z2 and require
-    // all-equal to call it uniform. Only 2/0/1 differs here (partial fill);
-    // z2 2/3/1 and 2/1/1 are the placeholder → still uniform-black imagery.
+  it("probeSatelliteDate reads the z2/z4 samples (a partial-fill day is not uniform)", async () => {
+    // Regression: a mid-composite day can differ at one sample tile while the
+    // rest is still the placeholder. Any byte disagreement makes the day a
+    // candidate (imagery filling in IS renderable at that zoom); only the
+    // all-equal set is uniform by the byte rule. Only 2/0/1 differs here.
     const partial = (async (input: unknown) => {
       const coord = String(input).includes("2/0/1") ? 1 : 2;
       return tileRes(200, coord === 1 ? bytes(0x01, 0x02) : bytes(0xff, 0x00));
@@ -551,23 +553,182 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.2))).toBe("real");
     });
 
-    it("samples the z1 centre tiles (progressive publication, the 2026-12-01 trap)", async () => {
-      // Live-measured: 12-01 answered real z2 tiles while the centre-view
-      // z1/z3/z4 tiles were STILL the placeholder — opaque but black where
-      // the boot globe looks. The probe set includes 1/0/0 and 1/0/1; here
-      // only z2 differs, z0 stays the black placeholder → vetoed.
+    it("samples the deep-zoom set — coarse tiles alone cannot prove a day (the 2026-12-05 trap)", async () => {
+      // Progressive publication measured live twice: 2026-12-04 answered real
+      // z2 tiles while the centre-view z3/z4 tiles were STILL the placeholder,
+      // and 2026-12-05 had 12-04 published at z0–z2 (the old probe's whole
+      // set) with every z3+ tile 502-ing — the z0–z2 probe called that day
+      // real while the user's z3–z7 view was a 502 field. The set reaches z4.
       const urls: string[] = [];
       const fetchImpl = (async (input: unknown) => {
         urls.push(String(input));
-        const z2 = String(input).includes("/2/");
-        return tileRes(200, z2 ? bytes(0x0a, 0x0b, String(input).length) : bytes(0xff, 0x00));
+        const deep = String(input).includes("/4/");
+        return tileRes(200, deep ? bytes(0xff, 0x00) : bytes(0x0a, 0x0b, String(input).length));
       }) as unknown as typeof fetch;
-      expect(await probeSatelliteDate("2026-12-01", fetchImpl, dark(1, 1))).toBe("uniform");
+      // z4 samples placeholder-dark → vetoed despite differing coarse tiles:
+      expect(await probeSatelliteDate("2026-12-04", fetchImpl, dark(0.99, 1))).toBe("uniform");
+      expect(urls.some((u) => u.includes("/0/0/0."))).toBe(true);
       expect(urls.some((u) => u.includes("/1/0/0."))).toBe(true);
-      expect(urls.some((u) => u.includes("/1/0/1."))).toBe(true);
+      expect(urls.some((u) => u.includes("/2/0/1."))).toBe(true);
+      expect(urls.some((u) => u.includes("/4/6/4."))).toBe(true);
+      expect(urls.some((u) => u.includes("/4/3/6."))).toBe(true);
       // Undecodable → the byte rule alone (degraded, never worse than before).
-      expect(await probeSatelliteDate("2026-12-01", fetchImpl, async () => null)).toBe("real");
+      expect(await probeSatelliteDate("2026-12-04", fetchImpl, async () => null)).toBe("real");
     });
+  });
+});
+
+// Fix wave 2026-12-07 (Firefox raster-crash saga): GIBS publication is
+// progressive PER ZOOM — coarse zooms publish FIRST — so the probe must reach
+// into the deep zooms the user's view actually requests, and the boot budget's
+// fallback must prefer a date the probe cache already vouched for over the
+// blind yesterday default (which rendered an unpublished day on 2026-12-05).
+describe("PROBE_TILES zoom coverage (fix wave 2026-12-07)", () => {
+  const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
+
+  it("is z0 + z1 + z2 + two z4 samples — deep enough to catch half-published days", () => {
+    expect([...PROBE_TILES]).toEqual(["0/0/0", "1/0/0", "2/0/1", "4/6/4", "4/3/6"]);
+  });
+
+  it("a day whose z4 tiles 502 while every coarse tile answers is MISSING, not real", async () => {
+    // The 2026-12-05 live state of 12-04: z0–z2 (the old probe's whole set)
+    // published, every z3+ tile 502-ing. The widened set reports missing.
+    const fetchImpl = (async (input: unknown) =>
+      String(input).includes("/4/")
+        ? tileRes(502)
+        : tileRes(200, bytes(0x0a, 0x0b, String(input).length))) as unknown as typeof fetch;
+    expect(await probeSatelliteDate("2026-12-04", fetchImpl)).toBe("missing");
+  });
+
+  it("a day whose z4 tiles are byte-identical black while coarse tiles vary is UNIFORM", async () => {
+    // The 2026-12-04 live trap: real z0–z2 over still-placeholder z4 (200s,
+    // not 502s). Bytes alone cannot see it once the z4 pair differs from the
+    // coarse tiles; the placeholder-dark veto on the z4 samples catches it.
+    const fetchImpl = (async (input: unknown) => {
+      const m = String(input).match(/\/tiles\/gibs\/[\d-]+\/(.+)\.jpg/);
+      const coord = m ? m[1] : "x";
+      return coord.startsWith("4/")
+        ? tileRes(200, bytes(0xff, 0x00))
+        : tileRes(200, bytes(...Array.from(coord, (c) => c.charCodeAt(0))));
+    }) as unknown as typeof fetch;
+    const dark = async (buf: ArrayBuffer) =>
+      buf.byteLength === 2 ? { blackFrac: 1, distinct: 1 } : { blackFrac: 0.3, distinct: 500 };
+    expect(await probeSatelliteDate("2026-12-04", fetchImpl, dark)).toBe("uniform");
+  });
+});
+
+// The budget-overrun fallback's pure core: scan the probe-cache entries
+// makeCachedSatProbe writes (radar.satProbe.<date>) for a real verdict a
+// still-fresh probe vouched for. Render-time preference only — never storage.
+describe("newestCachedRealDate — probe-cache scan (fix wave 2026-12-07)", () => {
+  const t0 = new Date("2026-12-07T12:00:00Z").getTime();
+  const entry = (state: string, at: number): string => JSON.stringify({ state, at });
+
+  it("returns the newest cached REAL verdict within TTL", () => {
+    const session = recordingStorage({
+      "radar.satProbe.2026-12-06": entry("real", t0 - 60_000),
+      "radar.satProbe.2026-12-05": entry("real", t0 - 60_000),
+    });
+    expect(newestCachedRealDate(session, t0)).toBe("2026-12-06");
+  });
+
+  it("skips newer dates whose verdict is not real", () => {
+    const session = recordingStorage({
+      "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000),
+      "radar.satProbe.2026-12-05": entry("uniform", t0 - 60_000),
+      "radar.satProbe.2026-12-04": entry("real", t0 - 60_000),
+    });
+    expect(newestCachedRealDate(session, t0)).toBe("2026-12-04");
+  });
+
+  it("respects the TTL (boundary inclusive like the probe cache itself)", () => {
+    const session = recordingStorage({
+      "radar.satProbe.2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1), // expired
+      "radar.satProbe.2026-12-05": entry("real", t0 - SAT_PROBE_TTL_MS), // exactly fresh
+    });
+    expect(newestCachedRealDate(session, t0)).toBe("2026-12-05");
+    const staleOnly = recordingStorage({ "radar.satProbe.2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1) });
+    expect(newestCachedRealDate(staleOnly, t0)).toBeNull();
+  });
+
+  it("ignores corrupt or malformed entries", () => {
+    const session = recordingStorage({
+      "radar.satProbe.2026-12-06": "{not json",
+      "radar.satProbe.2026-12-05": JSON.stringify({ at: t0 }), // no state
+      "radar.satProbe.2026-12-04": JSON.stringify({ state: "real" }), // no at
+      "radar.satProbe.2026-12-03": JSON.stringify([1, 2, 3]), // not an object
+      "radar.satProbe.2026-12-02": entry("real", t0 - 60_000),
+    });
+    expect(newestCachedRealDate(session, t0)).toBe("2026-12-02");
+  });
+
+  it("never reads older than maxBack days", () => {
+    const session = recordingStorage({ "radar.satProbe.2026-11-30": entry("real", t0 - 60_000) }); // back 7
+    expect(newestCachedRealDate(session, t0)).toBe("2026-11-30");
+    expect(newestCachedRealDate(session, t0, 6)).toBeNull();
+  });
+
+  it("an absent session or throwing storage yields null", () => {
+    expect(newestCachedRealDate(undefined, t0)).toBeNull();
+    expect(newestCachedRealDate(throwingStorage(), t0)).toBeNull();
+  });
+});
+
+// The chain itself: on a boot-budget overrun the heal fallback prefers
+// cached-real → stored (explicit honored) → the blind default, and never
+// rewrites storage — the runtime watchdog stays the backstop.
+describe("heal budget-overrun fallback — cached real beats the blind default (fix wave 2026-12-07)", () => {
+  const now = new Date("2026-12-07T12:00:00Z");
+  const t0 = now.getTime();
+  const entry = (state: string, at: number): string => JSON.stringify({ state, at });
+  const slowFetch = (async () => {
+    await new Promise((r) => setTimeout(r, 300)); // overrun the 30 ms deadline
+    return { ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Response;
+  }) as unknown as typeof fetch;
+
+  it("overrun picks the newest cached REAL day over the stored default, writing nothing", async () => {
+    const storage = recordingStorage(); // blind default would be 2026-12-06
+    const session = recordingStorage({
+      "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000),
+      "radar.satProbe.2026-12-01": entry("real", t0 - 60_000),
+    });
+    const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, session);
+    expect(heal.date).toBe("2026-12-01");
+    expect(heal.state).toBe("network"); // still inconclusive: healed stays false
+    expect(heal.healed).toBe(false);
+    expect(heal.hint).toEqual({ kind: "none" });
+    expect(storage.writes).toEqual([]); // render-time preference — never a storage rewrite
+  });
+
+  it("overrun with no usable cache keeps the stored date (an explicit pick honored)", async () => {
+    const storage = recordingStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "" });
+    const session = recordingStorage({ "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000) });
+    const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, session);
+    expect(heal.date).toBe("2026-11-20");
+    expect(storage.writes).toEqual([]);
+  });
+
+  it("no session storage: the overrun behaves exactly as before (the blind default)", async () => {
+    const storage = recordingStorage();
+    const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, undefined);
+    expect(heal.date).toBe("2026-12-06");
+  });
+
+  it("a COMPLETED heal is unaffected by cached verdicts — the probe wins", async () => {
+    const storage = recordingStorage({ "radar.satelliteDate": "2026-12-05", "radar.satelliteDateSeeded": "" });
+    const session = recordingStorage({ "radar.satProbe.2026-12-01": entry("real", t0 - 60_000) });
+    const realAt = (status: number) =>
+      (async (input: unknown) =>
+        ({
+          ok: status === 200,
+          status,
+          arrayBuffer: async () => new Uint8Array(Array.from(String(input), (c) => c.charCodeAt(0))),
+        }) as unknown as Response) as unknown as typeof fetch;
+    const heal = await healStaleSatelliteDate(realAt(200), storage, now, undefined, 5000, undefined, session);
+    expect(heal).toEqual({ date: "2026-12-05", state: "real", healed: false, hint: { kind: "none" } });
+    expect(storage.writes).toEqual([]);
   });
 });
 
@@ -589,6 +750,27 @@ describe("gibsStyle / cloudlessStyle", () => {
     expect(layer.type).toBe("raster");
     expect(layer.source).toBe(SAT_SOURCE_ID);
     expect(s.glyphs).toContain("{fontstack}/{range}.pbf");
+  });
+
+  it("satellite rasters never cross-fade (raster draw-crash class, mitigation 2026-12-07)", () => {
+    // maplibre 5.24.1 registers every tile reload into a 300 ms fade set,
+    // and a fade member whose load failed (a 502 tile — the satellite
+    // failure mode) is still drawn by the cross-fade pass and throws on the
+    // texture-less tile (Firefox draw_raster "texture is undefined"; Chrome
+    // "reading 'bind' at Object.raster"). Fade registration is gated on
+    // `_rasterFadeDuration > 0`, so 0 closes that door. Mitigation only —
+    // the coverage/reload path throws too mid-churn; the structural fix is
+    // that the watchdog heals by REBUILDING the source (main.ts), never
+    // re-serving a poisoned tile cache.
+    const fadeOf = (layer: unknown): unknown =>
+      (layer as { paint?: Record<string, unknown> }).paint?.["raster-fade-duration"];
+    for (const style of [gibsStyle("2026-11-28"), cloudlessStyle()]) {
+      expect(fadeOf(style.layers?.[0])).toBe(0);
+    }
+    const stack = satelliteStyle("gibs", { date: "2026-11-28", blend: 60 });
+    for (const layer of stack.layers ?? []) {
+      if (layer.type === "raster") expect(fadeOf(layer)).toBe(0);
+    }
   });
 
   it("cloudless is undated, z14, with the verbatim EOX attribution", () => {

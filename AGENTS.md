@@ -135,12 +135,18 @@ commit it; delete it to reset all cached data.
   main's onSatelliteDate seam), absent = legacy/unknown — the resolver
   re-seeds when nothing is stored OR the stored date is its own seed
   (GIBS ages days into validity) and never touches an explicit pick. The
-  probe samples z0 + both z1 + two z2 tiles and vetoes placeholder-dark
-  samples (≥90 % black px AND ≤256 distinct colors — publication is
-  progressive per zoom: a candidate day can have a real z0 under
-  still-placeholder coarse tiles, and dithered-black placeholder tiles
-  differ in bytes from the pure-black one, while a real night side has
-  JPEG noise, hundreds+ of colors). Stale-page heal (`healStaleSatelliteDate`,
+  probe samples z0 + z1 + z2 + TWO z4 tiles (`0/0/0`, `1/0/0`, `2/0/1`,
+  `4/6/4`, `4/3/6` — `PROBE_TILES`, mirrored in `pickRealGibsDate`) and
+  vetoes placeholder-dark samples (≥90 % black px AND ≤256 distinct colors —
+  **progressive publication is PER ZOOM and coarse zooms publish FIRST, so
+  the probe must include z4 or a half-published day reads real**: 2026-12-04
+  measured z2-real/z3-z4-placeholder, 2026-12-05 measured a day at z0–z2
+  real with every z3+ tile 502-ing; the old z0–z2 set called that day real
+  and the user's z3–z7 view was a 502 field the watchdog oscillated on.
+  Dithered-black placeholder tiles also differ in bytes from the pure-black
+  one, while a real night side has JPEG noise, hundreds+ of colors). Any z4
+  502 → missing; a placeholder-dark z4 → uniform even when the coarse tiles
+  are real. Stale-page heal (`healStaleSatelliteDate`,
   createMap gibs boot): probes the EFFECTIVE date — a legacy-stored
   missing/black day re-resolves + seed-marks; an explicit bad pick is kept
   verbatim and the settings date row labels it "no imagery for this date"
@@ -151,7 +157,14 @@ commit it; delete it to reset all cached data.
   sessionStorage (`radar.satProbe.<date>`, network never cached) via
   `makeCachedSatProbe`/`browserSatProbe()` — EXPLICITLY injected at the
   browser call sites, never an implicit default (Node's global sessionStorage
-  leaked verdicts across unit tests when it was). The watchdog covers what
+  leaked verdicts across unit tests when it was). On overrun the heal
+  fallback prefers a date the cache already vouched for —
+  `newestCachedRealDate` scans the `radar.satProbe.<date>` entries (newest
+  `real` within TTL, ≤7 d back) — before the stored/`loadSatelliteDate`
+  default, because an overrun on 2026-12-05 rendered the blind "yesterday",
+  an UNPUBLISHED day (render-time preference only: `createMap` returns the
+  effective `satelliteDate` = heal.date, main seeds from it; storage is never
+  rewritten). The watchdog covers what
   the budget couldn't answer. A slow-upstream boot hung the canvas 20+ s
   before this — never block boot on probes.
   **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
@@ -165,14 +178,44 @@ commit it; delete it to reset all cached data.
   (`e.sourceId === SAT_SOURCE_ID` — maplibre 5.24.1 bubbles per-tile fetch
   errors with sourceId, 404-silent but tilecache maps 404→502) and
   `'sourcedata'` successes (`e.tile != null`). Trigger (`main.ts
-  selfHealSatellite`, gibs-only): re-runs `healStaleSatelliteDate`; healed →
-  `source.setTiles([gibsTilesUrl])` IN PLACE (RasterTileSource.setTiles
-  reloads every in-view tile; no reload — repo rule) + settings date-row/hint
-  refresh + `[radar] satellite self-heal: X → Y (tile-error watchdog)`; same
-  date + hint → reflects the hint; probe-real but still erroring (browser
-  cache poisoning) → re-serves the template with `?rev=N` (tilecache ignores
-  the query). Harness: satelliteapp boot (d) pins storage+source to a dead
-  day at runtime and asserts the no-reload swap.
+  selfHealSatellite`, gibs-only): re-runs `healStaleSatelliteDate` with the
+  FRESH `plainSatProbe` (never the cache — tile errors in the last window are
+  proof any cached verdict is stale; boot keeps the cached probe) and a 45 s
+  day-walk budget (no boot is blocked on it; a live-measured dead-day walk
+  ≈20 cold-miss fetches × the 2 s/tile upstream retry window — 15 s overran
+  in-harness); ANY swap fires on `healed || date ≠ effective || template ≠
+  date` — tile errors + template drift is acted on EVEN on an inconclusive
+  verdict (the template is what the map serves; the harness caught an
+  overrun fallback matching the effective date while the template still
+  streamed a dead day); healed (template drift) → **source REBUILD via
+  `applyBasemap`** (remove+add, the Settings date-commit path; in-place
+  `setTiles` is banned — see the crash class below) + settings date-row/hint
+  refresh + `[radar] satellite self-heal: X → Y (tile-error watchdog)`; a
+  template-correct heal only re-syncs storage (kept line, no rebuild); same
+  date + hint → reflects the hint; probe-real but still erroring → NEVER
+  setTiles — one `console.warn` + the `no satellite imagery available yet`
+  date-row label. A DATE SWAP is the only thing that may re-serve tiles:
+  the 2026-12-05 same-date `setTiles(?rev=N)` retry churned the raster source
+  mid-error and crashed maplibre 5.24.1's raster path in Firefox
+  (`draw_raster` "texture is undefined" + `image_request` "abortController is
+  undefined" every frame; Chrome mirror `reading 'bind' at Object.raster`).
+  **Root cause of that class (bundle + harness verified 2026-12-07):
+  texture-less raster tiles entering the draw pass** — failed loads leave
+  `tile.texture` undefined, and both the cross-fade set (a 300 ms fade pair
+  per reload, drawn even when its load failed) and the coverage/reload path
+  bind it. Two fixes: (a) satellite styles set **`raster-fade-duration: 0`**
+  on every raster layer (`satelliteStyle`/`satelliteLayer`, blend-stack carto
+  layer included — fade registration is gated on `_rasterFadeDuration > 0`;
+  cost: swaps snap instead of cross-fading) and (b) the **structural** one:
+  the watchdog heals by REBUILDING the source through `applyBasemap`
+  (remove+add — the Settings date-commit path, fresh tile cache, no errored
+  coverage tiles), NEVER `RasterTileSource.setTiles` — an in-place setTiles
+  reloads the poisoned cache and threw a ~7-throw burst EVEN on one clean
+  swap with fade-0 (harness 2026-12-07); boot never crashed because it
+  starts from a fresh cache. Churn stays banned regardless. Harness: satelliteapp boot (d) pins storage+source
+  to a dead day at runtime and asserts the no-reload swap, the one-clean-
+  swap/old-date-silence regression, z4 truth for the served day, and zero
+  uncaught raster-class pageerrors.
   Basemap swaps anchor the
   raster BELOW the whole overlay chain (first present of flight-trail →
   hotzone-fill → ais-tile-outline → region-fill, else craft-icons) — anchoring
