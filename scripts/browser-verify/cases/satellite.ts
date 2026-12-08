@@ -1,36 +1,65 @@
 import type { Page } from "playwright-core";
-import { runPageModule, pickRealGibsDate, pageDarknessOf, DEV_ORIGIN } from "../lib/session";
+import {
+  runPageModule,
+  pickRealGibsDate,
+  probeSatProductDate,
+  pageDarknessOf,
+  SAT_HARNESS_PRODUCTS,
+  DEV_ORIGIN,
+} from "../lib/session";
 import type { Evidence, CondResult } from "../pages/satellite.page";
 
 // Bug wave 2026-12-03 ("satellite feed still seems borked"): proves the
 // client side — the app's own gibsStyle()/satelliteStyle() rendered on globe
-// through the real /tiles/gibs route — and separates the three failure
-// shapes with real numbers: raster gaps on globe (opaqueFrac), the black
-// upstream composite (brightFrac), and the blend stack. Tile dates are
-// picked Node-side from days with verified non-uniform tiles, so an upstream
-// black day reports itself instead of failing the case.
+// through the real /tiles route — and separates the three failure shapes with
+// real numbers: raster gaps on globe (opaqueFrac), the black upstream
+// composite (brightFrac), and the blend stack. Wave 21 (2026-12-07) makes the
+// sweep PER-PRODUCT: NASA ingest gaps hit products independently (measured:
+// Terra 404 for 12-05..07 while Aqua/NOAA20 served the SAME days), so every
+// (product, date) in the 7-day window is probed, the table is printed, the
+// gate is at least one REAL pair, and the render runs on the winning product.
 
 export const name = "satellite";
-export const description = "gibs satellite raster renders on globe at z1–z4 (+pitch, +blend), real tiles";
+export const description =
+  "gibs satellite raster renders on globe at z1–z4 (+pitch, +blend): per-product sweep, real tiles";
 
 export async function run(page: Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }> {
   // Centre-view ([-98,40]) z3/z4 tiles: this case renders down to z4, and
   // GIBS publication is progressive per zoom — the pick must prove those
-  // tiles too (pure-black placeholders measured live 2026-12-04).
-  const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), pageDarknessOf(page), [
-    "3/1/2",
-    "3/1/3",
-    "4/3/5",
-    "4/2/6",
-  ]);
-  console.log(`  gibs date ${picked.date ?? "NONE"} — ${picked.tried.map((t) => `${t.date}:${t.state}`).join(" ")}`);
+  // tiles too (pure-black placeholders measured live 2026-12-04; a same-day
+  // Aqua straggler 4/3/6 placeholder measured 2026-12-07).
+  const darkness = pageDarknessOf(page);
+  const extra = ["3/1/2", "3/1/3", "4/3/5", "4/2/6"];
+  const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), darkness, extra);
+  // Complete the sweep table: pairs older than the win (the pick walk stopped
+  // at the first real) so the print shows WHY the win landed where it did.
+  const table: { product: string; date: string; state: string }[] = [...picked.tried];
+  if (picked.date) {
+    const winDay = Date.parse(`${picked.date}T00:00:00Z`);
+    const done = new Set(table.map((r) => `${r.product}/${r.date}`));
+    for (let back = 0; back <= 7; back++) {
+      const d = new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
+      if (Date.parse(`${d}T00:00:00Z`) >= winDay) continue;
+      for (const product of SAT_HARNESS_PRODUCTS) {
+        if (done.has(`${product}/${d}`)) continue;
+        table.push({ product, date: d, state: await probeSatProductDate(DEV_ORIGIN, product, d, darkness, extra) });
+      }
+    }
+  }
+  const rows = new Map(table.map((r) => [`${r.date} ${r.product}`, r.state]));
+  const dates = [...new Set(table.map((r) => r.date))].sort().reverse();
+  console.log(`  sweep: ${dates.length} UTC days × ${SAT_HARNESS_PRODUCTS.length} products (priority aqua→noaa20→terra)`);
+  console.log(`  date       ${SAT_HARNESS_PRODUCTS.map((p) => p.padEnd(12)).join("")}`);
+  for (const d of dates)
+    console.log(`  ${d}  ${SAT_HARNESS_PRODUCTS.map((p) => String(rows.get(`${d} ${p}`) ?? "—").padEnd(12)).join("")}`);
+  console.log(`  WIN: ${picked.product ?? "none"} ${picked.date ?? "—"}`);
   if (!picked.date) {
     return {
       checks: [
         {
-          name: "a GIBS date with real tiles is reachable through /tiles/gibs",
+          name: "at least one (product, date) has real tiles through /tiles/<product>",
           pass: false,
-          detail: `no real-tile date in the last 7 days — ${picked.tried.map((t) => `${t.date}(${t.state})`).join(", ")} (upstream data problem, not a client bug)`,
+          detail: `no real-tile pair in the last 7 days on any product (see table) — upstream data problem, not a client bug`,
         },
       ],
     };
@@ -47,7 +76,7 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   const ev = await runPageModule<Evidence>(
     page,
     "/scripts/browser-verify/pages/satellite.page.ts",
-    { date: picked.date, conditions },
+    { date: picked.date, product: picked.product, conditions },
   );
   for (const w of ev.consoleWarns) console.log(`  console.warn: ${w}`);
   for (const e of ev.errors) console.log(`  case error: ${e}`);

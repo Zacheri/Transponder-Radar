@@ -45,7 +45,13 @@ export const description =
 // + a 2 s grace + 10 s post-settle oscillation window: give it room.
 export const timeoutMs = 280_000;
 
-const GIBS_TILE_RE = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\/\d+\/\d+\/\d+\.jpg/;
+const GIBS_TILE_RE = /\/tiles\/(gibs-aqua|gibs-noaa20|gibs)\/(\d{4}-\d{2}-\d{2})\/\d+\/\d+\/\d+\.jpg/;
+const SAT_PRODUCT_RE = /^(gibs-aqua|gibs-noaa20|gibs)$/;
+// A date predating every GIBS true-color product (MODIS launched 1999, VIIRS
+// 2011): all products 404 for it forever, and it sits outside the resolver's
+// 7-day walk — the last-resort dead date for the watchdog episode when every
+// recent day happens to answer on some product.
+const PRE_HISTORY_DATE = "1998-01-01";
 
 // Fraction of the globe-disc sample that is page background (#222, nothing
 // painted) or black (the missing-composite signature).
@@ -82,20 +88,35 @@ const BOOT_WAIT_MS = 6_000;
 export async function run(page: Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }> {
   const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), pageDarknessOf(page));
   const realDate = picked.date;
-  console.log(`  gibs date ${realDate ?? "NONE"} — ${picked.tried.map((t) => `${t.date}:${t.state}`).join(" ")}`);
+  // The product the resolver's own priority picks for that date (the app must
+  // agree — same order, same strict probe).
+  const realProduct = picked.product ?? "gibs";
+  console.log(
+    `  gibs pair ${realProduct} ${realDate ?? "NONE"} — ${picked.tried.map((t) => `${t.product}/${t.date}:${t.state}`).join(" ")}`,
+  );
   const checks: { name: string; pass: boolean; detail: string }[] = [];
-  // Newest day the Node-side walk saw as missing/uniform — the stale/stuck
-  // date for boots 2 and 3 (fallback: today, whose composite never exists
-  // earlier in the UTC day).
-  const badDate = picked.tried.find((t) => t.state !== "real")?.date ?? new Date().toISOString().slice(0, 10);
+  // The bad-day fixtures are chosen on the LEGACY Terra product because every
+  // init/pin below also pins radar.satelliteProduct=gibs: the pair the app
+  // probes is then (gibs, badDate), whatever the winning pair's product is.
+  const gibsRows = picked.tried.filter((t) => t.product === "gibs");
+  const badRow = gibsRows.find((t) => t.state !== "real");
+  const badDate = badRow?.date ?? new Date().toISOString().slice(0, 10);
+  const badState = badRow?.state;
   // Boot 4 needs a date whose tiles ERROR (missing → server 502): a uniform
   // day answers 200-black and produces no tile errors for the watchdog.
-  const deadDate = picked.tried.find((t) => t.state === "missing")?.date ?? badDate;
+  const deadDate = gibsRows.find((t) => t.state === "missing")?.date ?? PRE_HISTORY_DATE;
 
-  const tileHits: { url: string; status: number; date: string; t: number }[] = [];
+  const tileHits: { url: string; status: number; date: string; product: string; t: number }[] = [];
   page.on("response", (res) => {
     const m = GIBS_TILE_RE.exec(res.url());
-    if (m) tileHits.push({ url: new URL(res.url()).pathname, status: res.status(), date: m[1], t: Date.now() });
+    if (m)
+      tileHits.push({
+        url: new URL(res.url()).pathname,
+        status: res.status(),
+        product: m[1],
+        date: m[2],
+        t: Date.now(),
+      });
   });
   // (c) The Firefox crash class (2026-12-05 user console): maplibre's raster
   // draw path throws every frame on a tile with no texture. Signatures seen
@@ -114,12 +135,13 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     if (msg.text().includes("[radar]")) radarLines.push(msg.text());
   });
 
-  // --- boot 1: choice + projection only, NO radar.satelliteDate, so the
-  // app's resolveSatelliteDate must pick the day.
+  // --- boot 1: choice + projection only, NO radar.satelliteDate/Product, so
+  // the app's resolveSatelliteDate must pick the pair.
   let linesMark = radarLines.length;
   await page.context().addInitScript(() => {
     localStorage.removeItem("radar.satelliteDate");
     localStorage.removeItem("radar.satelliteDateSeeded");
+    localStorage.removeItem("radar.satelliteProduct");
     localStorage.setItem("radar.basemap", "gibs");
     localStorage.setItem("radar.projection", "globe");
   });
@@ -127,8 +149,12 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   await page.waitForSelector(".maplibregl-canvas", { timeout: 20_000 });
   await page.waitForTimeout(BOOT_WAIT_MS);
 
-  // What date did the boot land on (and persist)?
-  const bootDate = await page.evaluate(() => localStorage.getItem("radar.satelliteDate"));
+  // What (product, date) did the boot land on (and persist)?
+  const bootStore = await page.evaluate(() => ({
+    date: localStorage.getItem("radar.satelliteDate"),
+    product: localStorage.getItem("radar.satelliteProduct"),
+  }));
+  const bootDate = bootStore.date;
   checks.push({
     name: "boot seeds a persisted satellite date without an explicit one",
     pass: !!bootDate,
@@ -137,14 +163,19 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   checks.push({
     name: "boot resolved the newest REAL-tile day (not the black default)",
     pass: !!realDate && bootDate === realDate,
-    detail: `boot ${bootDate ?? "null"} vs newest real ${realDate ?? "NONE"} (tried: ${picked.tried.map((t) => `${t.date}:${t.state}`).join(" ")})`,
+    detail: `boot ${bootDate ?? "null"} vs newest real ${realDate ?? "NONE"} (tried: ${picked.tried.map((t) => `${t.product}/${t.date}:${t.state}`).join(" ")})`,
+  });
+  checks.push({
+    name: "boot persisted a known product for the pair",
+    pass: !!bootStore.product && SAT_PRODUCT_RE.test(bootStore.product),
+    detail: `radar.satelliteProduct = ${bootStore.product ?? "null"} (harness pick: ${realProduct})`,
   });
 
   const ok200 = tileHits.filter((t) => t.status === 200).length;
   checks.push({
-    name: "boot requests /tiles/gibs tiles for that day and they answer 200",
+    name: "boot requests /tiles/<product> tiles for that day and they answer 200",
     pass: tileHits.length > 0 && ok200 >= Math.min(4, tileHits.length),
-    detail: `${ok200}/${tileHits.length} gibs tile requests 200 (${[...new Set(tileHits.map((t) => t.url))].slice(0, 4).join(", ")})`,
+    detail: `${ok200}/${tileHits.length} tile requests 200 (${[...new Set(tileHits.map((t) => t.url))].slice(0, 4).join(", ")})`,
   });
 
   const s1 = await sampleSurface(page);
@@ -168,12 +199,14 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: `date label = ${JSON.stringify(label1)}`,
   });
   // Boot telemetry (fix wave 2026-12-05): exactly one honest console line
-  // naming the day and why it was picked. Fresh boot = nothing stored, the
-  // resolver seeded this boot.
+  // naming the product, the day and why it was picked. Fresh boot = nothing
+  // stored, the resolver seeded this boot.
   const lines1 = radarLines.slice(linesMark);
   checks.push({
-    name: "the boot prints one basemap telemetry line with date and provenance",
-    pass: lines1.some((l) => new RegExp(`\\[radar\\] basemap=gibs date=${realDate} provenance=fresh`).test(l)),
+    name: "the boot prints one basemap telemetry line with product, date and provenance",
+    pass: lines1.some((l) =>
+      new RegExp(`\\[radar\\] basemap=gibs product=(${SAT_PRODUCT_RE.source.slice(1, -1)}) date=${realDate} provenance=fresh`).test(l),
+    ),
     detail: `[radar] lines this boot: ${JSON.stringify(lines1)}`,
   });
   const { tmpdir } = await import("node:os");
@@ -182,11 +215,14 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   await writeFile(file, await page.screenshot());
   console.log(`  app frame saved → ${file}`);
 
-  // --- boot 2 (stale-page trap): the user's stuck state — a stored date the
-  // CURRENT build would never pick (missing/uniform tiles), provenance
-  // marker absent. The heal must re-resolve and seed-marker the new day.
+  // --- boot 2 (stale-page trap): the user's stuck state — a stored pair the
+  // CURRENT build would never pick (gibs tiles missing/uniform on the date),
+  // provenance marker absent. The heal must re-resolve and seed-marker the
+  // new pair. The product is pinned to gibs so the bad pair is deterministic
+  // whatever the winner's product is.
   await page.context().addInitScript((d: string) => {
     localStorage.setItem("radar.satelliteDate", d);
+    localStorage.setItem("radar.satelliteProduct", "gibs");
     localStorage.removeItem("radar.satelliteDateSeeded");
     localStorage.setItem("radar.basemap", "gibs");
     localStorage.setItem("radar.projection", "globe");
@@ -198,16 +234,22 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   const healed = await page.evaluate(() => ({
     date: localStorage.getItem("radar.satelliteDate"),
     marker: localStorage.getItem("radar.satelliteDateSeeded"),
+    product: localStorage.getItem("radar.satelliteProduct"),
   }));
   checks.push({
-    name: "stale stored date heals to the newest real day with a seed marker",
-    pass: !!realDate && healed.date === realDate && healed.marker === realDate,
-    detail: `stored ${badDate} (bad) → date ${healed.date ?? "null"} marker ${healed.marker ?? "null"} (expect ${realDate ?? "NONE"})`,
+    name: "stale stored pair heals to the newest real pair with a seed marker",
+    pass:
+      !!realDate &&
+      healed.date === realDate &&
+      healed.marker === realDate &&
+      !!healed.product &&
+      SAT_PRODUCT_RE.test(healed.product),
+    detail: `stored gibs ${badDate} (bad) → ${healed.product ?? "null"} ${healed.date ?? "null"} marker ${healed.marker ?? "null"} (expect date ${realDate ?? "NONE"})`,
   });
   checks.push({
-    name: "the boot probed the stale date before swapping",
-    pass: tileHits.some((t) => t.date === badDate),
-    detail: `gibs requests for ${badDate}: ${tileHits.filter((t) => t.date === badDate).length}`,
+    name: "the boot probed the stale pair before swapping",
+    pass: tileHits.some((t) => t.date === badDate && t.product === "gibs"),
+    detail: `gibs tile requests for ${badDate}: ${tileHits.filter((t) => t.date === badDate).length}`,
   });
   const s2 = await sampleSurface(page);
   checks.push({
@@ -216,15 +258,16 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: `bg ${(s2.bgFrac * 100).toFixed(1)}%, black ${(s2.blackFrac * 100).toFixed(1)}% of ${s2.n} px`,
   });
 
-  // --- boot 3 (explicit bad pick, fix wave 2026-12-05): the SAME bad date
-  // with the cleared-marker sentinel. A MISSING day (404/502 everywhere)
-  // renders nothing, so it heals: storage moves to the newest real day, the
-  // seed marker records it, the wish lands in radar.satelliteDateWanted, and
-  // the date row names both days. A UNIFORM day does render, so it stays with
-  // the no-imagery label plus the one-click "Use <real>" button.
-  const badState = picked.tried.find((t) => t.date === badDate)?.state;
+  // --- boot 3 (explicit bad pair, fix wave 2026-12-05): the SAME bad date
+  // (product pinned to gibs) with the cleared-marker sentinel. A MISSING pair
+  // (404/502 everywhere) renders nothing, so it heals: storage moves to the
+  // newest real pair, the seed marker records it, the wish lands in
+  // radar.satelliteDateWanted, and the date row names both days. A UNIFORM
+  // day does render, so it stays with the no-imagery label plus the one-click
+  // "Use <real>" button.
   await page.context().addInitScript((d: string) => {
     localStorage.setItem("radar.satelliteDate", d);
+    localStorage.setItem("radar.satelliteProduct", "gibs");
     localStorage.setItem("radar.satelliteDateSeeded", "");
     localStorage.setItem("radar.basemap", "gibs");
     localStorage.setItem("radar.projection", "globe");
@@ -238,6 +281,7 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     date: localStorage.getItem("radar.satelliteDate"),
     marker: localStorage.getItem("radar.satelliteDateSeeded"),
     wanted: localStorage.getItem("radar.satelliteDateWanted"),
+    product: localStorage.getItem("radar.satelliteProduct"),
   }));
   if (badState === "uniform") {
     checks.push({
@@ -293,21 +337,24 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     return { checks };
   }
   linesMark = radarLines.length;
-  await page.context().addInitScript((d: string) => {
-    localStorage.setItem("radar.satelliteDate", d);
-    localStorage.setItem("radar.satelliteDateSeeded", d);
+  await page.context().addInitScript((p: { d: string; prod: string }) => {
+    localStorage.setItem("radar.satelliteDate", p.d);
+    localStorage.setItem("radar.satelliteProduct", p.prod);
+    localStorage.setItem("radar.satelliteDateSeeded", p.d);
     localStorage.setItem("radar.basemap", "gibs");
     localStorage.setItem("radar.projection", "globe");
     localStorage.removeItem("radar.satelliteDateWanted");
-  }, realDate);
+  }, { d: realDate, prod: realProduct });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForSelector(".maplibregl-canvas", { timeout: 20_000 });
   await page.waitForTimeout(BOOT_WAIT_MS);
 
   const lines4 = radarLines.slice(linesMark);
   checks.push({
-    name: "a healthy boot labels its day seeded in telemetry",
-    pass: lines4.some((l) => new RegExp(`\\[radar\\] basemap=gibs date=${realDate} provenance=seeded`).test(l)),
+    name: "a healthy boot labels its pair seeded in telemetry",
+    pass: lines4.some((l) =>
+      new RegExp(`\\[radar\\] basemap=gibs product=${realProduct} date=${realDate} provenance=seeded`).test(l),
+    ),
     detail: `[radar] lines this boot: ${JSON.stringify(lines4)}`,
   });
 
@@ -338,6 +385,9 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
       if (t && (g.__radarTxObs as string[]).indexOf(t) === -1) (g.__radarTxObs as string[]).push(t);
     }, 250);
     localStorage.setItem("radar.satelliteDate", bad);
+    // Pin the PAIR to the dead Terra product — the app's heal then probes
+    // (gibs, dead), matching the pinned template below.
+    localStorage.setItem("radar.satelliteProduct", "gibs");
     (m.getSource("satellite") as { setTiles(tiles: string[]): unknown }).setTiles([`/tiles/gibs/${bad}/{z}/{x}/{y}.jpg`]);
     // Pan/zoom so the requests are enough to trip the watchdog: the view
     // reload alone can sit below the 8-error threshold. (Inline promises:
@@ -374,25 +424,32 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   const healLine = watchLines.find((l) => l.includes("satellite self-heal"));
 
   checks.push({
-    name: "the pinned dead day floods the app with tile errors (watchdog fuel)",
+    name: "the pinned dead pair floods the app with tile errors (watchdog fuel)",
     pass: deadFails.length >= 8,
-    detail: `${deadFails.length} non-200 tile responses for ${deadDate} after pinning`,
+    detail: `${deadFails.length} non-200 tile responses for gibs ${deadDate} after pinning`,
   });
   checks.push({
-    name: "the watchdog swaps the source back to the real day within ~60 s — no reload",
+    name: "the watchdog swaps the source back to the real pair within ~60 s — no reload",
     pass: healedTo,
     detail: `source ${healedTo ? `back on ${realDate}` : `NOT back on ${realDate}`}; heal line ${JSON.stringify(healLine ?? null)}; [radar] ${JSON.stringify(watchLines.slice(0, 3))}`,
   });
   checks.push({
-    name: "the self-heal logs one telemetry line naming both days",
-    pass: !!healLine && healLine.includes(`${deadDate} → ${realDate} (tile-error watchdog)`),
+    name: "the self-heal logs one telemetry line naming the dead pair and the healed pair",
+    pass:
+      !!healLine &&
+      healLine.includes(`${deadDate} → `) &&
+      healLine.includes(`${realDate} (tile-error watchdog)`) &&
+      /gibs-aqua|gibs-noaa20|gibs /.test(healLine),
     detail: `line = ${JSON.stringify(healLine ?? null)}`,
   });
-  const healedStore = await page.evaluate(() => localStorage.getItem("radar.satelliteDate"));
+  const healedStore = await page.evaluate(() => ({
+    date: localStorage.getItem("radar.satelliteDate"),
+    product: localStorage.getItem("radar.satelliteProduct"),
+  }));
   checks.push({
-    name: "the self-healed day is persisted",
-    pass: healedStore === realDate,
-    detail: `radar.satelliteDate = ${healedStore ?? "null"} (expect ${realDate})`,
+    name: "the self-healed pair is persisted",
+    pass: healedStore.date === realDate && !!healedStore.product && SAT_PRODUCT_RE.test(healedStore.product),
+    detail: `radar.satelliteDate = ${healedStore.date ?? "null"} product = ${healedStore.product ?? "null"} (expect date ${realDate})`,
   });
   checks.push({
     name: "fresh 200 tile responses arrive after the swap",
@@ -415,9 +472,13 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   await page.waitForTimeout(10_000);
   const deadAfterSettle = tileHits.slice(silenceMark).filter((t) => t.date === deadDate).length;
   const txObs = await page.evaluate(() => (globalThis as { __radarTxObs?: string[] }).__radarTxObs ?? []);
-  const tplDates = [
-    ...new Set(txObs.map((t: string) => /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\//.exec(t)?.[1] ?? t)),
+  const tplPairs = [
+    ...new Set(txObs.map((t: string) => {
+      const m = /\/tiles\/(gibs-aqua|gibs-noaa20|gibs)\/(\d{4}-\d{2}-\d{2})\//.exec(t);
+      return m ? `${m[1]} ${m[2]}` : t;
+    })),
   ];
+  const tplDates = tplPairs.map((p) => p.split(" ")[1] ?? p);
   const revChurn = txObs.some((t) => t.includes("?"));
   checks.push({
     name: "after the swap the old date goes silent — zero requests to it for 10 s",
@@ -425,23 +486,29 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: `${deadAfterSettle} requests for ${deadDate} in the 10 s after settle${healedTo ? "" : " (heal never settled)"}`,
   });
   checks.push({
-    name: "exactly one source-rebuild date change, no rev churn (no flip-flop)",
-    pass: healedTo && tplDates.length === 2 && tplDates[0] === deadDate && tplDates[1] === realDate && !revChurn,
-    detail: `templates seen: ${JSON.stringify(txObs)}`,
+    name: "exactly one source-rebuild swap (product+date pair), no rev churn (no flip-flop)",
+    pass:
+      healedTo &&
+      tplPairs.length === 2 &&
+      tplPairs[0] === `gibs ${deadDate}` &&
+      tplDates[1] === realDate &&
+      !revChurn,
+    detail: `templates seen: ${JSON.stringify(txObs)} (pairs: ${JSON.stringify(tplPairs)})`,
   });
 
-  // Probe depth (fix wave 2026-12-07): the SERVED date must be real at the
-  // probe's own z4 samples — the deep-zoom layer the user's view lives on.
+  // Probe depth (fix wave 2026-12-07, product-aware since wave 21): the
+  // SERVED pair must be real at the probe's own z4 samples — the deep-zoom
+  // layer the user's view lives on, on the product actually being served.
   // (The 12-04 trap was coarse-real/deep-502: a z0–z2 probe cannot see it.)
-  const z4 = await page.evaluate(async (d: string) => {
+  const z4 = await page.evaluate(async (q: { prod: string; date: string }) => {
     const out: Record<string, number> = {};
-    for (const t of ["4/6/4", "4/3/6"]) out[t] = (await fetch(`/tiles/gibs/${d}/${t}.jpg`)).status;
+    for (const t of ["4/6/4", "4/3/6"]) out[t] = (await fetch(`/tiles/${q.prod}/${q.date}/${t}.jpg`)).status;
     return out;
-  }, realDate);
+  }, { prod: healedStore.product ?? realProduct, date: realDate });
   checks.push({
-    name: "the served date answers 200 at the probe's z4 samples (deep-zoom truth)",
+    name: "the served product+date answers 200 at the probe's z4 samples (deep-zoom truth)",
     pass: Object.values(z4).every((s) => s === 200),
-    detail: `z4 sample statuses ${JSON.stringify(z4)} for ${realDate}`,
+    detail: `z4 sample statuses ${JSON.stringify(z4)} for ${healedStore.product ?? realProduct} ${realDate}`,
   });
 
   if (healedTo) {

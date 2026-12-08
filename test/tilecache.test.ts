@@ -8,6 +8,8 @@ import {
   cloudlessSource,
   createTileCache,
   defaultSources,
+  gibsAquaSource,
+  gibsNoaa20Source,
   gibsSource,
   registerTileRoutes,
   type TileCache,
@@ -1141,13 +1143,20 @@ describe("GET /tiles/probe/:source — per-source health probe", () => {
 });
 
 describe("source registry wiring", () => {
-  it("defaultSources carries the three wave-14 sources with their contracts", () => {
+  it("defaultSources carries the wave-14 sources plus the wave-21 GIBS products", () => {
     const src = defaultSources("k");
-    expect(Object.keys(src)).toEqual(["carto", "gibs", "cloudless"]);
+    expect(Object.keys(src)).toEqual(["carto", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless"]);
     expect(src.carto).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
     expect(src.carto.cacheDates).toBeUndefined();
     expect(src.gibs).toMatchObject({ ext: "jpg", maxzoom: 9, cacheDates: true });
     expect("key" in src.gibs).toBe(false); // keyless: never gated, never placeholder-probed
+    // The two newer true-color products clone the Terra contract exactly:
+    // same grid, same jpg, same z≤9 ladder, dated caching, single-sample probe.
+    for (const key of ["gibs-aqua", "gibs-noaa20"] as const) {
+      expect(src[key]).toMatchObject({ ext: "jpg", maxzoom: 9, cacheDates: true });
+      expect("key" in src[key]).toBe(false);
+      expect(src[key].probeUrls?.("2026-12-07")).toHaveLength(1); // one sample like gibs
+    }
     expect(src.cloudless).toMatchObject({ ext: "jpg", maxzoom: 14 });
     expect(src.cloudless.cacheDates).toBeUndefined();
   });
@@ -1157,10 +1166,94 @@ describe("source registry wiring", () => {
     expect(gibsSource.url(2, 1, 0, "2026-11-30")).toBe(
       "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/2026-11-30/GoogleMapsCompatible_Level9/2/0/1.jpg",
     );
+    // Row-before-col (TMS) holds for every product — swapped pairs would
+    // silently fetch the wrong tile forever.
+    expect(gibsAquaSource.url(2, 1, 0, "2026-12-07")).toBe(
+      "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Aqua_CorrectedReflectance_TrueColor/default/2026-12-07/GoogleMapsCompatible_Level9/2/0/1.jpg",
+    );
+    expect(gibsNoaa20Source.url(2, 1, 0, "2026-12-07")).toBe(
+      "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/2026-12-07/GoogleMapsCompatible_Level9/2/0/1.jpg",
+    );
+    expect(gibsAquaSource.probeUrls?.("2026-12-07")).toEqual([
+      "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Aqua_CorrectedReflectance_TrueColor/default/2026-12-07/GoogleMapsCompatible_Level9/1/0/0.jpg",
+    ]);
+    expect(gibsNoaa20Source.probeUrls?.("2026-12-07")).toEqual([
+      "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/2026-12-07/GoogleMapsCompatible_Level9/1/0/0.jpg",
+    ]);
     expect(cloudlessSource.url(2, 1, 0)).toBe(
       "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/2/0/1.jpg",
     );
   });
+});
+
+// Multi-product GIBS resolver (2026-12-07): Terra ingest gaps leave recent
+// days 404 while Aqua/NOAA20 publish the same day (measured 12-05..12-07:
+// Terra 404, Aqua/NOAA20 real 13–20 kB tiles). The dated route must answer
+// for the two new registry segments exactly like it does for "gibs" — same
+// z≤9 cap, same date validation, same dated disk cache, same young-date
+// maturity headers.
+describe("GET /tiles/{gibs-aqua,gibs-noaa20}/:date/... — dated product routes", () => {
+  const PRODUCTS = [
+    ["gibs-aqua", "MODIS_Aqua_CorrectedReflectance_TrueColor"],
+    ["gibs-noaa20", "VIIRS_NOAA20_CorrectedReflectance_TrueColor"],
+  ] as const;
+
+  for (const [segment, product] of PRODUCTS) {
+    const UP = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${product}/default`;
+    const URL_TODAY = `${UP}/2026-11-30/GoogleMapsCompatible_Level9`;
+
+    it(`${segment} builds the epsg3857 URL (row before col), caches it dated, and re-answers from disk`, async () => {
+      const dir = await tmpDir();
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+      const cache = makeCache({ dir, fetchImpl });
+      await cache.init();
+      const app = await serve(cache);
+      const res = await app.inject({ method: "GET", url: `/tiles/${segment}/2026-11-30/2/1/0.jpg` });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toContain("image/jpeg");
+      // Young under the injected epoch clock: dated sources answer no-cache.
+      expect(res.headers["cache-control"]).toBe("no-cache");
+      expect(urls).toEqual([`${URL_TODAY}/2/0/1.jpg`]); // z2 x1 y0 → row/col 0/1
+      expect(new Uint8Array(await readFile(join(dir, segment, "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5));
+      await app.inject({ method: "GET", url: `/tiles/${segment}/2026-11-30/2/1/0.jpg` });
+      expect(urls).toHaveLength(1); // second hit served from the dated cache
+      await app.close();
+    });
+
+    it(`${segment} enforces z<=9 and rejects bad dates without an upstream hit`, async () => {
+      const dir = await tmpDir();
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+      const cache = makeCache({ dir, fetchImpl });
+      await cache.init();
+      const app = await serve(cache);
+      expect((await app.inject({ method: "GET", url: `/tiles/${segment}/2026-11-30/9/0/0.jpg` })).statusCode).toBe(200);
+      for (const url of [`/tiles/${segment}/2026-11-30/10/0/0.jpg`, `/tiles/${segment}/2026-11-30/19/0/0.jpg`]) {
+        expect((await app.inject({ method: "GET", url })).statusCode).toBe(404);
+      }
+      for (const url of [
+        `/tiles/${segment}/1/0/0.jpg`, // no date segment
+        `/tiles/${segment}/2026-02-30/1/0/0.jpg`, // regex-shaped but not real
+        `/tiles/${segment}/today/1/0/0.jpg`,
+      ]) {
+        expect((await app.inject({ method: "GET", url })).statusCode).toBe(400);
+      }
+      expect(urls).toHaveLength(1); // the 404s/400s never reached upstream
+      await app.close();
+    });
+
+    it(`${segment} probes one date-stamped sample tile on its own product path`, async () => {
+      const dir = await tmpDir();
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+      const cache = makeCache({ dir, fetchImpl });
+      await cache.init();
+      const app = await serve(cache);
+      const res = await app.inject({ method: "GET", url: `/tiles/probe/${segment}` });
+      expect(res.statusCode).toBe(200);
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).toMatch(new RegExp(`^https:\\/\\/gibs\\.earthdata\\.nasa\\.gov\\/wmts\\/epsg3857\\/best\\/${product}\\/default\\/\\d{4}-\\d{2}-\\d{2}\\/GoogleMapsCompatible_Level9\\/1\\/0\\/0\\.jpg$`));
+      await app.close();
+    });
+  }
 });
 
 describe("date and source segments cannot traverse", () => {

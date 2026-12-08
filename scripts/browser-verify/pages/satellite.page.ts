@@ -1,5 +1,5 @@
 import maplibregl from "maplibre-gl";
-import { gibsStyle, satelliteStyle, SAT_LAYER_ID, CARTO_SOURCE_ID } from "../../../src/map/basemap.js";
+import { gibsStyle, satelliteStyle, SAT_LAYER_ID, CARTO_SOURCE_ID, type SatProduct } from "../../../src/map/basemap.js";
 import { readBox, canvasPng, boxStats, type BoxStats } from "./gl-util.js";
 
 // In-page satellite basemap case (bug wave 2026-12-03) — executed BY THE
@@ -8,9 +8,9 @@ import { readBox, canvasPng, boxStats, type BoxStats } from "./gl-util.js";
 //   - opaqueFrac (tile coverage: alpha 0 = gap in the raster mosaic)
 //   - brightFrac (non-black fraction of covered pixels: the uniform-black
 //     "missing composite" signature is covered-but-black)
-// The date is passed in (Node-side pickRealGibsDate) so an upstream black day
-// cannot masquerade as a client bug. Centered on the subsolar point so the
-// sampled box is guaranteed daytime.
+// The date AND product are passed in (Node-side per-product sweep, wave 21)
+// so an upstream black day cannot masquerade as a client bug. Centered on the
+// subsolar point so the sampled box is guaranteed daytime.
 
 export type Condition = {
   name: string;
@@ -36,7 +36,11 @@ export type Evidence = {
 };
 
 export async function run(arg: unknown): Promise<Evidence> {
-  const { conditions, date } = arg as { conditions: Condition[]; date: string };
+  const { conditions, date, product } = arg as {
+    conditions: Condition[];
+    date: string;
+    product?: SatProduct;
+  };
   const ev: Evidence = { ok: false, errors: [], consoleWarns: [], results: [] };
   const realWarn = console.warn.bind(console);
   console.warn = (...args: unknown[]) => {
@@ -55,9 +59,9 @@ export async function run(arg: unknown): Promise<Evidence> {
     for (const cond of conditions) {
       const style =
         cond.blend >= 100
-          ? { ...gibsStyle(date), projection: { type: "globe" as const } }
+          ? { ...gibsStyle(date, product), projection: { type: "globe" as const } }
           : {
-              ...satelliteStyle("gibs", { date, blend: cond.blend, cartoAvailable: true }),
+              ...satelliteStyle("gibs", { date, product, blend: cond.blend, cartoAvailable: true }),
               projection: { type: "globe" as const },
             };
       const map = new maplibregl.Map({

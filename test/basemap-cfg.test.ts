@@ -8,6 +8,8 @@ import {
   todayIso,
   loadSatelliteDate,
   saveSatelliteDate,
+  loadSatelliteProduct,
+  saveSatelliteProduct,
   loadSatelliteBlend,
   saveSatelliteBlend,
   satelliteDateProvenance,
@@ -235,5 +237,28 @@ describe("satellite-date wanted marker (radar.satelliteDateWanted)", () => {
     expect(s.map.has("radar.satelliteDateWanted")).toBe(false);
     expect(s.map.get("radar.satelliteDate")).toBe("2026-12-02");
     expect(() => clearSatelliteDateWanted(throwingStorage())).not.toThrow();
+  });
+});
+
+// Multi-product GIBS resolver (2026-12-07): radar.satelliteProduct records
+// WHICH true-color product the stored date belongs to — one seed marker
+// governs the date+product pair. Absent/corrupt yields "gibs": a date stored
+// before this wave was by definition a Terra date.
+describe("satellite product (radar.satelliteProduct)", () => {
+  it("loads a stored product; absent/corrupt/throwing yield the terra default", () => {
+    expect(loadSatelliteProduct(stubStorage({ "radar.satelliteProduct": "gibs-aqua" }))).toBe("gibs-aqua");
+    expect(loadSatelliteProduct(stubStorage({ "radar.satelliteProduct": "gibs-noaa20" }))).toBe("gibs-noaa20");
+    expect(loadSatelliteProduct(stubStorage({ "radar.satelliteProduct": "gibs" }))).toBe("gibs");
+    expect(loadSatelliteProduct(stubStorage({ "radar.satelliteProduct": "cloudless" }))).toBe("gibs");
+    expect(loadSatelliteProduct(stubStorage())).toBe("gibs");
+    expect(loadSatelliteProduct(throwingStorage())).toBe("gibs");
+  });
+  it("save writes only known products; throwing storage survives", () => {
+    const s = stubStorage();
+    saveSatelliteProduct("gibs-aqua", s);
+    expect(s.map.get("radar.satelliteProduct")).toBe("gibs-aqua");
+    saveSatelliteProduct("banana" as never, s);
+    expect(s.map.get("radar.satelliteProduct")).toBe("gibs-aqua");
+    expect(() => saveSatelliteProduct("gibs-noaa20", throwingStorage())).not.toThrow();
   });
 });

@@ -9,6 +9,7 @@ import {
   resolveBasemap,
   satelliteBootProvenance,
   satelliteStyle,
+  type SatProduct,
 } from "./basemap.js";
 import { applyStoredProjection, createMapControls, type MapControlRow } from "./controls.js";
 import {
@@ -39,8 +40,11 @@ export async function createMap(
   /** The EFFECTIVE satellite date the map booted on (fix wave 2026-12-07):
    * heal.date, which on a budget overrun may carry a probe-cache render
    * preference that storage deliberately does not get. main seeds its date
-   * state from here, not from a second loadSatelliteDate read. */
+   * state from here, not from a second loadSatelliteDate read. The product
+   * half of the pair (wave 21) follows the same rule via heal.product. */
   satelliteDate: string;
+  /** Effective GIBS true-color product (meaningful only for a gibs boot). */
+  satelliteProduct: SatProduct;
 }> {
   // Wave 13: the Carto key lives server-side only now — resolveBasemap asks
   // the local /tiles/probe route and sticks to the last definitive choice on
@@ -63,6 +67,7 @@ export async function createMap(
   let style: string | maplibregl.StyleSpecification;
   let satelliteDateHint: SatelliteDateHint = { kind: "none" };
   let satelliteDate = loadSatelliteDate(localStorage);
+  let satelliteProduct: SatProduct = "gibs";
   if (choice === "carto") style = { ...cartoStyle(), projection };
   else if (choice === "openfreemap") style = OPENFREEMAP_STYLE_URL;
   else {
@@ -90,6 +95,7 @@ export async function createMap(
       );
       satelliteDateHint = heal.hint;
       satelliteDate = heal.date;
+      satelliteProduct = heal.product;
       // Boot telemetry (fix wave 2026-12-05): the saga that hid WHAT an open
       // page believed for three days ends here — one honest, greppable line.
       const prov = satelliteBootProvenance(heal.healed, provBefore);
@@ -101,10 +107,14 @@ export async function createMap(
             : heal.hint.kind === "placeholder"
               ? ` hint=placeholder use=${heal.hint.useDate}`
               : " hint=no-data";
-      console.info(`[radar] basemap=gibs date=${heal.date} provenance=${prov}${hint}`);
+      console.info(`[radar] basemap=gibs product=${heal.product} date=${heal.date} provenance=${prov}${hint}`);
     }
     style = {
-      ...satelliteStyle(choice, { date: satelliteDate, blend: loadSatelliteBlend(localStorage) }),
+      ...satelliteStyle(choice, {
+        date: satelliteDate,
+        product: satelliteProduct,
+        blend: loadSatelliteBlend(localStorage),
+      }),
       projection,
     };
   }
@@ -122,5 +132,5 @@ export async function createMap(
   map.addControl(controls, "top-right");
   map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
   if (!inline) applyStoredProjection(map, localStorage);
-  return { map, basemap: choice, controls, satelliteDateHint, satelliteDate };
+  return { map, basemap: choice, controls, satelliteDateHint, satelliteDate, satelliteProduct };
 }

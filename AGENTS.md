@@ -120,23 +120,41 @@ commit it; delete it to reset all cached data.
   gains optional `tiles: {state,bytes,files}` (no client consumer yet).
 - **Satellite basemaps (wave 14)**: the tile cache is a SOURCE registry —
   `GET /tiles/:source/[date/]z/x/y.ext` (carto legacy route unchanged; `gibs` =
-  NASA GIBS MODIS true color, dated URLs, z≤9, ≤3.5 h NRT lag; `cloudless` =
-  EOX Sentinel-2 cloudless 2025 mosaic, z≤14, CC BY-NC-SA). Client:
+  NASA GIBS true color, dated URLs, z≤9, ≤3.5 h NRT lag — since wave 21
+  (2026-12-07) in THREE product routes: `gibs` = MODIS_Terra, `gibs-aqua` =
+  MODIS_Aqua, `gibs-noaa20` = VIIRS_NOAA20, template clones that differ only
+  in the product path segment (same grid/Level9/z≤9/TMS order/jpg), so the
+  old Terra disk cache stays valid; `cloudless` = EOX Sentinel-2 cloudless 2025
+  mosaic, z≤14, CC BY-NC-SA). Client:
   `radar.basemap` ∈ carto|openfreemap|gibs|cloudless (satellite choices
   short-circuit the sticky probe; changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (<100 stacks carto beneath at that raster
-  opacity; forced 100 without a working carto key). Boot seed: GIBS publishes its newest UTC
+  opacity; forced 100 without a working carto key); `radar.satelliteProduct`
+  (∈ gibs|gibs-aqua|gibs-noaa20, wave 21 — absent/corrupt → `gibs`: any date
+  stored pre-wave-21 is by definition a Terra date; the seed marker governs
+  the whole (product, date) pair). Boot seed: GIBS publishes its newest UTC
   days as a UNIFORM all-black placeholder composite (byte-identical tiles;
-  404→502 while mid-composite) — `resolveSatelliteDate` walks back to the
-  newest real day via the LOCAL tile route (never NASA from the browser,
+  404→502 while mid-composite) — `resolveSatelliteDate` walks TODAY→back (≤7
+  d) trying per date the publication priority `SAT_PRODUCT_ORDER`
+  (`gibs-aqua` 250 m → `gibs-noaa20` 750 m → `gibs` legacy Terra — **wave 21,
+  measured 2026-12-07: a Terra ingest gap 404'd 12-05..07 while Aqua/NOAA20
+  served REAL tiles the SAME days; Aqua/NOAA20 publish same-day (NRT), so the
+  walk STARTS at today and mid-composite-today is vetoed by the probe rules,
+  never trusted**), first (product, date) probing real wins, all via the
+  LOCAL tile route (never NASA from the browser,
   R10). Provenance since 2026-12-04: `radar.satelliteDateSeeded` holds the
   seeded day, `""` an explicit user commit (`markSatelliteDateExplicit` at
   main's onSatelliteDate seam), absent = legacy/unknown — the resolver
   re-seeds when nothing is stored OR the stored date is its own seed
   (GIBS ages days into validity) and never touches an explicit pick. The
   probe samples z0 + z1 + z2 + TWO z4 tiles (`0/0/0`, `1/0/0`, `2/0/1`,
-  `4/6/4`, `4/3/6` — `PROBE_TILES`, mirrored in `pickRealGibsDate`) and
+  `4/6/4`, `4/3/6` — `PROBE_TILES`, mirrored in `pickRealGibsDate`), runs
+  that SAME strict rule per (product, date) — **even a fresh day carries
+  straggler placeholder tiles: 2026-12-07 measured Aqua same-day 4/6/4 real
+  (18901 B) vs 4/3/6 = the identical 1665 B NASA all-black placeholder
+  (md5 f919d4e9, byte-identical across products AND dates)**; a day with a
+  dark straggler is vetoed, never chosen — and the rule
   vetoes placeholder-dark samples (≥90 % black px AND ≤256 distinct colors —
   **progressive publication is PER ZOOM and coarse zooms publish FIRST, so
   the probe must include z4 or a half-published day reads real**: 2026-12-04
@@ -147,28 +165,33 @@ commit it; delete it to reset all cached data.
   one, while a real night side has JPEG noise, hundreds+ of colors). Any z4
   502 → missing; a placeholder-dark z4 → uniform even when the coarse tiles
   are real. Stale-page heal (`healStaleSatelliteDate`,
-  createMap gibs boot): probes the EFFECTIVE date — a legacy-stored
-  missing/black day re-resolves + seed-marks; an explicit bad pick is kept
+  createMap gibs boot): probes the EFFECTIVE (product, date) pair — a legacy-stored
+  missing/black day re-resolves + seed-marks (to the winning PAIR; a same-date
+  PRODUCT swap counts as healed — the Terra ingest-gap state); an explicit bad pick is kept
   verbatim and the settings date row labels it "no imagery for this date"
   (`satelliteDateHint`, cleared on commit); network-inconclusive never acts.
   **Boot probe budget + cache (2026-12-05, second half)**: resolve/heal run
   on the map-creation critical path — wrapped in `withinBudget` (default
   6000 ms; overrun = "network" = never act) and verdicts cached 10 min in
-  sessionStorage (`radar.satProbe.<date>`, network never cached) via
+  sessionStorage (per-product keys `radar.satProbe.<product>:<date>` — wave 21:
+  a Terra "missing" must never veto an Aqua "real"; network never cached) via
   `makeCachedSatProbe`/`browserSatProbe()` — EXPLICITLY injected at the
   browser call sites, never an implicit default (Node's global sessionStorage
   leaked verdicts across unit tests when it was). On overrun the heal
-  fallback prefers a date the cache already vouched for —
-  `newestCachedRealDate` scans the `radar.satProbe.<date>` entries (newest
-  `real` within TTL, ≤7 d back) — before the stored/`loadSatelliteDate`
+  fallback prefers a pair the cache already vouched for —
+  `newestCachedRealDate` scans the per-product `radar.satProbe.<product>:<date>`
+  entries (newest `real` within TTL, ≤7 d back; the product is parsed from the
+  key, same-day ties break by publication priority; legacy un-namespaced keys
+  are ignored) — before the stored/`loadSatelliteDate`
   default, because an overrun on 2026-12-05 rendered the blind "yesterday",
   an UNPUBLISHED day (render-time preference only: `createMap` returns the
-  effective `satelliteDate` = heal.date, main seeds from it; storage is never
+  effective `satelliteDate`/`satelliteProduct` = heal.date/heal.product, main
+  seeds from them; storage is never
   rewritten). The watchdog covers what
   the budget couldn't answer. A slow-upstream boot hung the canvas 20+ s
   before this — never block boot on probes.
   **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
-  `[radar] basemap=gibs date=… provenance=healed|explicit|seeded|fresh` info
+  `[radar] basemap=gibs product=… date=… provenance=healed|explicit|seeded|fresh` info
   line (word = pure `satelliteBootProvenance` × the pre-resolver seed marker,
   + `hint=` fields) — the saga was debugged blind for three days. An OPEN
   page recovers itself when its served date rots (GIBS re-publishes under the
@@ -183,8 +206,10 @@ commit it; delete it to reset all cached data.
   proof any cached verdict is stale; boot keeps the cached probe) and a 45 s
   day-walk budget (no boot is blocked on it; a live-measured dead-day walk
   ≈20 cold-miss fetches × the 2 s/tile upstream retry window — 15 s overran
-  in-harness); ANY swap fires on `healed || date ≠ effective || template ≠
-  date` — tile errors + template drift is acted on EVEN on an inconclusive
+  in-harness); ANY swap fires on `healed || (product, date) ≠ effective ||
+  template ≠ (product, date)` — the served template is a (product, date) pair
+  (wave 21), so a same-date PRODUCT swap rebuilds too — tile errors + template
+  drift is acted on EVEN on an inconclusive
   verdict (the template is what the map serves; the harness caught an
   overrun fallback matching the effective date while the template still
   streamed a dead day); healed (template drift) → **source REBUILD via
@@ -194,7 +219,7 @@ commit it; delete it to reset all cached data.
   template-correct heal only re-syncs storage (kept line, no rebuild); same
   date + hint → reflects the hint; probe-real but still erroring → NEVER
   setTiles — one `console.warn` + the `no satellite imagery available yet`
-  date-row label. A DATE SWAP is the only thing that may re-serve tiles:
+  date-row label. A DATE OR PRODUCT SWAP is the only thing that may re-serve tiles:
   the 2026-12-05 same-date `setTiles(?rev=N)` retry churned the raster source
   mid-error and crashed maplibre 5.24.1's raster path in Firefox
   (`draw_raster` "texture is undefined" + `image_request` "abortController is

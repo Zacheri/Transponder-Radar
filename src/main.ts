@@ -105,8 +105,10 @@ let basemapChoice = boot.basemap;
 // The EFFECTIVE boot date from createMap's heal (fix wave 2026-12-07): on a
 // boot-budget overrun it may carry a probe-cache render preference that
 // storage never got — reading localStorage here instead would disagree with
-// what the map is actually painting.
+// what the map is actually painting. The product half of the pair (wave 21)
+// rides the same rule.
 let satelliteDate = boot.satelliteDate;
+let satelliteProduct = boot.satelliteProduct;
 let satelliteBlend = loadSatelliteBlend(localStorage);
 const store = new ClientStore();
 const infoCache = new Map<string, AircraftInfo | null>();
@@ -267,7 +269,7 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     // c cannot be openfreemap here: needsBasemapReload is true on that side.
     const raster = c as Exclude<typeof c, "openfreemap">;
     const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-    applyBasemap(map, raster, { date: satelliteDate, blend, cartoAvailable });
+    applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
   },
   satelliteDateInitial: satelliteDate,
   onSatelliteDate: (iso) => {
@@ -285,7 +287,7 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     // The date rides the tile URL: re-apply the source so every tile refetches.
     if (basemapChoice === "gibs") {
       const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-      applyBasemap(map, "gibs", { date: satelliteDate, blend, cartoAvailable });
+      applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
     }
   },
   blendInitial: satelliteBlend,
@@ -1166,7 +1168,12 @@ async function selfHealSatellite(): Promise<void> {
   healing = true;
   try {
     const serving = String(src.serialize?.()?.tiles?.[0] ?? "");
-    const served = /\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\//.exec(serving)?.[1] ?? satelliteDate;
+    // Template truth (wave 21): the source's tile URL carries BOTH the product
+    // and the date — product-order alternation is longest-first so "gibs"
+    // cannot win the match against "gibs-aqua".
+    const tMatch = /\/tiles\/(gibs-aqua|gibs-noaa20|gibs)\/(\d{4}-\d{2}-\d{2})\//.exec(serving);
+    const served = tMatch?.[2] ?? satelliteDate;
+    const servedProduct = tMatch?.[1] ?? satelliteProduct;
     // Fresh probing (fix wave 2026-12-07): tile errors ARE the proof that
     // any cached probe verdict is stale, so the watchdog never trusts the
     // probe cache — plainSatProbe hits the network. No boot budget applies
@@ -1184,30 +1191,40 @@ async function selfHealSatellite(): Promise<void> {
       plainSatProbe,
       browserSessionStorage(),
     );
-    // Tile errors + template ≠ effective date = the source itself is broken,
+    // Tile errors + template ≠ effective pair = the source itself is broken,
     // act even on an inconclusive verdict (harness 2026-12-07: the fresh
     // walk overran, the cached-real fallback made heal.date match the
     // effective date, and the still-live template kept streaming a dead
     // day the warn branch then mislabeled). The template is what the map
-    // serves — that is what the errors put on trial.
-    if (heal.healed || heal.date !== satelliteDate || served !== heal.date) {
+    // serves — that is what the errors put on trial. A same-DATE product
+    // swap counts too: the template is a (product, date) pair.
+    if (
+      heal.healed ||
+      heal.date !== satelliteDate ||
+      heal.product !== satelliteProduct ||
+      served !== heal.date ||
+      servedProduct !== heal.product
+    ) {
       satelliteDate = heal.date;
+      satelliteProduct = heal.product;
       settingsUi.setSatelliteDate(satelliteDate);
       settingsUi.setSatelliteDateHint(heal.hint);
-      if (served !== heal.date) {
+      if (served !== heal.date || servedProduct !== heal.product) {
         // Rebuild, do not re-serve: fresh source, fresh tile cache (see the
         // block comment — this is the crash-free swap; the Settings date
-        // commit has always applied the date this way).
+        // commit has always applied the date this way, and a product swap
+        // changes the URL template identically).
         applyBasemap(map, "gibs", {
           date: satelliteDate,
+          product: satelliteProduct,
           blend: effectiveSatelliteBlend(satelliteBlend, cartoAvailable),
           cartoAvailable,
         });
       }
       console.info(
-        served === heal.date
-          ? `[radar] satellite self-heal: ${heal.date} kept — template already serving, storage re-synced (tile-error watchdog)`
-          : `[radar] satellite self-heal: ${served} → ${heal.date} (tile-error watchdog)`,
+        served === heal.date && servedProduct === heal.product
+          ? `[radar] satellite self-heal: ${heal.product} ${heal.date} kept — template already serving, storage re-synced (tile-error watchdog)`
+          : `[radar] satellite self-heal: ${servedProduct} ${served} → ${heal.product} ${heal.date} (tile-error watchdog)`,
       );
     } else if (heal.hint.kind !== "none") {
       // Same date, but the probe knows why it hurts — let the settings date

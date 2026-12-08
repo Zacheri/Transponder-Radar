@@ -14,6 +14,8 @@ import {
   SAT_SOURCE_ID,
   SAT_LAYER_ID,
   gibsTilesUrl,
+  tilesUrlFor,
+  SAT_PRODUCT_ORDER,
   cloudlessTilesUrl,
   makeCachedSatProbe,
   newestCachedRealDate,
@@ -25,6 +27,7 @@ import {
   healStaleSatelliteDate,
   satelliteBootProvenance,
 } from "../src/map/basemap.js";
+import type { SatProduct } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 // Since wave 13 the browser never talks to the Carto CDN: tiles come from the
@@ -219,23 +222,30 @@ describe("resolveBasemap — explicit satellite choices short-circuit the matrix
 // recent day as a uniform all-black placeholder tile (byte-identical at every
 // coordinate) and 404s while mid-composite, so defaulting the satellite date to
 // yesterday boots users into a black globe. These pin the newest-real-day seed.
+// Wave 21 (2026-12-07) makes this fixture product-aware: the walk starts at
+// TODAY (Aqua/NOAA20 publish same-day) and tries SAT_PRODUCT_ORDER per date.
 describe("satellite date resolution — newest non-uniform day (fix wave 2026-12-03)", () => {
-  const now = new Date("2026-12-03T14:40:00Z"); // today 12-03, default yesterday 12-02
+  const now = new Date("2026-12-03T14:40:00Z"); // today 12-03, walk starts at today
   const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
   const tileRes = (status: number, body?: ArrayBuffer): Response =>
     ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
   type Policy = "real" | "uniform" | "missing" | "throw";
-  // Per-date policy: real → the three z2 tiles differ, uniform → byte-identical,
-  // missing → 502, throw → fetch rejects (offline).
-  function policyFetch(pol: Record<string, Policy>): typeof fetch {
+  type DatePolicy = Policy | Partial<Record<SatProduct, Policy>>;
+  // Per-(product, date) policy: a string applies to every product that date;
+  // an object overrides per product (products it omits → "throw" = offline).
+  // real → bytes differ per product AND per coordinate, uniform →
+  // byte-identical, missing → 502, throw → fetch rejects (offline).
+  function policyFetch(pol: Record<string, DatePolicy>): typeof fetch {
     return (async (input: unknown) => {
-      const m = String(input).match(/\/tiles\/gibs\/(\d{4}-\d{2}-\d{2})\/(.+)\.jpg/);
+      const m = String(input).match(/\/tiles\/(gibs|gibs-aqua|gibs-noaa20)\/(\d{4}-\d{2}-\d{2})\/(.+)\.jpg/);
       if (!m) throw new Error(`not a gibs tile: ${String(input)}`);
-      const p = pol[m[1]] ?? "throw";
+      const [, product, date, coord] = m as unknown as [string, SatProduct, string, string];
+      const entry = pol[date];
+      const p = typeof entry === "string" ? entry : entry?.[product] ?? "throw";
       if (p === "throw") throw new Error("offline");
       if (p === "missing") return tileRes(502);
       if (p === "uniform") return tileRes(200, bytes(0xff, 0x00, 0x11));
-      return tileRes(200, bytes(...Array.from(m[2], (c) => c.charCodeAt(0))));
+      return tileRes(200, bytes(...Array.from(`${product}:${coord}`, (c) => c.charCodeAt(0))));
     }) as unknown as typeof fetch;
   }
 
@@ -249,17 +259,23 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     let t = 1_000;
     const session = recordingStorage();
     const probe = makeCachedSatProbe(session, () => t);
-    expect(await probe("2026-11-02", counting)).toBe("real");
-    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
+    expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
     expect(calls).toBe(5); // one probe = 5 tiles; second call replayed from cache
+    // Wave 21: the cache key carries the product — a Terra verdict never
+    // shadows an Aqua probe of the same date.
+    expect(session.map.has("radar.satProbe.gibs:2026-11-02")).toBe(true);
+    expect(await probe("gibs-aqua", "2026-11-02", counting)).toBe("real");
+    expect(calls).toBe(10); // a different product re-probes fresh
+    expect(session.map.has("radar.satProbe.gibs-aqua:2026-11-02")).toBe(true);
     t += SAT_PROBE_TTL_MS + 1;
-    expect(await probe("2026-11-02", counting)).toBe("real");
-    expect(calls).toBe(10); // TTL expiry forces a fresh probe
+    expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
+    expect(calls).toBe(15); // TTL expiry forces a fresh probe
     // network verdicts are NEVER cached (a blip must not stick):
     const throwing = throwingFetch();
-    expect(await probe("2026-11-03", throwing)).toBe("network");
-    expect(await probe("2026-11-03", counting)).toBe("real");
-    expect(calls).toBe(15); // the real probe ran — cache held no "network"
+    expect(await probe("gibs", "2026-11-03", throwing)).toBe("network");
+    expect(await probe("gibs", "2026-11-03", counting)).toBe("real");
+    expect(calls).toBe(20); // the real probe ran — cache held no "network"
   });
 
   it("an absent session storage degrades to plain probing", async () => {
@@ -270,8 +286,8 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       return realFetch(input);
     }) as unknown as typeof fetch;
     const probe = makeCachedSatProbe(undefined);
-    expect(await probe("2026-11-02", counting)).toBe("real");
-    expect(await probe("2026-11-02", counting)).toBe("real");
+    expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
+    expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
     expect(calls).toBe(10); // no cache: two full 5-tile probes
   });
 
@@ -288,7 +304,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     expect(heal.healed).toBe(false);
     expect(storage.getItem("radar.satelliteDate")).toBe("2026-11-02"); // untouched
     const picked = await resolveSatelliteDate(slow, storage, new Date("2026-11-03T12:00:00Z"), 30);
-    expect(picked).toBe("2026-11-02"); // default stands on overrun
+    expect(picked).toEqual({ product: "gibs", date: "2026-11-02" }); // default stands on overrun
   });
 
   it("within the budget the boot paths still heal/seed normally", async () => {
@@ -304,10 +320,25 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
   it("probeSatelliteDate separates real / uniform / missing / network", async () => {
     // A "real" fetcher keyed only by date can't vary per tile, so the shared
     // policy real-path differs by coordinate; assert all four states here.
-    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "real" }))).toBe("real");
-    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "uniform" }))).toBe("uniform");
-    expect(await probeSatelliteDate("2026-11-02", policyFetch({ "2026-11-02": "missing" }))).toBe("missing");
-    expect(await probeSatelliteDate("2026-11-02", throwingFetch())).toBe("network");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", policyFetch({ "2026-11-02": "real" }))).toBe("real");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", policyFetch({ "2026-11-02": "uniform" }))).toBe("uniform");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", policyFetch({ "2026-11-02": "missing" }))).toBe("missing");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", throwingFetch())).toBe("network");
+  });
+
+  it("probes run on the product's own route (/tiles/<product>/<date>/…)", async () => {
+    // Wave 21: the probe just gained a product parameter — the route template
+    // is the seam. A Terra "missing" must never share state with Aqua.
+    for (const product of SAT_PRODUCT_ORDER) {
+      const urls: string[] = [];
+      const fetchImpl = (async (input: unknown) => {
+        urls.push(String(input));
+        return tileRes(200, bytes(...Array.from(`${product}${String(input)}`, (c) => c.charCodeAt(0))));
+      }) as unknown as typeof fetch;
+      expect(await probeSatelliteDate(product, "2026-11-02", fetchImpl)).toBe("real");
+      expect(urls).toHaveLength(5);
+      expect(urls.every((u) => u.startsWith(`/tiles/${product}/2026-11-02/`))).toBe(true);
+    }
   });
 
   it("probeSatelliteDate reads the z2/z4 samples (a partial-fill day is not uniform)", async () => {
@@ -323,13 +354,15 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     // single real z2 tile IS renderable imagery, so real is correct; the black
     // case is all THREE equal. Confirm all-equal returns uniform:
     const allEqual = (async () => tileRes(200, bytes(0xff, 0x00))) as unknown as typeof fetch;
-    expect(await probeSatelliteDate("2026-11-02", allEqual)).toBe("uniform");
-    expect(await probeSatelliteDate("2026-11-02", partial)).toBe("real");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", allEqual)).toBe("uniform");
+    expect(await probeSatelliteDate("gibs", "2026-11-02", partial)).toBe("real");
   });
 
   it("newestRealSatelliteDate walks back past a black/missing recent day", async () => {
     const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
-    expect(await newestRealSatelliteDate(fetchImpl, now)).toBe("2026-12-01");
+    // Wave 21: the walk starts at TODAY and returns the winning (product,
+    // date) pair — the priority product (aqua) answers first per date.
+    expect(await newestRealSatelliteDate(fetchImpl, now)).toEqual({ product: "gibs-aqua", date: "2026-12-01" });
   });
 
   it("newestRealSatelliteDate returns null when the whole window is unusable", async () => {
@@ -340,20 +373,21 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
   it("resolveSatelliteDate seeds the absent default with the newest real day", async () => {
     const storage = recordingStorage();
     const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
-    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-01");
+    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-aqua", date: "2026-12-01" });
     expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
+    expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
   });
 
   it("resolveSatelliteDate honors an explicit pick with no fetch at all", async () => {
     const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15" });
-    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-11-15" });
     expect(storage.writes).toEqual([]);
   });
 
   it("resolveSatelliteDate leaves storage untouched offline (replay the cache)", async () => {
     const storage = recordingStorage();
-    // yesterday is the absent default; offline must not rewrite it.
-    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-12-02");
+    // The stored-less default is yesterday; offline must not rewrite it.
+    expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-12-02" });
     expect(storage.writes).toEqual([]);
   });
 
@@ -362,49 +396,64 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
     expect(await resolveBasemap(fetchImpl, storage)).toBe("gibs");
     expect(storage.getItem("radar.satelliteDate")).toBe("2026-12-01");
+    expect(storage.getItem("radar.satelliteProduct")).toBe("gibs-aqua");
   });
 
   // Fix wave 2026-12-04 — provenance matrix for the resolver. A seeded date
   // re-resolves every boot (GIBS ages days into validity); an explicit pick
-  // (cleared marker) is honored with no fetch at all.
+  // (cleared marker) is honored with no fetch at all. Wave 21: the resolver
+  // returns/persists the (product, date) pair the seed chose — one marker
+  // governs the pair.
   describe("resolveSatelliteDate provenance", () => {
     it("seeds nothing-stored and records the seed marker", async () => {
       const storage = recordingStorage();
       const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
-      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-01");
+      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-aqua", date: "2026-12-01" });
       expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
       expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
     });
 
     it("seeded-identical re-resolves each boot (a newer real day wins, marker moves)", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-01", "radar.satelliteDateSeeded": "2026-12-01" });
       const fetchImpl = policyFetch({ "2026-12-02": "real" });
-      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toBe("2026-12-02");
+      expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-aqua", date: "2026-12-02" });
       expect(storage.writes).toContain("radar.satelliteDate=2026-12-02");
       expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-02");
+      expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
     });
 
     it("seeded-stale (marker ≠ stored) honors the stored date with no fetch", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "2026-12-01" });
-      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-20");
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-11-20" });
       expect(storage.writes).toEqual([]);
     });
 
     it("explicit (cleared marker) honors the pick with no fetch at all", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "" });
-      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-11-15" });
       expect(storage.writes).toEqual([]);
     });
 
     it("legacy stored date (no marker) is honored here — the stale-date heal owns it", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15" });
-      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-11-15" });
       expect(storage.writes).toEqual([]);
     });
 
     it("corrupt marker falls back to honoring the stored date", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-11-15", "radar.satelliteDateSeeded": "banana" });
-      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toBe("2026-11-15");
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs", date: "2026-11-15" });
+      expect(storage.writes).toEqual([]);
+    });
+
+    it("a stored product rides along on honored picks (the pair is the wish)", async () => {
+      const storage = recordingStorage({
+        "radar.satelliteDate": "2026-11-15",
+        "radar.satelliteDateSeeded": "",
+        "radar.satelliteProduct": "gibs-noaa20",
+      });
+      expect(await resolveSatelliteDate(throwingFetch(), storage, now)).toEqual({ product: "gibs-noaa20", date: "2026-11-15" });
       expect(storage.writes).toEqual([]);
     });
   });
@@ -422,6 +471,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal).toEqual({
+        product: "gibs-aqua",
         date: "2026-12-01",
         state: "missing",
         healed: true,
@@ -429,6 +479,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       });
       expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
       expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
       // Never theirs — no wish to remember, no switched label.
       expect(storage.writes).not.toContain("radar.satelliteDateWanted=2026-12-03");
     });
@@ -438,6 +489,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal.date).toBe("2026-12-01");
+      expect(heal.product).toBe("gibs-aqua");
       expect(heal.healed).toBe(true);
       expect(heal.hint).toEqual({ kind: "none" });
     });
@@ -450,6 +502,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal).toEqual({
+        product: "gibs-aqua",
         date: "2026-12-01",
         state: "missing",
         healed: true,
@@ -457,6 +510,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       });
       expect(storage.writes).toContain("radar.satelliteDate=2026-12-01");
       expect(storage.writes).toContain("radar.satelliteDateSeeded=2026-12-01");
+      expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
       expect(storage.writes).toContain("radar.satelliteDateWanted=2026-12-03");
       // The healed day is seeded, so later boots re-validate it.
       expect(storage.map.get("radar.satelliteDateSeeded")).toBe("2026-12-01");
@@ -467,6 +521,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-02": "uniform", "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal).toEqual({
+        product: "gibs",
         date: "2026-12-02",
         state: "uniform",
         healed: false,
@@ -480,14 +535,14 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-01" });
       const fetchImpl = policyFetch({ "2026-12-01": "real" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
-      expect(heal).toEqual({ date: "2026-12-01", state: "real", healed: false, hint: { kind: "none" } });
+      expect(heal).toEqual({ product: "gibs", date: "2026-12-01", state: "real", healed: false, hint: { kind: "none" } });
       expect(storage.writes).toEqual([]);
     });
 
     it("network failure: inconclusive → no swap, no hint, no writes", async () => {
       const storage = recordingStorage({ "radar.satelliteDate": "2026-12-03" });
       const heal = await healStaleSatelliteDate(throwingFetch(), storage, now);
-      expect(heal).toEqual({ date: "2026-12-03", state: "network", healed: false, hint: { kind: "none" } });
+      expect(heal).toEqual({ product: "gibs", date: "2026-12-03", state: "network", healed: false, hint: { kind: "none" } });
       expect(storage.writes).toEqual([]);
     });
 
@@ -496,6 +551,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-03": "uniform" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal.date).toBe("2026-12-03");
+      expect(heal.product).toBe("gibs");
       expect(heal.healed).toBe(false);
       expect(heal.hint).toEqual({ kind: "no-data" });
       expect(storage.writes).toEqual([]);
@@ -506,9 +562,32 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       const fetchImpl = policyFetch({ "2026-12-03": "missing" });
       const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
       expect(heal.date).toBe("2026-12-03");
+      expect(heal.product).toBe("gibs");
       expect(heal.healed).toBe(false);
       expect(heal.hint).toEqual({ kind: "no-data" });
       expect(storage.writes).toEqual([]);
+    });
+
+    it("a same-date PRODUCT swap heals too (the Terra ingest-gap state, 2026-12-07)", async () => {
+      // Stored pair (gibs, today) is 404 while Aqua serves the SAME day:
+      // the date does not move, the product does — healed must be true so
+      // the caller rebuilds the source on the new route.
+      const storage = recordingStorage({
+        "radar.satelliteDate": "2026-12-03",
+        "radar.satelliteDateSeeded": "",
+        "radar.satelliteProduct": "gibs",
+      });
+      const fetchImpl = policyFetch({ "2026-12-03": { gibs: "missing", "gibs-aqua": "real" } });
+      const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+      expect(heal).toEqual({
+        product: "gibs-aqua",
+        date: "2026-12-03",
+        state: "missing",
+        healed: true,
+        hint: { kind: "switched", wanted: "2026-12-03" },
+      });
+      expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
+      expect(storage.writes).toContain("radar.satelliteDateWanted=2026-12-03");
     });
   });
 
@@ -522,13 +601,13 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
         const coord = String(input).includes("0/0/0") ? "0/0/0" : "z2";
         return tileRes(200, bytes(...Array.from(coord, (c) => c.charCodeAt(0))));
       }) as unknown as typeof fetch;
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl)).toBe("real");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl)).toBe("real");
       expect(urls.some((u) => u.includes("/0/0/0."))).toBe(true);
     });
 
     it("all-black day: z0 rides in the byte-identical set (uniform, not real)", async () => {
       const fetchImpl = (async () => tileRes(200, bytes(0x00, 0x01))) as unknown as typeof fetch;
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl)).toBe("uniform");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl)).toBe("uniform");
     });
 
     it("a dithered-black z0 disqualifies the day even when its bytes differ (the 2026-12-02 trap)", async () => {
@@ -536,12 +615,12 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       // but 99.5 % black px — the luma check must veto it.
       const fetchImpl = (async (input: unknown) =>
         tileRes(200, String(input).includes("0/0/0") ? bytes(0x01, 0x02) : bytes(0xff, 0x00))) as unknown as typeof fetch;
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.995, 134))).toBe("uniform");
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.38))).toBe("real");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, dark(0.995, 134))).toBe("uniform");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, dark(0.38))).toBe("real");
       // A tile that is 99.5 % black but NOISY (a real night side: 12k colors)
       // is imagery, not the placeholder:
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.995, 12_000))).toBe("real");
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, async () => null)).toBe("real"); // undecodable → bytes-only
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, dark(0.995, 12_000))).toBe("real");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, async () => null)).toBe("real"); // undecodable → bytes-only
     });
 
     it("a black z0 vetoes the day even with real z2 imagery (the boot renders coarse tiles)", async () => {
@@ -549,8 +628,8 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       // while the whole-world tile the boot view paints is still black.
       const fetchImpl = (async (input: unknown) =>
         tileRes(200, String(input).includes("2/0/1") ? bytes(0x0a, 0x0b) : bytes(0xff, 0x00))) as unknown as typeof fetch;
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.99, 1))).toBe("uniform");
-      expect(await probeSatelliteDate("2026-11-02", fetchImpl, dark(0.2))).toBe("real");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, dark(0.99, 1))).toBe("uniform");
+      expect(await probeSatelliteDate("gibs", "2026-11-02", fetchImpl, dark(0.2))).toBe("real");
     });
 
     it("samples the deep-zoom set — coarse tiles alone cannot prove a day (the 2026-12-05 trap)", async () => {
@@ -566,15 +645,103 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
         return tileRes(200, deep ? bytes(0xff, 0x00) : bytes(0x0a, 0x0b, String(input).length));
       }) as unknown as typeof fetch;
       // z4 samples placeholder-dark → vetoed despite differing coarse tiles:
-      expect(await probeSatelliteDate("2026-12-04", fetchImpl, dark(0.99, 1))).toBe("uniform");
+      expect(await probeSatelliteDate("gibs", "2026-12-04", fetchImpl, dark(0.99, 1))).toBe("uniform");
       expect(urls.some((u) => u.includes("/0/0/0."))).toBe(true);
       expect(urls.some((u) => u.includes("/1/0/0."))).toBe(true);
       expect(urls.some((u) => u.includes("/2/0/1."))).toBe(true);
       expect(urls.some((u) => u.includes("/4/6/4."))).toBe(true);
       expect(urls.some((u) => u.includes("/4/3/6."))).toBe(true);
       // Undecodable → the byte rule alone (degraded, never worse than before).
-      expect(await probeSatelliteDate("2026-12-04", fetchImpl, async () => null)).toBe("real");
+      expect(await probeSatelliteDate("gibs", "2026-12-04", fetchImpl, async () => null)).toBe("real");
     });
+  });
+});
+
+// Wave 21 (2026-12-07): single-product pinning was the flaw. Terra ingest gaps
+// (measured live: MODIS_Terra 404 for 12-05..12-07 while Aqua/NOAA20 served
+// real 13–20 kB tiles for the SAME days) must fall through the publication
+// priority per date: gibs-aqua → gibs-noaa20 → gibs. The strict per-(product,
+// date) probe rule is UNCHANGED — a fresh day with a straggler placeholder
+// tile is vetoed and the walk moves on.
+describe("multi-product GIBS resolution (wave 21, 2026-12-07)", () => {
+  const now = new Date("2026-12-03T14:40:00Z");
+  const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
+  type Policy = "real" | "uniform" | "missing" | "throw";
+  type DatePolicy = Policy | Partial<Record<SatProduct, Policy>>;
+  // Same product-aware fixture as the wave-2026-12-03 describe above.
+  function policyFetch2(pol: Record<string, DatePolicy>): typeof fetch {
+    return (async (input: unknown) => {
+      const m = String(input).match(/\/tiles\/(gibs|gibs-aqua|gibs-noaa20)\/(\d{4}-\d{2}-\d{2})\/(.+)\.jpg/);
+      if (!m) throw new Error(`not a gibs tile: ${String(input)}`);
+      const [, product, date, coord] = m as unknown as [string, SatProduct, string, string];
+      const entry = pol[date];
+      const p = typeof entry === "string" ? entry : entry?.[product] ?? "throw";
+      if (p === "throw") throw new Error("offline");
+      if (p === "missing") return tileRes(502);
+      if (p === "uniform") return tileRes(200, bytes(0xff, 0x00, 0x11));
+      return tileRes(200, bytes(...Array.from(`${product}:${coord}`, (c) => c.charCodeAt(0))));
+    }) as unknown as typeof fetch;
+  }
+
+  it("SAT_PRODUCT_ORDER is Aqua → NOAA20 → Terra (legacy fallback last)", () => {
+    expect([...SAT_PRODUCT_ORDER]).toEqual(["gibs-aqua", "gibs-noaa20", "gibs"]);
+  });
+
+  it("picks the priority product per date: Aqua missing + NOAA20 real resolves NOAA20", async () => {
+    const storage = recordingStorage();
+    const fetchImpl = policyFetch2({ "2026-12-03": { "gibs-aqua": "missing", "gibs-noaa20": "real" } });
+    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-noaa20", date: "2026-12-03" });
+    expect(storage.writes).toContain("radar.satelliteProduct=gibs-noaa20");
+  });
+
+  it("same-day publication: TODAY is walked first, not yesterday (Aqua/NOAA20 are NRT)", async () => {
+    const storage = recordingStorage();
+    const fetchImpl = policyFetch2({ "2026-12-03": { "gibs-aqua": "real" } });
+    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-aqua", date: "2026-12-03" });
+  });
+
+  it("all products missing today, Aqua real yesterday: today is skipped", async () => {
+    const storage = recordingStorage();
+    const fetchImpl = policyFetch2({ "2026-12-03": "missing", "2026-12-02": { "gibs-aqua": "real" } });
+    expect(await resolveSatelliteDate(fetchImpl, storage, now)).toEqual({ product: "gibs-aqua", date: "2026-12-02" });
+  });
+
+  it("a straggler placeholder tile vetoes an otherwise-fresh day (the 2026-12-07 Aqua measurement)", async () => {
+    // Measured live 2026-12-07: Aqua 4/6/4 real (18901 B) but 4/3/6 = 1665 B
+    // md5 f919d4e9 — the identical NASA all-black placeholder. A day with a
+    // dark straggler must NOT be chosen; the walk moves to the next (product,
+    // date): here yesterday's fully-clean Aqua day.
+    const placeholder = bytes(0x01, 0x02);
+    const stragglerFetch = (async (input: unknown) => {
+      const u = String(input);
+      if (u.startsWith("/tiles/gibs-aqua/2026-12-03/"))
+        return u.includes("4/3/6") ? tileRes(200, placeholder) : tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+      if (u.startsWith("/tiles/gibs-aqua/2026-12-02/"))
+        return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+      return tileRes(502); // noaa20/terra: the ingest gap
+    }) as unknown as typeof fetch;
+    const dark = async (buf: ArrayBuffer) =>
+      buf.byteLength === 2 ? { blackFrac: 1, distinct: 1 } : { blackFrac: 0.2, distinct: 900 };
+    const probe = (p: SatProduct, d: string, f: typeof fetch) => probeSatelliteDate(p, d, f, dark);
+    const storage = recordingStorage();
+    expect(await resolveSatelliteDate(stragglerFetch, storage, now, undefined, probe)).toEqual({
+      product: "gibs-aqua",
+      date: "2026-12-02",
+    });
+    expect(storage.writes).toContain("radar.satelliteDate=2026-12-02");
+    expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
+  });
+
+  it("probe cache keys are per-product: a Terra 'missing' never vetoes an Aqua 'real'", async () => {
+    const session = recordingStorage();
+    const probe = makeCachedSatProbe(session, () => 1000);
+    expect(await probe("gibs", "2026-12-03", policyFetch2({ "2026-12-03": { gibs: "missing" } }))).toBe("missing");
+    const aquaReal = policyFetch2({ "2026-12-03": { gibs: "missing", "gibs-aqua": "real" } });
+    expect(await probe("gibs-aqua", "2026-12-03", aquaReal)).toBe("real");
+    expect(session.map.has("radar.satProbe.gibs:2026-12-03")).toBe(true);
+    expect(session.map.has("radar.satProbe.gibs-aqua:2026-12-03")).toBe(true);
   });
 });
 
@@ -599,7 +766,7 @@ describe("PROBE_TILES zoom coverage (fix wave 2026-12-07)", () => {
       String(input).includes("/4/")
         ? tileRes(502)
         : tileRes(200, bytes(0x0a, 0x0b, String(input).length))) as unknown as typeof fetch;
-    expect(await probeSatelliteDate("2026-12-04", fetchImpl)).toBe("missing");
+    expect(await probeSatelliteDate("gibs", "2026-12-04", fetchImpl)).toBe("missing");
   });
 
   it("a day whose z4 tiles are byte-identical black while coarse tiles vary is UNIFORM", async () => {
@@ -607,7 +774,7 @@ describe("PROBE_TILES zoom coverage (fix wave 2026-12-07)", () => {
     // not 502s). Bytes alone cannot see it once the z4 pair differs from the
     // coarse tiles; the placeholder-dark veto on the z4 samples catches it.
     const fetchImpl = (async (input: unknown) => {
-      const m = String(input).match(/\/tiles\/gibs\/[\d-]+\/(.+)\.jpg/);
+      const m = String(input).match(/\/tiles\/(?:gibs|gibs-aqua|gibs-noaa20)\/[\d-]+\/(.+)\.jpg/);
       const coord = m ? m[1] : "x";
       return coord.startsWith("4/")
         ? tileRes(200, bytes(0xff, 0x00))
@@ -615,58 +782,69 @@ describe("PROBE_TILES zoom coverage (fix wave 2026-12-07)", () => {
     }) as unknown as typeof fetch;
     const dark = async (buf: ArrayBuffer) =>
       buf.byteLength === 2 ? { blackFrac: 1, distinct: 1 } : { blackFrac: 0.3, distinct: 500 };
-    expect(await probeSatelliteDate("2026-12-04", fetchImpl, dark)).toBe("uniform");
+    expect(await probeSatelliteDate("gibs", "2026-12-04", fetchImpl, dark)).toBe("uniform");
   });
 });
 
 // The budget-overrun fallback's pure core: scan the probe-cache entries
-// makeCachedSatProbe writes (radar.satProbe.<date>) for a real verdict a
-// still-fresh probe vouched for. Render-time preference only — never storage.
+// makeCachedSatProbe writes (radar.satProbe.<product>:<date>) for a real
+// verdict a still-fresh probe vouched for. Render-time preference only —
+// never storage. Wave 21: the product is parsed from the key.
 describe("newestCachedRealDate — probe-cache scan (fix wave 2026-12-07)", () => {
   const t0 = new Date("2026-12-07T12:00:00Z").getTime();
   const entry = (state: string, at: number): string => JSON.stringify({ state, at });
 
-  it("returns the newest cached REAL verdict within TTL", () => {
+  it("returns the newest cached REAL verdict within TTL (product from the key)", () => {
     const session = recordingStorage({
-      "radar.satProbe.2026-12-06": entry("real", t0 - 60_000),
-      "radar.satProbe.2026-12-05": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-06": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-05": entry("real", t0 - 60_000),
     });
-    expect(newestCachedRealDate(session, t0)).toBe("2026-12-06");
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-aqua", date: "2026-12-06" });
+  });
+
+  it("same-day ties resolve by publication priority, not key order", () => {
+    const session = recordingStorage({
+      "radar.satProbe.gibs-noaa20:2026-12-06": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-06": entry("real", t0 - 60_000),
+    });
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-aqua", date: "2026-12-06" });
   });
 
   it("skips newer dates whose verdict is not real", () => {
     const session = recordingStorage({
-      "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000),
-      "radar.satProbe.2026-12-05": entry("uniform", t0 - 60_000),
-      "radar.satProbe.2026-12-04": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-06": entry("missing", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-05": entry("uniform", t0 - 60_000),
+      "radar.satProbe.gibs-noaa20:2026-12-04": entry("real", t0 - 60_000),
     });
-    expect(newestCachedRealDate(session, t0)).toBe("2026-12-04");
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-noaa20", date: "2026-12-04" });
   });
 
   it("respects the TTL (boundary inclusive like the probe cache itself)", () => {
     const session = recordingStorage({
-      "radar.satProbe.2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1), // expired
-      "radar.satProbe.2026-12-05": entry("real", t0 - SAT_PROBE_TTL_MS), // exactly fresh
+      "radar.satProbe.gibs-aqua:2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1), // expired
+      "radar.satProbe.gibs-aqua:2026-12-05": entry("real", t0 - SAT_PROBE_TTL_MS), // exactly fresh
     });
-    expect(newestCachedRealDate(session, t0)).toBe("2026-12-05");
-    const staleOnly = recordingStorage({ "radar.satProbe.2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1) });
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-aqua", date: "2026-12-05" });
+    const staleOnly = recordingStorage({ "radar.satProbe.gibs-aqua:2026-12-06": entry("real", t0 - SAT_PROBE_TTL_MS - 1) });
     expect(newestCachedRealDate(staleOnly, t0)).toBeNull();
   });
 
-  it("ignores corrupt or malformed entries", () => {
+  it("ignores corrupt, malformed, and pre-product (un-namespaced) entries", () => {
     const session = recordingStorage({
-      "radar.satProbe.2026-12-06": "{not json",
-      "radar.satProbe.2026-12-05": JSON.stringify({ at: t0 }), // no state
-      "radar.satProbe.2026-12-04": JSON.stringify({ state: "real" }), // no at
-      "radar.satProbe.2026-12-03": JSON.stringify([1, 2, 3]), // not an object
-      "radar.satProbe.2026-12-02": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-06": "{not json",
+      "radar.satProbe.gibs-aqua:2026-12-05": JSON.stringify({ at: t0 }), // no state
+      "radar.satProbe.gibs-aqua:2026-12-04": JSON.stringify({ state: "real" }), // no at
+      "radar.satProbe.gibs-aqua:2026-12-03": JSON.stringify([1, 2, 3]), // not an object
+      "radar.satProbe.2026-12-02": entry("real", t0 - 60_000), // legacy key: no product segment
+      "radar.satProbe.nosuch:2026-12-01": entry("real", t0 - 60_000), // unknown product
+      "radar.satProbe.gibs-aqua:2026-12-02": entry("real", t0 - 60_000),
     });
-    expect(newestCachedRealDate(session, t0)).toBe("2026-12-02");
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-aqua", date: "2026-12-02" });
   });
 
   it("never reads older than maxBack days", () => {
-    const session = recordingStorage({ "radar.satProbe.2026-11-30": entry("real", t0 - 60_000) }); // back 7
-    expect(newestCachedRealDate(session, t0)).toBe("2026-11-30");
+    const session = recordingStorage({ "radar.satProbe.gibs-aqua:2026-11-30": entry("real", t0 - 60_000) }); // back 7
+    expect(newestCachedRealDate(session, t0)).toEqual({ product: "gibs-aqua", date: "2026-11-30" });
     expect(newestCachedRealDate(session, t0, 6)).toBeNull();
   });
 
@@ -678,7 +856,8 @@ describe("newestCachedRealDate — probe-cache scan (fix wave 2026-12-07)", () =
 
 // The chain itself: on a boot-budget overrun the heal fallback prefers
 // cached-real → stored (explicit honored) → the blind default, and never
-// rewrites storage — the runtime watchdog stays the backstop.
+// rewrites storage — the runtime watchdog stays the backstop. Wave 21: the
+// preferred fallback is the cached (product, date) pair.
 describe("heal budget-overrun fallback — cached real beats the blind default (fix wave 2026-12-07)", () => {
   const now = new Date("2026-12-07T12:00:00Z");
   const t0 = now.getTime();
@@ -688,14 +867,15 @@ describe("heal budget-overrun fallback — cached real beats the blind default (
     return { ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Response;
   }) as unknown as typeof fetch;
 
-  it("overrun picks the newest cached REAL day over the stored default, writing nothing", async () => {
+  it("overrun picks the newest cached REAL pair over the stored default, writing nothing", async () => {
     const storage = recordingStorage(); // blind default would be 2026-12-06
     const session = recordingStorage({
-      "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000),
-      "radar.satProbe.2026-12-01": entry("real", t0 - 60_000),
+      "radar.satProbe.gibs-aqua:2026-12-06": entry("missing", t0 - 60_000),
+      "radar.satProbe.gibs-noaa20:2026-12-01": entry("real", t0 - 60_000),
     });
     const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, session);
     expect(heal.date).toBe("2026-12-01");
+    expect(heal.product).toBe("gibs-noaa20");
     expect(heal.state).toBe("network"); // still inconclusive: healed stays false
     expect(heal.healed).toBe(false);
     expect(heal.hint).toEqual({ kind: "none" });
@@ -704,9 +884,10 @@ describe("heal budget-overrun fallback — cached real beats the blind default (
 
   it("overrun with no usable cache keeps the stored date (an explicit pick honored)", async () => {
     const storage = recordingStorage({ "radar.satelliteDate": "2026-11-20", "radar.satelliteDateSeeded": "" });
-    const session = recordingStorage({ "radar.satProbe.2026-12-06": entry("missing", t0 - 60_000) });
+    const session = recordingStorage({ "radar.satProbe.gibs-aqua:2026-12-06": entry("missing", t0 - 60_000) });
     const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, session);
     expect(heal.date).toBe("2026-11-20");
+    expect(heal.product).toBe("gibs"); // stored-less pair defaults to the legacy Terra product
     expect(storage.writes).toEqual([]);
   });
 
@@ -714,11 +895,12 @@ describe("heal budget-overrun fallback — cached real beats the blind default (
     const storage = recordingStorage();
     const heal = await healStaleSatelliteDate(slowFetch, storage, now, undefined, 30, undefined, undefined);
     expect(heal.date).toBe("2026-12-06");
+    expect(heal.product).toBe("gibs");
   });
 
   it("a COMPLETED heal is unaffected by cached verdicts — the probe wins", async () => {
     const storage = recordingStorage({ "radar.satelliteDate": "2026-12-05", "radar.satelliteDateSeeded": "" });
-    const session = recordingStorage({ "radar.satProbe.2026-12-01": entry("real", t0 - 60_000) });
+    const session = recordingStorage({ "radar.satProbe.gibs-aqua:2026-12-01": entry("real", t0 - 60_000) });
     const realAt = (status: number) =>
       (async (input: unknown) =>
         ({
@@ -727,7 +909,7 @@ describe("heal budget-overrun fallback — cached real beats the blind default (
           arrayBuffer: async () => new Uint8Array(Array.from(String(input), (c) => c.charCodeAt(0))),
         }) as unknown as Response) as unknown as typeof fetch;
     const heal = await healStaleSatelliteDate(realAt(200), storage, now, undefined, 5000, undefined, session);
-    expect(heal).toEqual({ date: "2026-12-05", state: "real", healed: false, hint: { kind: "none" } });
+    expect(heal).toEqual({ product: "gibs", date: "2026-12-05", state: "real", healed: false, hint: { kind: "none" } });
     expect(storage.writes).toEqual([]);
   });
 });
@@ -742,14 +924,30 @@ describe("gibsStyle / cloudlessStyle", () => {
     expect(src.type).toBe("raster");
     expect(src.tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
     expect(gibsTilesUrl("2026-01-05")).toBe("/tiles/gibs/2026-01-05/{z}/{x}/{y}.jpg");
+    expect(tilesUrlFor("gibs", "2026-01-05")).toBe("/tiles/gibs/2026-01-05/{z}/{x}/{y}.jpg");
     expect(src.maxzoom).toBe(9); // GIBS GoogleMapsCompatible_Level9
     expect(src.tileSize).toBe(256);
-    expect(String(src.attribution)).toContain("NASA GIBS");
+    const attr = String(src.attribution);
+    expect(attr).toContain("NASA GIBS");
+    expect(attr).toContain("Terra"); // multi-product attribution (wave 21)
+    expect(attr).toContain("Aqua");
+    expect(attr).toContain("VIIRS");
     const layer = s.layers?.[0] as Record<string, unknown>;
     expect(layer.id).toBe(SAT_LAYER_ID);
     expect(layer.type).toBe("raster");
     expect(layer.source).toBe(SAT_SOURCE_ID);
     expect(s.glyphs).toContain("{fontstack}/{range}.pbf");
+  });
+
+  it("a GIBS product lands on its own dated route (gibsTilesUrl is the gibs alias)", () => {
+    expect(tilesUrlFor("gibs-aqua", "2026-12-07")).toBe("/tiles/gibs-aqua/2026-12-07/{z}/{x}/{y}.jpg");
+    expect(tilesUrlFor("gibs-noaa20", "2026-12-07")).toBe("/tiles/gibs-noaa20/2026-12-07/{z}/{x}/{y}.jpg");
+    const src = gibsStyle("2026-12-07", "gibs-aqua").sources?.[SAT_SOURCE_ID] as Record<string, unknown>;
+    expect(src.tiles).toEqual(["/tiles/gibs-aqua/2026-12-07/{z}/{x}/{y}.jpg"]);
+    // Omitted product keeps the legacy Terra route (source id stays "satellite").
+    expect((gibsStyle("2026-12-07").sources?.[SAT_SOURCE_ID] as Record<string, unknown>).tiles).toEqual([
+      "/tiles/gibs/2026-12-07/{z}/{x}/{y}.jpg",
+    ]);
   });
 
   it("satellite rasters never cross-fade (raster draw-crash class, mitigation 2026-12-07)", () => {
@@ -788,7 +986,7 @@ describe("gibsStyle / cloudlessStyle", () => {
   });
 
   it("neither builder reaches a third-party host or carries a key", () => {
-    for (const s of [gibsStyle("2026-11-30"), cloudlessStyle()]) {
+    for (const s of [gibsStyle("2026-11-30"), gibsStyle("2026-11-30", "gibs-aqua"), gibsStyle("2026-11-30", "gibs-noaa20"), cloudlessStyle()]) {
       const json = JSON.stringify(s);
       expect(json).not.toContain("nasa");
       expect(json).not.toContain("eox");
@@ -822,6 +1020,15 @@ describe("satelliteStyle — blend stack (spec §C)", () => {
     const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 40, cartoAvailable: false });
     expect(s.sources?.carto).toBeUndefined();
     expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
+  });
+
+  it("a stack on a GIBS product routes the satellite source through it", () => {
+    const s = satelliteStyle("gibs", { date: "2026-12-07", blend: 100, product: "gibs-aqua" });
+    const src = s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>;
+    expect(src.tiles).toEqual(["/tiles/gibs-aqua/2026-12-07/{z}/{x}/{y}.jpg"]);
+    // cloudless ignores the product entirely (its own undated source):
+    const c = satelliteStyle("cloudless", { date: "2026-12-07", blend: 100, product: "gibs-aqua" });
+    expect((c.sources?.[SAT_SOURCE_ID] as Record<string, unknown>).tiles).toEqual(["/tiles/cloudless/{z}/{x}/{y}.jpg"]);
   });
 });
 
@@ -897,6 +1104,17 @@ describe("applyBasemap — remove+add swap", () => {
     applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
     expect(map.ops).toContain(`removeSource:${SAT_SOURCE_ID}`);
     expect((map.getSource(SAT_SOURCE_ID)!).tiles).toEqual(["/tiles/gibs/2026-11-30/{z}/{x}/{y}.jpg"]);
+  });
+
+  it("a same-date PRODUCT change re-adds the source on the new route (wave 21)", () => {
+    // The Terra ingest-gap heal swaps the product while the date holds: the
+    // source must be REBUILT (remove+add), never setTiles'd onto the new route.
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.sources.set(SAT_SOURCE_ID, { tiles: ["/tiles/gibs/2026-12-05/{z}/{x}/{y}.jpg"] });
+    applyBasemap(map, "gibs", { date: "2026-12-05", product: "gibs-aqua", blend: 100 });
+    expect(map.ops).toContain(`removeSource:${SAT_SOURCE_ID}`);
+    expect((map.getSource(SAT_SOURCE_ID)!).tiles).toEqual(["/tiles/gibs-aqua/2026-12-05/{z}/{x}/{y}.jpg"]);
   });
 
   it("blend < 100 re-adds carto beneath when available, never when not", () => {

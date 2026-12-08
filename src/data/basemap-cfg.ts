@@ -104,6 +104,33 @@ export function saveSatelliteDate(iso: string, storage: StorageLike): void {
   }
 }
 
+// Which GIBS true-color product the stored date belongs to (multi-product
+// resolver, 2026-12-07). Absent/corrupt yields "gibs": any date stored before
+// this wave was by definition a Terra date. One seed marker governs the
+// (product, date) pair.
+export type SatelliteProductKey = "gibs" | "gibs-aqua" | "gibs-noaa20";
+const PRODUCT_KEY = "radar.satelliteProduct";
+const PRODUCT_VALUES = new Set<string>(["gibs", "gibs-aqua", "gibs-noaa20"]);
+
+export function loadSatelliteProduct(storage: StorageLike): SatelliteProductKey {
+  try {
+    const raw = storage.getItem(PRODUCT_KEY);
+    if (raw && PRODUCT_VALUES.has(raw)) return raw as SatelliteProductKey;
+  } catch {
+    // storage unavailable
+  }
+  return "gibs";
+}
+
+export function saveSatelliteProduct(product: SatelliteProductKey, storage: StorageLike): void {
+  if (!PRODUCT_VALUES.has(product)) return;
+  try {
+    storage.setItem(PRODUCT_KEY, product);
+  } catch {
+    // storage unavailable
+  }
+}
+
 // Seeded-date provenance (fix wave 2026-12-04): radar.satelliteDateSeeded
 // records the date the BOOT RESOLVER last seeded — or "" once an explicit
 // user commit cleared it (clear = sentinel write, so "cleared" stays

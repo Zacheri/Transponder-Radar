@@ -83,18 +83,56 @@ const sameBytes = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
   return true;
 };
 
+// Multi-product GIBS (wave 21, 2026-12-07): the harness mirrors the shipped
+// resolver — per date, try gibs-aqua → gibs-noaa20 → gibs; Terra ingest gaps
+// leave 404s while Aqua/NOAA20 publish the SAME day.
+export const SAT_HARNESS_PRODUCTS = ["gibs-aqua", "gibs-noaa20", "gibs"] as const;
+export type SatHarnessProduct = (typeof SAT_HARNESS_PRODUCTS)[number];
+
 /**
- * The newest date (searching backwards from `now`, up to `maxBack` days)
- * whose GIBS tiles are REAL, through the server's own /tiles route: a
- * missing/black composite is a 200 whose tiles are byte-identical blobs,
- * real composites differ per tile — and (fix wave 2026-12-04, mirroring the
- * client's probeSatelliteDate) a candidate additionally needs a NOT-black
- * z0 whole-world tile: NASA's unfinished days serve dithered-black z0 tiles
- * whose bytes differ from the placeholder. Cases pass `darknessOf` (decode
- * the tile → black-pixel fraction + capped distinct-color count; null =
- * undecodable) so a black upstream day can never masquerade as a client
- * rendering bug — or a partially published day as a real one. Mirrors the
- * shipped probeSatelliteDate rule exactly (same tile set, same thresholds).
+ * One (product, date) verdict through the server's /tiles route, mirroring
+ * the shipped probeSatelliteDate rule exactly: missing/black composites are
+ * 200s whose tiles are byte-identical blobs (or dithered-black z0 tiles whose
+ * bytes differ — hence darknessOf), and progressive PER-ZOOM publication means
+ * the set reaches z4 (2026-12-04: real z0–z2 over placeholder z4; 2026-12-05:
+ * real z0–z2 with every z3+ tile 502-ing) so a half-published day cannot
+ * masquerade as real. Same-day straggler placeholders (measured 2026-12-07:
+ * Aqua today 4/6/4 real, 4/3/6 the identical all-black blob) veto via the
+ * same rules — never relax them here.
+ */
+export async function probeSatProductDate(
+  base: string,
+  product: SatHarnessProduct,
+  date: string,
+  darknessOf?: (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>,
+  extraTiles?: string[],
+): Promise<"real" | "uniform" | "missing"> {
+  const get = async (t: string): Promise<ArrayBuffer | null> => {
+    try {
+      const res = await fetch(`${base}/tiles/${product}/${date}/${t}.jpg`, { signal: AbortSignal.timeout(15000) });
+      return res.ok ? await res.arrayBuffer() : null;
+    } catch {
+      return null;
+    }
+  };
+  const tiles = await Promise.all(
+    [...["0/0/0", "1/0/0", "2/0/1", "4/6/4", "4/3/6"], ...(extraTiles ?? [])].map(get),
+  );
+  if (tiles.some((t) => !t)) return "missing";
+  const got = tiles as ArrayBuffer[];
+  if (got.every((t) => sameBytes(t, got[0]))) return "uniform";
+  for (const t of got) {
+    const dd = (await darknessOf?.(t)) ?? null;
+    if (dd !== null && dd.blackFrac >= 0.9 && dd.distinct <= 256) return "uniform";
+  }
+  return "real";
+}
+
+/**
+ * Newest (product, date) whose GIBS tiles are REAL, walking from TODAY back
+ * up to `maxBack` days (Aqua/NOAA20 publish same-day — NRT), trying the
+ * publication priority per date. `tried` is the full verdict table up to the
+ * win (or the whole window).
  */
 export async function pickRealGibsDate(
   base: string,
@@ -102,50 +140,17 @@ export async function pickRealGibsDate(
   now = new Date(),
   darknessOf?: (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>,
   extraTiles?: string[],
-): Promise<{ date: string | null; tried: { date: string; state: string }[] }> {
-  const tried: { date: string; state: string }[] = [];
-  for (let back = 1; back <= maxBack; back++) {
+): Promise<{ product: SatHarnessProduct | null; date: string | null; tried: { product: SatHarnessProduct; date: string; state: string }[] }> {
+  const tried: { product: SatHarnessProduct; date: string; state: string }[] = [];
+  for (let back = 0; back <= maxBack; back++) {
     const d = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
-    const get = async (t: string): Promise<ArrayBuffer | null> => {
-      try {
-        const res = await fetch(`${base}/tiles/gibs/${d}/${t}.jpg`, { signal: AbortSignal.timeout(15000) });
-        return res.ok ? await res.arrayBuffer() : null;
-      } catch {
-        return null;
-      }
-    };
-    // GIBS publication is progressive PER ZOOM — coarse zooms publish FIRST:
-    // 2026-12-04 measured real z0–z2 with centre-view z3/z4 tiles STILL the
-    // pure-black placeholder, and 2026-12-05 measured a day published at
-    // z0–z2 with every z3+ tile 502-ing. The mirrored probe set reaches z4 so
-    // a half-published day cannot masquerade as real; deeper-rendering cases
-    // pass their own coords in extraTiles.
-    const tiles = await Promise.all([...["0/0/0", "1/0/0", "2/0/1", "4/6/4", "4/3/6"], ...(extraTiles ?? [])].map(get));
-    if (tiles.some((t) => !t)) {
-      tried.push({ date: d, state: "missing" });
-      continue;
+    for (const product of SAT_HARNESS_PRODUCTS) {
+      const state = await probeSatProductDate(base, product, d, darknessOf, extraTiles);
+      tried.push({ product, date: d, state });
+      if (state === "real") return { product, date: d, tried };
     }
-    const got = tiles as ArrayBuffer[];
-    if (got.every((t) => sameBytes(t, got[0]))) {
-      tried.push({ date: d, state: "uniform" });
-      continue;
-    }
-    let placeholderDark = false;
-    for (const t of got) {
-      const dd = (await darknessOf?.(t)) ?? null;
-      if (dd !== null && dd.blackFrac >= 0.9 && dd.distinct <= 256) {
-        placeholderDark = true;
-        break;
-      }
-    }
-    if (placeholderDark) {
-      tried.push({ date: d, state: "uniform" });
-      continue;
-    }
-    tried.push({ date: d, state: "real" });
-    return { date: d, tried };
   }
-  return { date: null, tried };
+  return { product: null, date: null, tried };
 }
 
 /**

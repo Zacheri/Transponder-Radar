@@ -53,16 +53,30 @@ export function cartoSource(key: string): TileSource {
 // globe reprojects these exactly like the Carto tiles; MODIS Terra true color,
 // GoogleMapsCompatible_Level9 (256 px, z≤9). The path is row-before-col
 // (TMS) — ${y} then ${x}; swapping them silently fetches the wrong tile.
-const GIBS_URL = (z: number, x: number, y: number, date?: string): string =>
-  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${date}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
-
-export const gibsSource: TileSource = {
-  url: GIBS_URL,
-  ext: "jpg",
-  maxzoom: 9,
-  cacheDates: true,
-  probeUrls: (today) => [GIBS_URL(1, 0, 0, today)],
+const gibsTemplate = (product: string): TileSource => {
+  const url = (z: number, x: number, y: number, date?: string): string =>
+    `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${product}/default/${date}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+  return {
+    url,
+    ext: "jpg",
+    maxzoom: 9,
+    cacheDates: true,
+    // Single z1 sample (any reachable coordinate answers for the keyless NASA
+    // host); probeUrls carries the date so the probe always samples a fresh
+    // URL — a per-day layer could otherwise be pinned to an old cached day.
+    probeUrls: (today) => [url(1, 0, 0, today)],
+  };
 };
+
+export const gibsSource = gibsTemplate("MODIS_Terra_CorrectedReflectance_TrueColor");
+
+// Multi-product true color (2026-12-07): Terra ingest gaps leave recent days
+// 404 while Aqua/NOAA20 publish the SAME day (near-real-time). Same grid, same
+// Level9 z≤9, same {row}/{col} TMS order, same jpg — only the product segment
+// moves. Registry keys are the client route segments ("gibs" stays untouched
+// so its existing disk cache remains valid).
+export const gibsAquaSource = gibsTemplate("MODIS_Aqua_CorrectedReflectance_TrueColor");
+export const gibsNoaa20Source = gibsTemplate("VIIRS_NOAA20_CorrectedReflectance_TrueColor");
 
 // EOX Sentinel-2 cloudless 2025 annual mosaic (research 2026-11-30): also
 // row-before-col, z≤14, jpg, keyless static path.
@@ -77,7 +91,13 @@ export const cloudlessSource: TileSource = {
 };
 
 export function defaultSources(cartoKey = ""): Record<string, TileSource> {
-  return { carto: cartoSource(cartoKey), gibs: gibsSource, cloudless: cloudlessSource };
+  return {
+    carto: cartoSource(cartoKey),
+    gibs: gibsSource,
+    "gibs-aqua": gibsAquaSource,
+    "gibs-noaa20": gibsNoaa20Source,
+    cloudless: cloudlessSource,
+  };
 }
 
 const MAX_Z = 19; // global shape cap (>= every source's maxzoom)
