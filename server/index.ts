@@ -339,7 +339,7 @@ export async function buildApp(deps: ServerDeps = {}) {
         icons: iconPack ? iconPack.status() : { state: "absent", count: 0, updatedAt: null, lastError: null },
         // Zero-value when the cache is disabled (legacy-frame rule applies:
         // the field is optional and has no client consumer yet).
-        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0 },
+        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0 },
         hotzones: hotzonesWire(),
       }),
     });

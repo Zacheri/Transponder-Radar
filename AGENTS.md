@@ -109,6 +109,24 @@ commit it; delete it to reset all cached data.
   and serve STALE rather than 502 when the refresh fails; matured days stay
   immutable (`public, max-age=86400`). Placeholder-era tiles froze in the
   cache once and served black forever — never again by construction.
+  **Probe-confirmed days (2026-12-07, data savings)**: that 2 h revalidation
+  was the app's only repeated-WAN cost, and the CLIENT's strict probe (below —
+  the 5-sample rule that vetoes straggler-placeholder and coarse-zoom-half-
+  published days, measured live) is what certifies a (product, date) fully
+  published. When `makeCachedSatProbe` PRODUCES a `real` verdict (not a cache
+  replay) it pings `GET /tiles/confirm/<product>/<date>` (fire-and-forget,
+  errors swallowed — the verdict is what matters). The server records the pair
+  in memory + as a 0-byte `.confirmed` sentinel inside the dated dir:
+  idempotent, and the sentinel is the ONLY byte that route can ever write
+  (source must be a cacheDates source else 404; date strict DATE_RE + realDate
+  else 400 — no traversal). `tile()` skips the young-TTL path entirely for
+  confirmed dates — disk hit serves forever with `max-age=86400`, a miss
+  fetches once and serves forever — the day counts as mature from
+  certification on; the writtenAt/revalidation machinery stays for
+  unconfirmed dates. The init scan re-reads sentinels (restart survives) but
+  never indexes them: the dotfile is invisible to YFILE_RE (LRU can't count
+  it) and unaddressable by every tile route (segments pass COORD_RE/DATE_RE).
+  `status()` gains `confirmedDates` (no client consumer yet).
 - Keyless/invalid requests return the **"API KEY REQUIRED" placeholder as a
   normal 200 `image/png`** — HTTP status cannot detect failure. The placeholder
   is byte-identical at every coordinate; real tiles differ. `GET /tiles/probe`

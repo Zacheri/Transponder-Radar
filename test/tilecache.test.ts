@@ -416,7 +416,7 @@ describe("atime-LRU eviction", () => {
 describe("status()", () => {
   it("is off with no key, ready with one, and tracks the footprint", async () => {
     const dir = await tmpDir();
-    expect(createTileCache({ dir }).status()).toEqual({ state: "off", bytes: 0, files: 0 });
+    expect(createTileCache({ dir }).status()).toEqual({ state: "off", bytes: 0, files: 0, confirmedDates: 0 });
 
     const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
     const cache = makeCache({ dir, fetchImpl });
@@ -475,7 +475,7 @@ describe("status()", () => {
     const cache = makeCache({ dir: missing });
     expect(() => cache.status()).not.toThrow();
     await cache.init(); // missing dir is empty, not a failure
-    expect(cache.status()).toEqual({ state: "ready", bytes: 0, files: 0 });
+    expect(cache.status()).toEqual({ state: "ready", bytes: 0, files: 0, confirmedDates: 0 });
 
     const blocker = join(dir, "blocker");
     await writeFile(blocker, "not a directory");
@@ -1019,7 +1019,7 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
     await writeFile(join(dir, "gibs", "not-a-date", "0", "0", "0.jpg"), png(4));
     const cache = makeCache({ dir, fetchImpl: throwingFetch() });
     await cache.init();
-    expect(cache.status()).toEqual({ state: "ready", files: 1, bytes: 40 });
+    expect(cache.status()).toEqual({ state: "ready", files: 1, bytes: 40, confirmedDates: 0 });
   });
 });
 
@@ -1363,5 +1363,165 @@ describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
     expect(b.headers["cache-control"]).toBe("public, max-age=86400");
     expect(calls()).toBe(1);
     await app.close();
+  });
+});
+
+// Confirmed satellite days (2026-12-07, data savings): the client's strict
+// probe (five samples, all 200, non-uniform, non-placeholder-dark — a rule
+// that already vetoes straggler-placeholder days) certifies a (product, date)
+// as fully published. Certifying the pair at GET /tiles/confirm/<source>/<date>
+// skips that day's 2 h immature-TTL revalidation — the app's only repeated
+// WAN cost — and tiles serve from disk forever with full max-age headers like
+// mature days. The certification survives restarts as a 0-byte `.confirmed`
+// sentinel per dated dir: the init scan reads it, and the LRU never counts it
+// and no tile route can ever serve it.
+describe("GET /tiles/confirm — confirmed days skip young-date revalidation", () => {
+  const DAY = 86_400_000;
+  const TTL = 7_200_000;
+  const MAX_AGE = "public, max-age=86400";
+  const YOUNG = "2026-12-05"; // 2 days old under the injected clock → immature
+
+  type Body = { ok: boolean; contentType: string; body: Uint8Array };
+  interface Aged {
+    cache: TileCache;
+    calls: () => number;
+    advance: (ms: number) => void;
+  }
+  // The same injected-clock shape as the maturity suite above (its clock is
+  // describe-scoped, so the confirm tests get their own).
+  function makeAged(dir: string, bodies: (call: number) => Body[]): Aged {
+    let calls = 0;
+    let clockMs = Date.UTC(2026, 11, 7, 12); // 2026-12-07T12:00Z
+    const fetchImpl = (async () => {
+      const seq = bodies(calls);
+      const r = seq[Math.min(calls++, seq.length - 1)];
+      return {
+        ok: r.ok,
+        status: r.ok ? 200 : 404,
+        headers: { get: (k: string) => (k === "content-type" ? r.contentType : null) },
+        arrayBuffer: async () => r.body.buffer.slice(r.body.byteOffset, r.body.byteOffset + r.body.byteLength) as ArrayBuffer,
+      };
+    }) as unknown as typeof fetch;
+    const cache = createTileCache({
+      sources: defaultSources("test-key"),
+      dir,
+      fetchImpl,
+      now: () => clockMs,
+      log: () => {},
+    });
+    return { cache, calls: () => calls, advance: (ms) => void (clockMs += ms) };
+  }
+  const real = (n: number): Body => ({ ok: true, contentType: "image/jpeg", body: png(n) });
+  const tileUrl = (product = "gibs", d = YOUNG) => `/tiles/${product}/${d}/1/0/0.jpg`;
+  const confirmUrl = (product = "gibs", d = YOUNG) => `/tiles/confirm/${product}/${d}`;
+  const sentinel = (dir: string, product = "gibs", d = YOUNG) => join(dir, product, d, ".confirmed");
+
+  it("confirms idempotently with a 0-byte sentinel; unknown sources 404 and bad dates 400 without touching disk", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+
+    const matrix: [string, number][] = [
+      ["/tiles/confirm/nosuch/2026-12-05", 404], // not in the registry
+      ["/tiles/confirm/carto/2026-12-05", 404], // not a dated source: nothing to certify
+      ["/tiles/confirm/cloudless/2026-12-05", 404],
+      ["/tiles/confirm/gibs/not-a-date", 400],
+      ["/tiles/confirm/gibs/2026-02-30", 400], // regex-shaped but not real
+      ["/tiles/confirm/gibs/2026-2-5", 400],
+    ];
+    for (const [url, code] of matrix) {
+      const res = await app.inject({ method: "GET", url });
+      expect([url, res.statusCode]).toEqual([url, code]);
+    }
+    expect(await existsFile(join(dir, "carto"))).toBe(false); // rejected confirms create nothing
+    expect(await existsFile(join(dir, "nosuch"))).toBe(false);
+
+    for (const url of [confirmUrl("gibs"), confirmUrl("gibs"), confirmUrl("gibs-aqua")]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(200); // idempotent
+      expect(res.json()).toEqual({ confirmed: true });
+    }
+    expect((await stat(sentinel(dir))).size).toBe(0); // the sentinel is empty
+    expect(cache.status()).toMatchObject({ confirmedDates: 2 });
+    expect(urls).toHaveLength(0); // confirming never fetches
+    await app.close();
+  });
+
+  it("confirmed young dates serve from disk forever with full max-age — no revalidation, ever", async () => {
+    const dir = await tmpDir();
+    const { cache, calls, advance } = makeAged(dir, () => [real(5), real(9)]);
+    await cache.init();
+    const app = await serve(cache);
+    const first = await app.inject({ method: "GET", url: tileUrl() });
+    expect(first.headers["cache-control"]).toBe("no-cache"); // not yet confirmed
+    expect((await app.inject({ method: "GET", url: confirmUrl() })).statusCode).toBe(200);
+
+    const after = await app.inject({ method: "GET", url: tileUrl() });
+    expect(after.headers["cache-control"]).toBe(MAX_AGE); // confirmed: mature treatment at once
+    advance(TTL + 100 * DAY); // way past the 2 h TTL, way past the 3 d window
+    const later = await app.inject({ method: "GET", url: tileUrl() });
+    expect(new Uint8Array(later.rawPayload)).toEqual(png(5)); // re-published bytes never demanded
+    expect(later.headers["cache-control"]).toBe(MAX_AGE);
+    expect(calls()).toBe(1); // the one fetch that seeded the cache
+    await app.close();
+  });
+
+  it("confirmation fabricates nothing: a missing tile on a confirmed date fetches once, then serves forever", async () => {
+    const dir = await tmpDir();
+    const { cache, calls, advance } = makeAged(dir, () => [real(5)]);
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: confirmUrl() })).statusCode).toBe(200);
+
+    const miss = await app.inject({ method: "GET", url: tileUrl() });
+    expect(miss.statusCode).toBe(200);
+    expect(new Uint8Array(miss.rawPayload)).toEqual(png(5));
+    expect(miss.headers["cache-control"]).toBe(MAX_AGE);
+    advance(100 * DAY);
+    const hit = await app.inject({ method: "GET", url: tileUrl() });
+    expect(new Uint8Array(hit.rawPayload)).toEqual(png(5));
+    expect(calls()).toBe(1);
+    await app.close();
+  });
+
+  it("the sentinel survives re-init: the scan confirms the pair without ever indexing the dotfile", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "gibs", YOUNG, "1", "0"), { recursive: true });
+    await writeFile(join(dir, "gibs", YOUNG, "1", "0", "0.jpg"), png(5));
+    await writeFile(sentinel(dir), Buffer.alloc(0)); // as the confirm route leaves it
+    const { cache, calls } = makeAged(dir, () => [real(9)]);
+    await cache.init();
+
+    const st = cache.status();
+    expect(st.confirmedDates).toBe(1);
+    expect(st.files).toBe(1); // the tile only — the sentinel is never counted as a tile
+    expect(st.bytes).toBe(40);
+
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: tileUrl() });
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(5));
+    expect(res.headers["cache-control"]).toBe(MAX_AGE);
+    expect(calls()).toBe(0); // scanned tile, confirmed day: served with zero upstream traffic
+    await app.close();
+  });
+
+  it("the sentinel dotfile can never become a cacheable id: no route serves it", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    await app.inject({ method: "GET", url: confirmUrl() });
+    for (const url of [
+      `/tiles/gibs/.confirmed/1/0/0.jpg`, // as the date segment
+      `/tiles/gibs/${YOUNG}/.confirmed/0/0.jpg`, // as the z segment
+      `/tiles/gibs/${YOUNG}/1/.confirmed/0.jpg`, // as the x segment
+      `/tiles/.confirmed/1/0/0.jpg`, // as a source
+    ]) {
+      const res = await app.inject({ method: "GET", url });
+      expect([url, [400, 404].includes(res.statusCode)]).toEqual([url, true]);
+    }
   });
 });

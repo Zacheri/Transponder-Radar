@@ -225,6 +225,18 @@ export function makeCachedSatProbe(
       }
     }
     const state = await probeSatelliteDate(product, date, fetchImpl, darkness);
+    if (state === "real") {
+      // Confirmed pair (2026-12-07, data savings): certify this (product,
+      // date) to the server so tiles stop revalidating a day the strict
+      // probe just proved fully published (GET /tiles/confirm — see
+      // server/tilecache.ts). Fire-and-forget, errors swallowed: the probe
+      // verdict is what the caller needs; the ping is only an optimization.
+      try {
+        void fetchImpl(`/tiles/confirm/${product}/${date}`).catch(() => {});
+      } catch {
+        /* a synchronous throw from the fetch impl is equally invisible */
+      }
+    }
     if (session && SAT_PROBE_STATES.has(state)) {
       try {
         session.setItem(key, JSON.stringify({ state, at: now() }));

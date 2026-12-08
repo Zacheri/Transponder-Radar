@@ -261,21 +261,21 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     const probe = makeCachedSatProbe(session, () => t);
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
-    expect(calls).toBe(5); // one probe = 5 tiles; second call replayed from cache
+    expect(calls).toBe(6); // one probe = 5 tiles + 1 confirm ping; the replay added nothing
     // Wave 21: the cache key carries the product — a Terra verdict never
     // shadows an Aqua probe of the same date.
     expect(session.map.has("radar.satProbe.gibs:2026-11-02")).toBe(true);
     expect(await probe("gibs-aqua", "2026-11-02", counting)).toBe("real");
-    expect(calls).toBe(10); // a different product re-probes fresh
+    expect(calls).toBe(12); // a different product re-probes fresh
     expect(session.map.has("radar.satProbe.gibs-aqua:2026-11-02")).toBe(true);
     t += SAT_PROBE_TTL_MS + 1;
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
-    expect(calls).toBe(15); // TTL expiry forces a fresh probe
+    expect(calls).toBe(18); // TTL expiry forces a fresh probe
     // network verdicts are NEVER cached (a blip must not stick):
     const throwing = throwingFetch();
     expect(await probe("gibs", "2026-11-03", throwing)).toBe("network");
     expect(await probe("gibs", "2026-11-03", counting)).toBe("real");
-    expect(calls).toBe(20); // the real probe ran — cache held no "network"
+    expect(calls).toBe(24); // the real probe ran — cache held no "network"
   });
 
   it("an absent session storage degrades to plain probing", async () => {
@@ -288,7 +288,7 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
     const probe = makeCachedSatProbe(undefined);
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
-    expect(calls).toBe(10); // no cache: two full 5-tile probes
+    expect(calls).toBe(12); // no cache: two full probes (5 tiles + confirm ping each)
   });
 
   it("boot probes never block longer than the deadline budget", async () => {
@@ -1267,5 +1267,83 @@ describe("satelliteBootProvenance — the boot telemetry word", () => {
   it("a stored app-chosen day — prior seed or legacy unknown — is 'seeded'", () => {
     expect(satelliteBootProvenance(false, "seeded")).toBe("seeded");
     expect(satelliteBootProvenance(false, "unknown")).toBe("seeded");
+  });
+});
+
+// Confirmed satellite days (2026-12-07, data savings): a PRODUCED "real"
+// verdict — the strict five-sample probe saying the (product, date) is fully
+// published — is worth certifying to the server, which then stops the 2 h
+// immature-TTL revalidation for that day (GET /tiles/confirm/<product>/<date>,
+// server/tilecache.ts). Cache replays certify nothing (no fresh knowledge);
+// failures of the ping are invisible — the probe verdict is what matters.
+describe("makeCachedSatProbe — a produced real verdict certifies the pair to the server", () => {
+  const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
+  type Policy = "real" | "uniform" | "missing" | "throw" | "confirm-down";
+
+  // Spy fetch: serves the probe's tile policy and records /tiles/confirm/….
+  // "confirm-down" answers the tiles as real but throws on the ping.
+  function spyFetch(policy: Policy) {
+    const confirms: string[] = [];
+    const fetchImpl = (async (input: unknown) => {
+      const u = String(input);
+      if (u.startsWith("/tiles/confirm/")) {
+        confirms.push(u);
+        if (policy === "confirm-down") throw new Error("confirm route down");
+        return res(200);
+      }
+      const m = u.match(/\/tiles\/(gibs|gibs-aqua|gibs-noaa20)\/(\d{4}-\d{2}-\d{2})\/(.+)\.jpg/);
+      if (!m) throw new Error(`not a gibs tile: ${u}`);
+      if (policy === "throw") throw new Error("offline");
+      if (policy === "missing") return tileRes(502);
+      if (policy === "uniform") return tileRes(200, bytes(0xff, 0x00, 0x11));
+      return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+    }) as unknown as typeof fetch;
+    return { fetchImpl, confirms };
+  }
+
+  it("fires once per fresh real verdict; the cache replay certifies nothing", async () => {
+    let t = 1_000;
+    const { fetchImpl, confirms } = spyFetch("real");
+    const probe = makeCachedSatProbe(recordingStorage(), () => t);
+    expect(await probe("gibs", "2026-11-02", fetchImpl)).toBe("real");
+    expect(confirms).toEqual(["/tiles/confirm/gibs/2026-11-02"]);
+    expect(await probe("gibs", "2026-11-02", fetchImpl)).toBe("real");
+    expect(confirms).toHaveLength(1); // a replayed verdict is not new knowledge
+    t += SAT_PROBE_TTL_MS + 1;
+    expect(await probe("gibs", "2026-11-02", fetchImpl)).toBe("real");
+    expect(confirms).toHaveLength(2); // a re-produced verdict re-certifies
+  });
+
+  it("the ping carries the probed product and date", async () => {
+    const { fetchImpl, confirms } = spyFetch("real");
+    expect(await makeCachedSatProbe(recordingStorage())("gibs-noaa20", "2026-12-05", fetchImpl)).toBe("real");
+    expect(confirms).toEqual(["/tiles/confirm/gibs-noaa20/2026-12-05"]);
+  });
+
+  it("uniform, missing and network verdicts certify nothing", async () => {
+    const rows: [Policy, "uniform" | "missing" | "network"][] = [
+      ["uniform", "uniform"],
+      ["missing", "missing"],
+      ["throw", "network"],
+    ];
+    for (const [policy, verdict] of rows) {
+      const { fetchImpl, confirms } = spyFetch(policy);
+      expect(await makeCachedSatProbe(recordingStorage())("gibs", "2026-11-02", fetchImpl)).toBe(verdict);
+      expect([policy, confirms]).toEqual([policy, []]);
+    }
+  });
+
+  it("a throwing confirm ping is invisible to the verdict", async () => {
+    const { fetchImpl, confirms } = spyFetch("confirm-down");
+    expect(await makeCachedSatProbe(recordingStorage())("gibs-aqua", "2026-11-02", fetchImpl)).toBe("real");
+    expect(confirms).toEqual(["/tiles/confirm/gibs-aqua/2026-11-02"]);
+  });
+
+  it("an absent session storage still certifies", async () => {
+    const { fetchImpl, confirms } = spyFetch("real");
+    expect(await makeCachedSatProbe(undefined)("gibs", "2026-11-02", fetchImpl)).toBe("real");
+    expect(confirms).toEqual(["/tiles/confirm/gibs/2026-11-02"]);
   });
 });

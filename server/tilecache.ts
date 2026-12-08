@@ -120,6 +120,12 @@ const COORD_RE = /^\d+$/; // no signs, decimals or traversal
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SEGMENT_RE = /^(?:static|\d{4}-\d{2}-\d{2})$/; // cache-path segment under a source
 const YFILE_RE = /^(\d+)\.([a-z0-9]+)$/; // "<y>.<ext>" route segment
+// Probe certification sentinel (2026-12-07, data savings): an empty file
+// inside a dated dir marking that (source, date) as client-certified fully
+// published. Starts with a dot, so the ext-blind tile scan (YFILE_RE) can
+// never index or serve it, and no tile route can address it (segments must
+// pass COORD_RE/DATE_RE).
+const CONFIRMED_FILE = ".confirmed";
 const IMAGE_TYPE: Record<TileSource["ext"], string> = { png: "image/png", jpg: "image/jpeg" };
 const LEGACY_SOURCE = "carto";
 const STATIC_SEGMENT = "static";
@@ -130,11 +136,15 @@ export interface TileCacheStatus {
   state: TileCacheState; // off = no carto key; failed = last fetch/scan failed
   bytes: number; // cache footprint (index sum, all sources)
   files: number;
+  confirmedDates: number; // probe-certified (source, date) pairs (sentinels)
 }
 
 export type TileResult =
   | { status: 200; body: Buffer; contentType: string; noStore?: boolean }
   | { status: 400 | 404 | 502 | 503; error: string };
+
+/** GET /tiles/confirm/:source/:date outcome (never throws). */
+export type ConfirmResult = { status: 200 } | { status: 400 | 404 | 500; error: string };
 
 /**
  * Probe outcomes (fix wave 2026-11-28): "placeholder" is definitive — the
@@ -155,6 +165,14 @@ export interface TileCache {
   probe(source?: string): Promise<ProbeOutcome>;
   /** Never throws. */
   status(): TileCacheStatus;
+  /**
+   * Record a client probe-certified (source, date): the browser's strict
+   * probe (5 samples, 200, non-uniform, non-placeholder-dark) is what
+   * certifies the day — this records it (0-byte sentinel + memory) so the
+   * day's young-date TTL revalidation is skipped. Validation order mirrors
+   * tile(): source before date. Idempotent. Never throws.
+   */
+  confirm(source: string, dateRaw: string): Promise<ConfirmResult>;
 }
 
 export interface TileCacheOpts {
@@ -206,6 +224,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   // clock — the LRU index (HistoryRecorder pattern: authoritative in memory,
   // rebuilt from disk by init()).
   const index = new Map<string, { path: string; size: number; atime: number }>();
+  // "<source>/<date>" → probe-certified fully published (GET /tiles/confirm;
+  // rebuilt from the on-disk sentinels by init(), survives restarts).
+  const confirmed = new Set<string>();
   let inflight = 0;
   let lastFailed = false;
   let scanFailed = false;
@@ -275,6 +296,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 
   async function init(): Promise<void> {
     index.clear();
+    confirmed.clear();
     scanFailed = false;
     let top;
     try {
@@ -313,6 +335,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           markScanFailure(e);
           continue;
         }
+        // Probe-certified day (2026-12-07): an empty `.confirmed` sentinel in
+        // the dated dir. The certification survives restarts; the sentinel
+        // itself is never indexed, so the LRU never counts it (a 0-byte file
+        // that can never be evicted is harmless by construction).
+        if (zdirs.some((e) => e.isFile() && e.name === CONFIRMED_FILE)) confirmed.add(`${t.name}/${seg.name}`);
         for (const zd of zdirs) {
           if (!zd.isDirectory() || !validZ(zd.name)) continue;
           await scanXDirs([t.name, seg.name, zd.name], `${t.name}/${seg.name}/`, src.ext);
@@ -401,7 +428,14 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     const rel = `${id}.${src.ext}`;
     const contentType = IMAGE_TYPE[src.ext];
 
-    const young = src.cacheDates ? immatureDate(date as string, now()) : false;
+    // A probe-certified date (GET /tiles/confirm) counts as mature from
+    // certification on: the client's strict probe vetoed placeholder/
+    // straggler states, so the young-date TTL revalidation — the app's only
+    // repeated WAN cost — is skipped and tiles serve from disk forever.
+    // Unconfirmed dates keep the writtenAt/revalidation machinery untouched.
+    const young = src.cacheDates
+      ? immatureDate(date as string, now()) && !confirmed.has(`${sourceName}/${date as string}`)
+      : false;
     const youngMark = young ? ({ noStore: true } as const) : {};
     // On a TTL-expired young hit the body is kept as stale-serve insurance:
     // if the refresh fails, a slightly old tile beats a 502 hole.
@@ -515,15 +549,35 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
+  async function confirm(sourceName: string, dateRaw: string): Promise<ConfirmResult> {
+    const src = sources.get(sourceName);
+    if (!src || !src.cacheDates) return { status: 404, error: "unknown source" };
+    if (!DATE_RE.test(dateRaw) || !realDate(dateRaw)) return { status: 400, error: "invalid date" };
+    // No traversal surface: source is a registry key and date passed the
+    // strict DATE_RE + realDate, and the only byte this route can ever
+    // write is the empty sentinel. mkdir-recursive then an empty write is
+    // idempotent — re-confirming just re-touches a 0-byte file.
+    const dir = join(opts.dir, sourceName, dateRaw);
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, CONFIRMED_FILE), Buffer.alloc(0));
+    } catch (e) {
+      log(`tiles: confirm failed for ${sourceName}/${dateRaw} — ${errText(e)}`);
+      return { status: 500, error: "confirm failed" };
+    }
+    confirmed.add(`${sourceName}/${dateRaw}`);
+    return { status: 200 };
+  }
+
   function status(): TileCacheStatus {
     let state: TileCacheState = "ready";
     if (cartoKeyless()) state = "off";
     else if (inflight > 0) state = "downloading";
     else if (lastFailed || scanFailed) state = "failed";
-    return { state, bytes: totalBytes(), files: index.size };
+    return { state, bytes: totalBytes(), files: index.size, confirmedDates: confirmed.size };
   }
 
-  return { init, tile, probe, status };
+  return { init, tile, probe, confirm, status };
 }
 
 /**
@@ -557,6 +611,18 @@ export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void
   app.get("/tiles/probe/:source", async (req, reply) => {
     const p = req.params as { source: string };
     return sendProbe(reply, await tiles.probe(p.source));
+  });
+
+  // Probe-certified satellite day (2026-12-07, data savings): the client's
+  // strict probe verdict is the certification — this route only records it
+  // (empty sentinel + memory), so tile() stops revalidating that young date.
+  // Always 200 {confirmed:true} on success (idempotent); never a write
+  // channel: the sole possible byte is the sentinel (source/date validated).
+  app.get("/tiles/confirm/:source/:date", async (req, reply) => {
+    const p = req.params as { source: string; date: string };
+    const r = await tiles.confirm(p.source, p.date);
+    if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
+    return reply.code(200).send({ confirmed: true });
   });
 
   // Namespaced tile route. A true optional :date is find-my-way-unfriendly
