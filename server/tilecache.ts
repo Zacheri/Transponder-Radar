@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { TrafficCounter } from "./traffic.js";
@@ -116,6 +116,15 @@ function immatureDate(dateIso: string, nowMs: number): boolean {
   const t = Date.parse(`${dateIso}T00:00:00Z`);
   return Number.isFinite(t) && t > nowMs - IMMATURE_WINDOW_DAYS * DAY_MS;
 }
+// NASA's all-black placeholder for a not-yet-published (or still-filling) GIBS
+// day is a valid 200 JPEG that caches black forever — measured through this
+// server 2026-12-08: both placeholder variants (pure and dithered) are
+// exactly 1665 B, today's growing early-zoom slices measure 1834–2041 B, and
+// every REAL tile ever measured is ≥ 5.9 kB (z0 real 13–22 kB, min z2/z4
+// 5904 B; 2711 B dark land z4 composites confirm a cap below 4 kB is safe).
+// So a dated-source response at or under this size is provisional: served,
+// never stored (see the intra-day rule in tile()).
+const PLACEHOLDER_MAX_BYTES = 2048;
 const COORD_RE = /^\d+$/; // no signs, decimals or traversal
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SEGMENT_RE = /^(?:static|\d{4}-\d{2}-\d{2})$/; // cache-path segment under a source
@@ -137,14 +146,33 @@ export interface TileCacheStatus {
   bytes: number; // cache footprint (index sum, all sources)
   files: number;
   confirmedDates: number; // probe-certified (source, date) pairs (sentinels)
+  placeholdersRefused: number; // placeholder-sized dated bodies served but not stored
+  placeholdersPurged: number; // placeholder-sized files deleted from dated dirs at init
 }
 
 export type TileResult =
-  | { status: 200; body: Buffer; contentType: string; noStore?: boolean }
+  | {
+      status: 200;
+      body: Buffer;
+      contentType: string;
+      /** Young/stale date: browser must revalidate (no-cache). */
+      revalidate?: boolean;
+      /** Provisional bytes (dated placeholder pass-through): cache nothing anywhere (no-store). */
+      noStore?: boolean;
+    }
   | { status: 400 | 404 | 502 | 503; error: string };
 
-/** GET /tiles/confirm/:source/:date outcome (never throws). */
-export type ConfirmResult = { status: 200 } | { status: 400 | 404 | 500; error: string };
+/** GET /tiles/confirm/:source/:date outcome (never throws). Finished days
+ * only: today (and any future UTC day) is still receiving GIBS slices, so
+ * certifying it would freeze the young-day revalidation — refused 200. */
+export type ConfirmResult =
+  | { status: 200; confirmed: true }
+  | { status: 200; confirmed: false; reason: "today" }
+  | { status: 400 | 404 | 500; error: string };
+
+/** GET /tiles/refresh/:source/:date outcome (never throws): the dropped
+ * index-entry count for that (source, date). */
+export type RefreshResult = { status: 200; dropped: number } | { status: 400 | 404 | 500; error: string };
 
 /**
  * Probe outcomes (fix wave 2026-11-28): "placeholder" is definitive — the
@@ -170,9 +198,19 @@ export interface TileCache {
    * probe (5 samples, 200, non-uniform, non-placeholder-dark) is what
    * certifies the day — this records it (0-byte sentinel + memory) so the
    * day's young-date TTL revalidation is skipped. Validation order mirrors
-   * tile(): source before date. Idempotent. Never throws.
+   * tile(): source before date. Today (server UTC clock) is refused with
+   * 200 {confirmed:false, reason:"today"} — it is still receiving slices.
+   * Idempotent. Never throws.
    */
   confirm(source: string, dateRaw: string): Promise<ConfirmResult>;
+  /**
+   * Drop a (source, date) from the cache so the next view re-fetches: index
+   * entries, dated dir on disk, writtenAt ages and the confirmation
+   * (memory + sentinel) all go; other dates untouched. Intra-day slices
+   * (2026-12-08): the Settings "Update imagery" button's server half.
+   * Validation mirrors confirm. Never throws.
+   */
+  refresh(source: string, dateRaw: string): Promise<RefreshResult>;
 }
 
 export interface TileCacheOpts {
@@ -227,6 +265,14 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   // "<source>/<date>" → probe-certified fully published (GET /tiles/confirm;
   // rebuilt from the on-disk sentinels by init(), survives restarts).
   const confirmed = new Set<string>();
+  // Intra-day accounting (2026-12-08): status() counters, plus the pairs
+  // already explained in the log (one line per pair — a placeholder day is
+  // re-requested every pan/zoom, and each refusal re-fetches anyway).
+  const refLog = new Set<string>();
+  let refused = 0;
+  let purged = 0;
+  // The injected clock's UTC day for the confirm/refresh today gate.
+  const todayIso = (): string => new Date(now()).toISOString().slice(0, 10);
   let inflight = 0;
   let lastFailed = false;
   let scanFailed = false;
@@ -294,6 +340,56 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
+  // Placeholder residue from before the never-cache rule (2026-12-08):
+  // inside dated dirs, a small tile is NASA's black placeholder (1665 B
+  // measured) — deleted so it can be re-fetched, never served black forever.
+  // The walk is z/x-only, so CONFIRMED_FILE (one level up) is untouchable,
+  // and confirmed dirs are purged like any other (the pass-through rule
+  // means a purged tile is only ever re-fetched, never re-cached black).
+  async function purgePlaceholders(segs: string[], ext: TileSource["ext"]): Promise<void> {
+    let zdirs;
+    try {
+      zdirs = await readdir(join(opts.dir, ...segs), { withFileTypes: true });
+    } catch (e) {
+      markScanFailure(e);
+      return;
+    }
+    for (const zd of zdirs) {
+      if (!zd.isDirectory() || !validZ(zd.name)) continue;
+      let xdirs;
+      try {
+        xdirs = await readdir(join(opts.dir, ...segs, zd.name), { withFileTypes: true });
+      } catch (e) {
+        markScanFailure(e);
+        continue;
+      }
+      for (const xd of xdirs) {
+        if (!xd.isDirectory() || !COORD_RE.test(xd.name)) continue;
+        let yfiles;
+        try {
+          yfiles = await readdir(join(opts.dir, ...segs, zd.name, xd.name));
+        } catch (e) {
+          markScanFailure(e);
+          continue;
+        }
+        for (const yf of yfiles) {
+          const m = YFILE_RE.exec(yf);
+          if (!m || m[2] !== ext) continue;
+          const p = join(opts.dir, ...segs, zd.name, xd.name, yf);
+          try {
+            const st = await stat(p);
+            if (st.size <= PLACEHOLDER_MAX_BYTES) {
+              await unlink(p);
+              purged++;
+            }
+          } catch {
+            /* raced eviction — nothing left to purge */
+          }
+        }
+      }
+    }
+  }
+
   async function init(): Promise<void> {
     index.clear();
     confirmed.clear();
@@ -340,6 +436,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // itself is never indexed, so the LRU never counts it (a 0-byte file
         // that can never be evicted is harmless by construction).
         if (zdirs.some((e) => e.isFile() && e.name === CONFIRMED_FILE)) confirmed.add(`${t.name}/${seg.name}`);
+        if (src.cacheDates) await purgePlaceholders([t.name, seg.name], src.ext);
         for (const zd of zdirs) {
           if (!zd.isDirectory() || !validZ(zd.name)) continue;
           await scanXDirs([t.name, seg.name, zd.name], `${t.name}/${seg.name}/`, src.ext);
@@ -436,7 +533,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     const young = src.cacheDates
       ? immatureDate(date as string, now()) && !confirmed.has(`${sourceName}/${date as string}`)
       : false;
-    const youngMark = young ? ({ noStore: true } as const) : {};
+    const youngMark = young ? ({ revalidate: true } as const) : {};
     // On a TTL-expired young hit the body is kept as stale-serve insurance:
     // if the refresh fails, a slightly old tile beats a 502 hole.
     let stale: { body: Buffer; contentType: string } | null = null;
@@ -485,7 +582,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!res.ok) {
         lastFailed = true;
         log(`tiles: upstream ${res.status} for ${id}`);
-        if (stale) return { status: 200, ...stale, noStore: true };
+        if (stale) return { status: 200, ...stale, revalidate: true };
         return { status: 502, error: "upstream failed" };
       }
       const ctype = res.headers.get("content-type") ?? "";
@@ -494,8 +591,24 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!ctype.startsWith(contentType)) {
         lastFailed = true;
         log(`tiles: upstream served ${ctype || "unknown type"} for ${id}`);
-        if (stale) return { status: 200, ...stale, noStore: true };
+        if (stale) return { status: 200, ...stale, revalidate: true };
         return { status: 502, error: "upstream failed" };
+      }
+      // The intra-day rule (2026-12-08): never freeze NASA's provisional
+      // bytes. The all-black placeholder (1665 B exactly in both variants —
+      // see PLACEHOLDER_MAX_BYTES) and a growing day's early slices are
+      // valid 200 images; stored under a dated source they sit black until
+      // the day ages out, confirmed state included. Serve them pass-through
+      // with no-store and store nothing: the placeholder→real transition
+      // self-heals on the next request, whenever the slices land.
+      if (src.cacheDates && body.length <= PLACEHOLDER_MAX_BYTES) {
+        refused++;
+        const pair = `${sourceName}/${date}`;
+        if (!refLog.has(pair)) {
+          refLog.add(pair);
+          log(`tiles: NASA placeholder served uncached for ${pair} — slices arrive later`);
+        }
+        return { status: 200, body, contentType, noStore: true };
       }
       if (await store(id, src.ext, body)) {
         index.set(id, { path: rel, size: body.length, atime: now() });
@@ -514,7 +627,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     } catch (e) {
       lastFailed = true;
       log(`tiles: ${id} fetch failed — ${errText(e)}`);
-      if (stale) return { status: 200, ...stale, noStore: true };
+      if (stale) return { status: 200, ...stale, revalidate: true };
       return { status: 502, error: "upstream failed" };
     } finally {
       inflight--;
@@ -553,6 +666,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     const src = sources.get(sourceName);
     if (!src || !src.cacheDates) return { status: 404, error: "unknown source" };
     if (!DATE_RE.test(dateRaw) || !realDate(dateRaw)) return { status: 400, error: "invalid date" };
+    // Finished days only (2026-12-08): today is still receiving GIBS slices
+    // all UTC day, and certifying it "fully published" would freeze the
+    // young-day revalidation exactly when the slices matter. A 200 refusal
+    // keeps the client's fire-and-forget ping honest (idempotent-friendly).
+    if (dateRaw >= todayIso()) return { status: 200, confirmed: false, reason: "today" };
     // No traversal surface: source is a registry key and date passed the
     // strict DATE_RE + realDate, and the only byte this route can ever
     // write is the empty sentinel. mkdir-recursive then an empty write is
@@ -566,7 +684,36 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       return { status: 500, error: "confirm failed" };
     }
     confirmed.add(`${sourceName}/${dateRaw}`);
-    return { status: 200 };
+    return { status: 200, confirmed: true };
+  }
+
+  async function refresh(sourceName: string, dateRaw: string): Promise<RefreshResult> {
+    const src = sources.get(sourceName);
+    if (!src || !src.cacheDates) return { status: 404, error: "unknown source" };
+    if (!DATE_RE.test(dateRaw) || !realDate(dateRaw)) return { status: 400, error: "invalid date" };
+    // Drop only this pair's world: index entries (ids are
+    // "<source>/<date>/z/x/y"), their writtenAt ages, the confirmation and
+    // its sentinel (rm removes the whole dated dir — dotfile included), and
+    // the refusal log line's pair so a fresh day explains itself again.
+    // Other dates' dirs are never named. Validation above means the path
+    // has no traversal surface.
+    const idPrefix = `${sourceName}/${dateRaw}/`;
+    let dropped = 0;
+    for (const id of [...index.keys()]) {
+      if (!id.startsWith(idPrefix)) continue;
+      index.delete(id);
+      writtenAt.delete(id);
+      dropped++;
+    }
+    confirmed.delete(`${sourceName}/${dateRaw}`);
+    refLog.delete(`${sourceName}/${dateRaw}`);
+    try {
+      await rm(join(opts.dir, sourceName, dateRaw), { recursive: true, force: true });
+    } catch (e) {
+      log(`tiles: refresh failed for ${sourceName}/${dateRaw} — ${errText(e)}`);
+      return { status: 500, error: "refresh failed" };
+    }
+    return { status: 200, dropped };
   }
 
   function status(): TileCacheStatus {
@@ -574,10 +721,17 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     if (cartoKeyless()) state = "off";
     else if (inflight > 0) state = "downloading";
     else if (lastFailed || scanFailed) state = "failed";
-    return { state, bytes: totalBytes(), files: index.size, confirmedDates: confirmed.size };
+    return {
+      state,
+      bytes: totalBytes(),
+      files: index.size,
+      confirmedDates: confirmed.size,
+      placeholdersRefused: refused,
+      placeholdersPurged: purged,
+    };
   }
 
-  return { init, tile, probe, confirm, status };
+  return { init, tile, probe, confirm, refresh, status };
 }
 
 /**
@@ -587,7 +741,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void {
   const sendTile = (reply: FastifyReply, r: TileResult): unknown => {
     if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
-    reply.header("Cache-Control", r.noStore ? "no-cache" : CACHE_CONTROL);
+    // no-store (provisional placeholder bytes) beats revalidate (young date):
+    // the placeholder must not even sit in the browser's HTTP cache.
+    reply.header("Cache-Control", r.noStore ? "no-store" : r.revalidate ? "no-cache" : CACHE_CONTROL);
     return reply.type(r.contentType).send(r.body);
   };
 
@@ -616,13 +772,27 @@ export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void
   // Probe-certified satellite day (2026-12-07, data savings): the client's
   // strict probe verdict is the certification — this route only records it
   // (empty sentinel + memory), so tile() stops revalidating that young date.
-  // Always 200 {confirmed:true} on success (idempotent); never a write
-  // channel: the sole possible byte is the sentinel (source/date validated).
+  // 200 {confirmed:true} on success (idempotent); today answers 200
+  // {confirmed:false, reason:"today"} — it is still receiving slices. Never
+  // a write channel: the sole possible byte is the sentinel (validated).
   app.get("/tiles/confirm/:source/:date", async (req, reply) => {
     const p = req.params as { source: string; date: string };
     const r = await tiles.confirm(p.source, p.date);
     if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
+    if (!r.confirmed) return reply.code(200).send({ confirmed: false, reason: r.reason });
     return reply.code(200).send({ confirmed: true });
+  });
+
+  // Drop one (source, date) from the cache (intra-day slices, 2026-12-08):
+  // the Settings "Update imagery" button's server half — the next view of
+  // that day re-fetches the newest published slices. Same registration
+  // discipline as /confirm: a static prefix beats the namespaced
+  // /:source/:date/:z/:x/:yfile template for /tiles/refresh/*.
+  app.get("/tiles/refresh/:source/:date", async (req, reply) => {
+    const p = req.params as { source: string; date: string };
+    const r = await tiles.refresh(p.source, p.date);
+    if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
+    return reply.code(200).send({ dropped: r.dropped });
   });
 
   // Namespaced tile route. A true optional :date is find-my-way-unfriendly

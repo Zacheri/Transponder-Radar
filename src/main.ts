@@ -38,8 +38,10 @@ import {
   saveBasemap,
   saveSatelliteBlend,
   saveSatelliteDate,
+  type SatelliteDateHint,
 } from "./data/basemap-cfg.js";
 import {
+  SAT_LAYER_ID,
   SAT_SOURCE_ID,
   applyBasemap,
   effectiveSatelliteBlend,
@@ -109,6 +111,10 @@ let basemapChoice = boot.basemap;
 // rides the same rule.
 let satelliteDate = boot.satelliteDate;
 let satelliteProduct = boot.satelliteProduct;
+// The settings date row's verdict, mirrored here so updateImagery can
+// re-apply the current state after a rebuild (setSatelliteDateHint is the
+// only writer; boot.satelliteDateHint is its seed).
+let satelliteDateHint: SatelliteDateHint = boot.satelliteDateHint;
 let satelliteBlend = loadSatelliteBlend(localStorage);
 const store = new ClientStore();
 const infoCache = new Map<string, AircraftInfo | null>();
@@ -283,12 +289,38 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     // The boot verdict was about the old date; this one is unprobed (the
     // next boot re-judges).
     settingsUi.setSatelliteDate(satelliteDate);
-    settingsUi.setSatelliteDateHint({ kind: "none" });
+    applySatelliteDateHint({ kind: "none" });
     // The date rides the tile URL: re-apply the source so every tile refetches.
     if (basemapChoice === "gibs") {
       const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
       applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
     }
+  },
+  // "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
+  // (product, date) from scratch — the server drops its cached day, we drop
+  // our probe verdicts for that pair, and the source rebuilds through the
+  // sanctioned path (fresh tile cache; setTiles stays banned). Today is the
+  // point: GIBS adds slices all UTC day. A rejection rides to the settings
+  // button's quiet offline flash; nothing else acts on it.
+  updateImagery: async () => {
+    const res = await fetch(`/tiles/refresh/${satelliteProduct}/${satelliteDate}`);
+    if (!res.ok) throw new Error(`tile refresh ${res.status}`);
+    try {
+      // Drop this pair's cached probe verdicts so the first post-refresh
+      // boot/heal re-probes (sessionStorage, not StorageLike: key iteration).
+      const raw = window.sessionStorage;
+      const prefix = `radar.satProbe.${satelliteProduct}:${satelliteDate}`;
+      for (let i = raw.length - 1; i >= 0; i--) {
+        const key = raw.key(i);
+        if (key?.startsWith(prefix)) raw.removeItem(key);
+      }
+    } catch {
+      /* blocked storage: the TTL and the watchdog already bound staleness */
+    }
+    const raster = map.getStyle()?.layers.some((l) => l.id === SAT_LAYER_ID) ? "gibs" : "carto";
+    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+    applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+    settingsUi.setSatelliteDateHint(satelliteDateHint); // refresh re-applies the row state
   },
   blendInitial: satelliteBlend,
   satelliteDateHint: boot.satelliteDateHint,
@@ -302,6 +334,14 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   onVisibility: (open) => mapControls.setSettingsOpen(open),
 });
 settingsUi.setRegions(regions);
+
+// Single writer of the hint: settings renders it, the mirror feeds
+// updateImagery's re-apply (never write settingsUi.setSatelliteDateHint
+// directly again).
+const applySatelliteDateHint = (hint: SatelliteDateHint): void => {
+  satelliteDateHint = hint;
+  settingsUi.setSatelliteDateHint(hint);
+};
 
 // Both registrars are created once and survive style reloads: each holds
 // its registered-key set and re-adds every image on style.load — insurance
@@ -1208,7 +1248,7 @@ async function selfHealSatellite(): Promise<void> {
       satelliteDate = heal.date;
       satelliteProduct = heal.product;
       settingsUi.setSatelliteDate(satelliteDate);
-      settingsUi.setSatelliteDateHint(heal.hint);
+      applySatelliteDateHint(heal.hint);
       if (served !== heal.date || servedProduct !== heal.product) {
         // Rebuild, do not re-serve: fresh source, fresh tile cache (see the
         // block comment — this is the crash-free swap; the Settings date
@@ -1229,7 +1269,7 @@ async function selfHealSatellite(): Promise<void> {
     } else if (heal.hint.kind !== "none") {
       // Same date, but the probe knows why it hurts — let the settings date
       // row say so (same plumbing as the boot heal's verdict).
-      settingsUi.setSatelliteDateHint(heal.hint);
+      applySatelliteDateHint(heal.hint);
     } else {
       // A FRESH probe says the served date is real yet its tiles keep
       // failing (poisoned browser cache, or an upstream serving holes).
@@ -1237,7 +1277,7 @@ async function selfHealSatellite(): Promise<void> {
       // raster-crash class above. Name the situation once per re-arm and
       // reflect it on the settings date row; a date change or reload is a
       // user action now.
-      settingsUi.setSatelliteDateHint({ kind: "no-data" });
+      applySatelliteDateHint({ kind: "no-data" });
       console.warn(
         `[radar] satellite: a fresh probe says ${satelliteDate} has imagery but its tiles keep failing — same-date re-serve skipped (mid-error setTiles churn crashes the raster renderer); pick another satellite date in Settings or reload if this persists.`,
       );

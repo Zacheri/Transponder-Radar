@@ -43,6 +43,13 @@ function png(seed: number, len = 40): Uint8Array {
   return b;
 }
 
+// A dated-source body that reads as a real composite tile: NASA's all-black
+// placeholder measures exactly 1665 B while every real composite ever measured
+// is ≥ 5.9 kB, so dated tests that expect caching must answer at least this
+// size — anything smaller is treated as transient and served uncached (see the
+// intra-day suite).
+const BIG = 4096;
+
 async function existsFile(p: string): Promise<boolean> {
   try {
     await stat(p);
@@ -416,7 +423,14 @@ describe("atime-LRU eviction", () => {
 describe("status()", () => {
   it("is off with no key, ready with one, and tracks the footprint", async () => {
     const dir = await tmpDir();
-    expect(createTileCache({ dir }).status()).toEqual({ state: "off", bytes: 0, files: 0, confirmedDates: 0 });
+    expect(createTileCache({ dir }).status()).toEqual({
+      state: "off",
+      bytes: 0,
+      files: 0,
+      confirmedDates: 0,
+      placeholdersRefused: 0,
+      placeholdersPurged: 0,
+    });
 
     const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
     const cache = makeCache({ dir, fetchImpl });
@@ -475,7 +489,14 @@ describe("status()", () => {
     const cache = makeCache({ dir: missing });
     expect(() => cache.status()).not.toThrow();
     await cache.init(); // missing dir is empty, not a failure
-    expect(cache.status()).toEqual({ state: "ready", bytes: 0, files: 0, confirmedDates: 0 });
+    expect(cache.status()).toEqual({
+      state: "ready",
+      bytes: 0,
+      files: 0,
+      confirmedDates: 0,
+      placeholdersRefused: 0,
+      placeholdersPurged: 0,
+    });
 
     const blocker = join(dir, "blocker");
     await writeFile(blocker, "not a directory");
@@ -720,7 +741,7 @@ describe("GET /tiles/gibs/:date/... — dated true color", () => {
 
   it("builds the researched epsg3857 URL with row before col (TMS order)", async () => {
     const dir = await tmpDir();
-    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5, BIG) }));
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
     const app = await serve(cache);
@@ -731,13 +752,13 @@ describe("GET /tiles/gibs/:date/... — dated true color", () => {
     expect(res.statusCode).toBe(200);
     expect(urls).toEqual([`${URL_TODAY}/2/0/1.jpg`]);
     expect(res.headers["content-type"]).toContain("image/jpeg");
-    expect(new Uint8Array(await readFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5));
+    expect(new Uint8Array(await readFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5, BIG));
     await app.close();
   });
 
   it("serves jpg tiles back with the source content-type and cache headers", async () => {
     const dir = await tmpDir();
-    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+    const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5, BIG) }));
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
     const app = await serve(cache);
@@ -746,7 +767,7 @@ describe("GET /tiles/gibs/:date/... — dated true color", () => {
     // answer no-cache until the day ages past the maturity window.
     expect(res.headers["cache-control"]).toBe("no-cache");
     const again = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" });
-    expect(new Uint8Array(again.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(again.rawPayload)).toEqual(png(5, BIG));
     await app.close();
   });
 
@@ -853,11 +874,14 @@ describe("GET /tiles/cloudless/... — static Sentinel-2 mosaic", () => {
 describe("cache isolation across sources and dates", () => {
   it("the same z/x/y in three spellings is three files, three entries, three bodies", async () => {
     const dir = await tmpDir();
-    const { fetchImpl, urls } = upstream((url) => ({
-      ok: true,
-      contentType: url.endsWith(".jpg") ? "image/jpeg" : "image/png",
-      body: png(url.includes("2026-11-29") ? 13 : url.includes("2026-11-30") ? 12 : 11),
-    }));
+    const { fetchImpl, urls } = upstream((url) => {
+      const jpg = url.endsWith(".jpg"); // the two gibs dates in this test
+      return {
+        ok: true,
+        contentType: jpg ? "image/jpeg" : "image/png",
+        body: png(url.includes("2026-11-29") ? 13 : url.includes("2026-11-30") ? 12 : 11, jpg ? BIG : 40),
+      };
+    });
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
     const app = await serve(cache);
@@ -866,15 +890,15 @@ describe("cache isolation across sources and dates", () => {
     const today = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/7/1/1.jpg" });
     const older = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-29/7/1/1.jpg" });
     expect(new Uint8Array(carto.rawPayload)).toEqual(png(11));
-    expect(new Uint8Array(today.rawPayload)).toEqual(png(12));
-    expect(new Uint8Array(older.rawPayload)).toEqual(png(13));
-    expect(cache.status()).toMatchObject({ files: 3, bytes: 120 });
+    expect(new Uint8Array(today.rawPayload)).toEqual(png(12, BIG));
+    expect(new Uint8Array(older.rawPayload)).toEqual(png(13, BIG));
+    expect(cache.status()).toMatchObject({ files: 3, bytes: 40 + 2 * BIG });
     expect(await existsFile(join(dir, "carto", "static", "7", "1", "1.png"))).toBe(true);
     expect(await existsFile(join(dir, "gibs", "2026-11-30", "7", "1", "1.jpg"))).toBe(true);
     expect(await existsFile(join(dir, "gibs", "2026-11-29", "7", "1", "1.jpg"))).toBe(true);
 
     // Re-hits are cross-contaminated by neither source nor date.
-    expect(new Uint8Array((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-29/7/1/1.jpg" })).rawPayload)).toEqual(png(13));
+    expect(new Uint8Array((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-29/7/1/1.jpg" })).rawPayload)).toEqual(png(13, BIG));
     expect(new Uint8Array((await app.inject({ method: "GET", url: "/tiles/7/1/1.png" })).rawPayload)).toEqual(png(11));
     expect(urls).toHaveLength(3);
     await app.close();
@@ -885,16 +909,16 @@ describe("cache isolation across sources and dates", () => {
     const { fetchImpl } = upstream((url) => ({
       ok: true,
       contentType: url.endsWith(".jpg") ? "image/jpeg" : "image/png",
-      body: png(url.length),
+      body: png(url.length, BIG),
     }));
-    const cache = makeCache({ dir, fetchImpl, maxBytes: 80 }); // two 40-byte tiles
+    const cache = makeCache({ dir, fetchImpl, maxBytes: 2 * BIG }); // two BIG-byte tiles
     await cache.init();
     const app = await serve(cache);
     expect((await app.inject({ method: "GET", url: "/tiles/1/0/0.png" })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/1/0/0.jpg" })).statusCode).toBe(200);
-    expect(cache.status()).toMatchObject({ bytes: 80, files: 2 });
+    expect(cache.status()).toMatchObject({ bytes: 2 * BIG, files: 2 });
     expect((await app.inject({ method: "GET", url: "/tiles/cloudless/1/0/1.jpg" })).statusCode).toBe(200);
-    expect(cache.status()).toMatchObject({ bytes: 80, files: 2 }); // the oldest (carto) made room
+    expect(cache.status()).toMatchObject({ bytes: 2 * BIG, files: 2 }); // the oldest (carto) made room
     await app.close();
   });
 });
@@ -953,16 +977,16 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
   it("scans the namespaced tree too (adoption does not replace the real scan)", async () => {
     const dir = await tmpDir();
     await mkdir(join(dir, "gibs", "2026-11-30", "2", "1"), { recursive: true });
-    await writeFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg"), png(3));
+    await writeFile(join(dir, "gibs", "2026-11-30", "2", "1", "0.jpg"), png(3, BIG));
     await mkdir(join(dir, "4", "0"), { recursive: true }); // legacy, same tree
     await writeFile(join(dir, "4", "0", "0.png"), png(1));
     const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
-    expect(cache.status()).toMatchObject({ files: 2, bytes: 80 });
+    expect(cache.status()).toMatchObject({ files: 2, bytes: 40 + BIG });
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: "/tiles/gibs/2026-11-30/2/1/0.jpg" });
-    expect(new Uint8Array(res.rawPayload)).toEqual(png(3));
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(3, BIG));
     expect(urls).toHaveLength(0);
     await app.close();
   });
@@ -1019,7 +1043,14 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
     await writeFile(join(dir, "gibs", "not-a-date", "0", "0", "0.jpg"), png(4));
     const cache = makeCache({ dir, fetchImpl: throwingFetch() });
     await cache.init();
-    expect(cache.status()).toEqual({ state: "ready", files: 1, bytes: 40, confirmedDates: 0 });
+    expect(cache.status()).toEqual({
+      state: "ready",
+      files: 1,
+      bytes: 40,
+      confirmedDates: 0,
+      placeholdersRefused: 0,
+      placeholdersPurged: 0,
+    });
   });
 });
 
@@ -1204,7 +1235,7 @@ describe("GET /tiles/{gibs-aqua,gibs-noaa20}/:date/... — dated product routes"
 
     it(`${segment} builds the epsg3857 URL (row before col), caches it dated, and re-answers from disk`, async () => {
       const dir = await tmpDir();
-      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5, BIG) }));
       const cache = makeCache({ dir, fetchImpl });
       await cache.init();
       const app = await serve(cache);
@@ -1214,7 +1245,7 @@ describe("GET /tiles/{gibs-aqua,gibs-noaa20}/:date/... — dated product routes"
       // Young under the injected epoch clock: dated sources answer no-cache.
       expect(res.headers["cache-control"]).toBe("no-cache");
       expect(urls).toEqual([`${URL_TODAY}/2/0/1.jpg`]); // z2 x1 y0 → row/col 0/1
-      expect(new Uint8Array(await readFile(join(dir, segment, "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5));
+      expect(new Uint8Array(await readFile(join(dir, segment, "2026-11-30", "2", "1", "0.jpg")))).toEqual(png(5, BIG));
       await app.inject({ method: "GET", url: `/tiles/${segment}/2026-11-30/2/1/0.jpg` });
       expect(urls).toHaveLength(1); // second hit served from the dated cache
       await app.close();
@@ -1310,7 +1341,7 @@ describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
     });
     return { cache, calls: () => calls };
   }
-  const real = (n: number) => ({ ok: true, contentType: "image/jpeg", body: png(n) });
+  const real = (n: number) => ({ ok: true, contentType: "image/jpeg", body: png(n, BIG) });
   const gone = { ok: false, contentType: "", body: new Uint8Array() };
   const url = (d: string) => `/tiles/gibs/${d}/1/0/0.jpg`;
   const YOUNG = "2026-12-05"; // = clock day -> immature
@@ -1326,11 +1357,11 @@ describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
     expect(a.headers["cache-control"]).toBe("no-cache");
     clockMs += TTL - 60_000; // still young-of-age, still within TTL
     const b = await app.inject({ method: "GET", url: url(YOUNG) });
-    expect(new Uint8Array(b.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(b.rawPayload)).toEqual(png(5, BIG));
     expect(calls()).toBe(1);
     clockMs += TTL; // past the TTL -> refetch and adopt the new bytes
     const c = await app.inject({ method: "GET", url: url(YOUNG) });
-    expect(new Uint8Array(c.rawPayload)).toEqual(png(9));
+    expect(new Uint8Array(c.rawPayload)).toEqual(png(9, BIG));
     expect(calls()).toBe(2);
     await app.close();
   });
@@ -1344,7 +1375,7 @@ describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
     clockMs += TTL + 1;
     const stale = await app.inject({ method: "GET", url: url(YOUNG) });
     expect(stale.statusCode).toBe(200);
-    expect(new Uint8Array(stale.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(stale.rawPayload)).toEqual(png(5, BIG));
     expect(stale.headers["cache-control"]).toBe("no-cache");
     expect(calls()).toBe(2); // the refresh was genuinely attempted
     await app.close();
@@ -1359,7 +1390,7 @@ describe("dated-source maturity — GIBS re-publish trap (2026-12-05)", () => {
     expect(a.headers["cache-control"]).toBe("public, max-age=86400");
     clockMs += 100 * DAY;
     const b = await app.inject({ method: "GET", url: url(OLD) });
-    expect(new Uint8Array(b.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(b.rawPayload)).toEqual(png(5, BIG));
     expect(b.headers["cache-control"]).toBe("public, max-age=86400");
     expect(calls()).toBe(1);
     await app.close();
@@ -1411,7 +1442,7 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
     });
     return { cache, calls: () => calls, advance: (ms) => void (clockMs += ms) };
   }
-  const real = (n: number): Body => ({ ok: true, contentType: "image/jpeg", body: png(n) });
+  const real = (n: number): Body => ({ ok: true, contentType: "image/jpeg", body: png(n, BIG) });
   const tileUrl = (product = "gibs", d = YOUNG) => `/tiles/${product}/${d}/1/0/0.jpg`;
   const confirmUrl = (product = "gibs", d = YOUNG) => `/tiles/confirm/${product}/${d}`;
   const sentinel = (dir: string, product = "gibs", d = YOUNG) => join(dir, product, d, ".confirmed");
@@ -1419,7 +1450,9 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
   it("confirms idempotently with a 0-byte sentinel; unknown sources 404 and bad dates 400 without touching disk", async () => {
     const dir = await tmpDir();
     const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
-    const cache = makeCache({ dir, fetchImpl });
+    // Real clock: the today gate (2026-12-08) reads the server clock, and the
+    // tick counter's epoch "today" (1970) would refuse every fixture date.
+    const cache = makeCache({ dir, fetchImpl, now: () => Date.UTC(2026, 11, 7, 12) });
     await cache.init();
     const app = await serve(cache);
 
@@ -1462,7 +1495,7 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
     expect(after.headers["cache-control"]).toBe(MAX_AGE); // confirmed: mature treatment at once
     advance(TTL + 100 * DAY); // way past the 2 h TTL, way past the 3 d window
     const later = await app.inject({ method: "GET", url: tileUrl() });
-    expect(new Uint8Array(later.rawPayload)).toEqual(png(5)); // re-published bytes never demanded
+    expect(new Uint8Array(later.rawPayload)).toEqual(png(5, BIG)); // re-published bytes never demanded
     expect(later.headers["cache-control"]).toBe(MAX_AGE);
     expect(calls()).toBe(1); // the one fetch that seeded the cache
     await app.close();
@@ -1477,11 +1510,11 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
 
     const miss = await app.inject({ method: "GET", url: tileUrl() });
     expect(miss.statusCode).toBe(200);
-    expect(new Uint8Array(miss.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(miss.rawPayload)).toEqual(png(5, BIG));
     expect(miss.headers["cache-control"]).toBe(MAX_AGE);
     advance(100 * DAY);
     const hit = await app.inject({ method: "GET", url: tileUrl() });
-    expect(new Uint8Array(hit.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(hit.rawPayload)).toEqual(png(5, BIG));
     expect(calls()).toBe(1);
     await app.close();
   });
@@ -1489,7 +1522,7 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
   it("the sentinel survives re-init: the scan confirms the pair without ever indexing the dotfile", async () => {
     const dir = await tmpDir();
     await mkdir(join(dir, "gibs", YOUNG, "1", "0"), { recursive: true });
-    await writeFile(join(dir, "gibs", YOUNG, "1", "0", "0.jpg"), png(5));
+    await writeFile(join(dir, "gibs", YOUNG, "1", "0", "0.jpg"), png(5, BIG));
     await writeFile(sentinel(dir), Buffer.alloc(0)); // as the confirm route leaves it
     const { cache, calls } = makeAged(dir, () => [real(9)]);
     await cache.init();
@@ -1497,11 +1530,11 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
     const st = cache.status();
     expect(st.confirmedDates).toBe(1);
     expect(st.files).toBe(1); // the tile only — the sentinel is never counted as a tile
-    expect(st.bytes).toBe(40);
+    expect(st.bytes).toBe(BIG);
 
     const app = await serve(cache);
     const res = await app.inject({ method: "GET", url: tileUrl() });
-    expect(new Uint8Array(res.rawPayload)).toEqual(png(5));
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(5, BIG));
     expect(res.headers["cache-control"]).toBe(MAX_AGE);
     expect(calls()).toBe(0); // scanned tile, confirmed day: served with zero upstream traffic
     await app.close();
@@ -1510,7 +1543,7 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
   it("the sentinel dotfile can never become a cacheable id: no route serves it", async () => {
     const dir = await tmpDir();
     const { fetchImpl } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(5) }));
-    const cache = makeCache({ dir, fetchImpl });
+    const cache = makeCache({ dir, fetchImpl, now: () => Date.UTC(2026, 11, 7, 12) }); // clock ≥ fixtures (today gate)
     await cache.init();
     const app = await serve(cache);
     await app.inject({ method: "GET", url: confirmUrl() });
@@ -1523,5 +1556,225 @@ describe("GET /tiles/confirm — confirmed days skip young-date revalidation", (
       const res = await app.inject({ method: "GET", url });
       expect([url, [400, 404].includes(res.statusCode)]).toEqual([url, true]);
     }
+    await app.close();
+  });
+});
+
+// Intra-day slices (2026-12-08): GIBS publishes TODAY throughout the UTC day,
+// and NASA's all-black placeholder plus the early-slice composites arrive as
+// perfectly normal 200 image responses — measured through this very server:
+// the all-black composite is exactly 1665 B (pure and dithered variants),
+// today's growing z0 slices measured 1834/2041 B, and every real composite
+// measured is ≥ 5.9 kB (11.5–22 kB on 2026-12-07). Cached, those bytes are
+// black forever; refused, the placeholder→real transition self-heals on the
+// next request no matter what the confirmation state says. Companions: today
+// is never probe-CONFIRMED (it is still growing), and GET /tiles/refresh/
+// <source>/<date> drops a day from the cache so the user's Update button can
+// fetch the newest slices.
+describe("intra-day slices — placeholder bytes never cached, refresh re-fetches", () => {
+  const TODAY = "2026-12-08";
+  const YESTERDAY = "2026-12-07";
+  const DAY_START = Date.UTC(2026, 11, 8, 12); // the injected clock's UTC day
+  const PLACEHOLDER = new Uint8Array(1665).fill(0x40);
+  const placeholderRes = (): StubRes => ({ ok: true, contentType: "image/jpeg", body: PLACEHOLDER });
+  const realRes = (seed: number): StubRes => ({ ok: true, contentType: "image/jpeg", body: png(seed, BIG) });
+  const tileAt = (product: string, d: string, y = 0) => `/tiles/${product}/${d}/1/0/${y}.jpg`;
+
+  function makeDated(dir: string, responder: (url: string) => StubRes) {
+    const logs: string[] = [];
+    const { fetchImpl, urls } = upstream(responder);
+    const cache = createTileCache({
+      sources: defaultSources("test-key"),
+      dir,
+      fetchImpl,
+      now: () => DAY_START,
+      log: (m) => void logs.push(m),
+    });
+    return { cache, urls, logs };
+  }
+
+  it("serves a placeholder-sized dated response 200 with no-store and stores nothing — the next request hits upstream again", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => placeholderRes());
+    await f.cache.init();
+    const app = await serve(f.cache);
+    const a = await app.inject({ method: "GET", url: tileAt("gibs-aqua", TODAY) });
+    expect(a.statusCode).toBe(200);
+    expect(new Uint8Array(a.rawPayload)).toEqual(PLACEHOLDER);
+    expect(a.headers["cache-control"]).toBe("no-store"); // never any cache
+    expect(await existsFile(join(dir, "gibs-aqua", TODAY, "1", "0", "0.jpg"))).toBe(false);
+    expect(f.cache.status()).toMatchObject({ files: 0, bytes: 0, placeholdersRefused: 1 });
+    const b = await app.inject({ method: "GET", url: tileAt("gibs-aqua", TODAY) });
+    expect(new Uint8Array(b.rawPayload)).toEqual(PLACEHOLDER); // the viewer still sees the pass-through
+    expect(f.urls).toHaveLength(2); // never stored → always re-asked, so slices arrive the moment they do
+    expect(f.cache.status().placeholdersRefused).toBe(2);
+    await app.close();
+  });
+
+  it("logs the refusal once per (source, date), not once per tile", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => placeholderRes());
+    await f.cache.init();
+    const app = await serve(f.cache);
+    for (const url of [tileAt("gibs-aqua", TODAY), tileAt("gibs-aqua", TODAY, 1), tileAt("gibs-aqua", YESTERDAY)]) {
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(200);
+    }
+    const lines = f.logs.filter((m) => m.includes("placeholder"));
+    expect(lines).toHaveLength(2); // one per pair, re-fetches stay quiet
+    expect(lines.join("\n")).toContain(TODAY);
+    expect(lines.join("\n")).toContain("slices arrive later");
+    await app.close();
+  });
+
+  it("undated sources still store small bytes — the placeholder rule is dated-only", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, (url) => ({
+      ok: true,
+      contentType: url.endsWith(".jpg") ? "image/jpeg" : "image/png",
+      body: png(1), // 40 B: placeholder-sized for a dated source, ordinary for these
+    }));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/carto/1/0/0.png" })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/tiles/cloudless/1/0/0.jpg" })).statusCode).toBe(200);
+    expect(await existsFile(join(dir, "carto", "static", "1", "0", "0.png"))).toBe(true);
+    expect(await existsFile(join(dir, "cloudless", "static", "1", "0", "0.jpg"))).toBe(true);
+    expect(f.cache.status()).toMatchObject({ files: 2, placeholdersRefused: 0 });
+    await app.close();
+  });
+
+  it("real-sized dated bodies store normally — the refusal never fires above the threshold", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => realRes(5));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    const res = await app.inject({ method: "GET", url: tileAt("gibs-aqua", TODAY) });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-cache"); // young: revalidate, but stored
+    expect(f.cache.status()).toMatchObject({ files: 1, placeholdersRefused: 0 });
+    await app.inject({ method: "GET", url: tileAt("gibs-aqua", TODAY) });
+    expect(f.urls).toHaveLength(1);
+    await app.close();
+  });
+
+  it("init purges placeholder-sized files from dated dirs — confirmed dirs included, sentinels spared", async () => {
+    const dir = await tmpDir();
+    await mkdir(join(dir, "gibs", YESTERDAY, "1", "0"), { recursive: true });
+    await writeFile(join(dir, "gibs", YESTERDAY, "1", "0", "0.jpg"), PLACEHOLDER); // frozen black: gone
+    await writeFile(join(dir, "gibs", YESTERDAY, "1", "0", "1.jpg"), png(5, 6000)); // real: kept
+    await writeFile(join(dir, "gibs", YESTERDAY, ".confirmed"), Buffer.alloc(0)); // survives its purge
+    await mkdir(join(dir, "gibs", "2026-12-06", "0", "0"), { recursive: true });
+    await writeFile(join(dir, "gibs", "2026-12-06", "0", "0", "0.jpg"), PLACEHOLDER);
+    await mkdir(join(dir, "carto", "static", "1", "0"), { recursive: true });
+    await writeFile(join(dir, "carto", "static", "1", "0", "0.png"), png(1)); // small but undated: kept
+    const f = makeDated(dir, () => realRes(7));
+    await f.cache.init();
+    expect(await existsFile(join(dir, "gibs", YESTERDAY, "1", "0", "0.jpg"))).toBe(false);
+    expect(await existsFile(join(dir, "gibs", "2026-12-06", "0", "0", "0.jpg"))).toBe(false);
+    expect(await existsFile(join(dir, "gibs", YESTERDAY, ".confirmed"))).toBe(true);
+    expect(f.cache.status()).toMatchObject({
+      files: 2, // the 6000 B tile + the carto png
+      bytes: 6000 + 40,
+      confirmedDates: 1,
+      placeholdersPurged: 2,
+    });
+    // The purged tile is a miss again — refetched, and this time it caches.
+    const app = await serve(f.cache);
+    const res = await app.inject({ method: "GET", url: tileAt("gibs", YESTERDAY) });
+    expect(new Uint8Array(res.rawPayload)).toEqual(png(7, BIG));
+    expect(f.urls).toHaveLength(1);
+    await app.close();
+  });
+
+  it("confirms yesterday but refuses today with 200 {confirmed:false, reason:'today'} — no sentinel ever written", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => realRes(5));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    for (const url of [`/tiles/confirm/gibs-aqua/${TODAY}`, `/tiles/confirm/gibs-aqua/${TODAY}`]) {
+      const res = await app.inject({ method: "GET", url }); // idempotent-friendly 200
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ confirmed: false, reason: "today" });
+    }
+    expect(await existsFile(join(dir, "gibs-aqua", TODAY))).toBe(false); // not even the dir
+    expect(f.cache.status().confirmedDates).toBe(0);
+    const ok = await app.inject({ method: "GET", url: `/tiles/confirm/gibs-aqua/${YESTERDAY}` });
+    expect(ok.json()).toEqual({ confirmed: true });
+    expect((await stat(join(dir, "gibs-aqua", YESTERDAY, ".confirmed"))).size).toBe(0);
+    expect(f.cache.status().confirmedDates).toBe(1);
+    await app.close();
+  });
+
+  it("the today gate runs after source and date validation, like confirm always has", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => realRes(5));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    const matrix: [string, number][] = [
+      [`/tiles/confirm/nosuch/${TODAY}`, 404], // unknown source beats the today gate
+      [`/tiles/confirm/carto/${TODAY}`, 404], // and so does not-dated
+      [`/tiles/confirm/gibs/2027-02-30`, 400], // regex-shaped future garbage is still a 400
+      [`/tiles/confirm/gibs/2026-2-5`, 400],
+      [`/tiles/confirm/gibs/2027-01-15`, 200], // a future valid day is refused as "today"
+    ];
+    for (const [url, code] of matrix) {
+      const res = await app.inject({ method: "GET", url });
+      expect([url, res.statusCode]).toEqual([url, code]);
+    }
+    const future = await app.inject({ method: "GET", url: `/tiles/confirm/gibs/2027-01-15` });
+    expect(future.json()).toEqual({ confirmed: false, reason: "today" });
+    await app.close();
+  });
+
+  it("refresh drops exactly its (source, date): index, disk, writtenAt and confirmation — the next tile re-fetches", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => realRes(5));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    for (const url of [tileAt("gibs", YESTERDAY), tileAt("gibs", YESTERDAY, 1), tileAt("gibs", "2026-12-06")]) {
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(200);
+    }
+    expect((await app.inject({ method: "GET", url: `/tiles/confirm/gibs/${YESTERDAY}` })).statusCode).toBe(200);
+    expect(f.cache.status()).toMatchObject({ files: 3, confirmedDates: 1 });
+
+    const res = await app.inject({ method: "GET", url: `/tiles/refresh/gibs/${YESTERDAY}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ dropped: 2 }); // the two index entries for that pair
+    expect(f.cache.status()).toMatchObject({ files: 1, confirmedDates: 0 });
+    expect(await existsFile(join(dir, "gibs", YESTERDAY))).toBe(false); // dir (with sentinel) gone
+    expect(await existsFile(join(dir, "gibs", "2026-12-06", "1", "0", "0.jpg"))).toBe(true); // other day intact
+
+    const staleHit = await app.inject({ method: "GET", url: tileAt("gibs", YESTERDAY) });
+    expect(staleHit.statusCode).toBe(200);
+    expect(f.urls).toHaveLength(4); // dropped ⇒ the next view re-fetches the newest slices
+    await app.inject({ method: "GET", url: tileAt("gibs", "2026-12-06") });
+    expect(f.urls).toHaveLength(4); // intact day served from disk
+    await app.close();
+  });
+
+  it("refresh validation mirrors confirm, and today is refreshable — that is the Update button's whole point", async () => {
+    const dir = await tmpDir();
+    const f = makeDated(dir, () => realRes(5));
+    await f.cache.init();
+    const app = await serve(f.cache);
+    expect((await app.inject({ method: "GET", url: tileAt("gibs", YESTERDAY) })).statusCode).toBe(200);
+    const matrix: [string, number][] = [
+      ["/tiles/refresh/nosuch/2026-12-07", 404],
+      ["/tiles/refresh/carto/2026-12-07", 404], // not dated: nothing to refresh
+      ["/tiles/refresh/cloudless/2026-12-07", 404],
+      ["/tiles/refresh/gibs/not-a-date", 400],
+      ["/tiles/refresh/gibs/2026-02-30", 400],
+      ["/tiles/refresh/gibs/2026-2-5", 400],
+      [`/tiles/refresh/gibs-aqua/${TODAY}`, 200], // nothing cached for the pair: dropped 0
+    ];
+    for (const [url, code] of matrix) {
+      const res = await app.inject({ method: "GET", url });
+      expect([url, res.statusCode]).toEqual([url, code]);
+    }
+    const nasty = await app.inject({ method: "GET", url: "/tiles/refresh/gibs/..%2F..%2Fetc" });
+    expect([400, 404]).toContain(nasty.statusCode); // traversal never reaches disk
+    expect((await app.inject({ method: "GET", url: `/tiles/refresh/gibs-aqua/${TODAY}` })).json()).toEqual({ dropped: 0 });
+    expect(await existsFile(join(dir, "gibs", YESTERDAY, "1", "0", "0.jpg"))).toBe(true); // a rejected refresh touches nothing
+    await app.close();
   });
 });

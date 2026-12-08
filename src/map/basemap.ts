@@ -225,12 +225,15 @@ export function makeCachedSatProbe(
       }
     }
     const state = await probeSatelliteDate(product, date, fetchImpl, darkness);
-    if (state === "real") {
+    if (state === "real" && date < todayIso(new Date(now()))) {
       // Confirmed pair (2026-12-07, data savings): certify this (product,
       // date) to the server so tiles stop revalidating a day the strict
       // probe just proved fully published (GET /tiles/confirm — see
       // server/tilecache.ts). Fire-and-forget, errors swallowed: the probe
       // verdict is what the caller needs; the ping is only an optimization.
+      // 2026-12-08 symmetry: today is never certified — it keeps receiving
+      // slices all UTC day (the server refuses it too), and its verdict is
+      // a snapshot the TTL, the watchdog and the Update button keep fresh.
       try {
         void fetchImpl(`/tiles/confirm/${product}/${date}`).catch(() => {});
       } catch {

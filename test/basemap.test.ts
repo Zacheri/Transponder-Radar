@@ -256,7 +256,10 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
       calls++;
       return realFetch(input);
     }) as unknown as typeof fetch;
-    let t = 1_000;
+    // The today gate (2026-12-08) reads this clock: the probed dates must be
+    // finished days, so the clock starts two days past them (TTL math below
+    // only ever uses the offset, not the epoch).
+    let t = Date.parse("2026-11-05T00:00:00Z");
     const session = recordingStorage();
     const probe = makeCachedSatProbe(session, () => t);
     expect(await probe("gibs", "2026-11-02", counting)).toBe("real");
@@ -1304,7 +1307,7 @@ describe("makeCachedSatProbe — a produced real verdict certifies the pair to t
   }
 
   it("fires once per fresh real verdict; the cache replay certifies nothing", async () => {
-    let t = 1_000;
+    let t = Date.parse("2026-11-05T00:00:00Z"); // today gate: 2026-11-02 is a finished day
     const { fetchImpl, confirms } = spyFetch("real");
     const probe = makeCachedSatProbe(recordingStorage(), () => t);
     expect(await probe("gibs", "2026-11-02", fetchImpl)).toBe("real");
@@ -1345,5 +1348,64 @@ describe("makeCachedSatProbe — a produced real verdict certifies the pair to t
     const { fetchImpl, confirms } = spyFetch("real");
     expect(await makeCachedSatProbe(undefined)("gibs", "2026-11-02", fetchImpl)).toBe("real");
     expect(confirms).toEqual(["/tiles/confirm/gibs/2026-11-02"]);
+  });
+});
+
+// Confirmation is for FINISHED days (2026-12-08): today keeps receiving GIBS
+// slices all day, so certifying it "fully published" would be a lie and would
+// freeze the young-day revalidation the server just gained (the server also
+// refuses today — GET /tiles/confirm). Client symmetry: no ping for today's
+// date; the strict verdict itself is unchanged. The gate rides the probe's
+// own injected `now` — the same clock that times its TTLs.
+describe("makeCachedSatProbe — a real verdict for today certifies nothing", () => {
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => body ?? new ArrayBuffer(0) }) as unknown as Response;
+
+  // Spy fetch answering every probe tile real (bodies unique per URL — the
+  // probe rule reads identical bytes as uniform) and recording confirm pings.
+  function spyFetch() {
+    const confirms: string[] = [];
+    const fetchImpl = (async (input: unknown) => {
+      const u = String(input);
+      if (u.startsWith("/tiles/confirm/")) {
+        confirms.push(u);
+        return { ok: true, status: 200 } as unknown as Response;
+      }
+      return tileRes(200, new Uint8Array([...u].map((c) => c.charCodeAt(0))).buffer);
+    }) as unknown as typeof fetch;
+    return { fetchImpl, confirms };
+  }
+
+  it("today's real verdict returns without a ping; yesterday's still pings", async () => {
+    const { fetchImpl, confirms } = spyFetch();
+    const probe = makeCachedSatProbe(recordingStorage(), () => Date.parse("2026-12-08T09:00:00Z"));
+    expect(await probe("gibs-aqua", "2026-12-08", fetchImpl)).toBe("real");
+    expect(confirms).toEqual([]);
+    // A different key forces a fresh probe of the finished day (a same-key
+    // replay certifies nothing, by existing design).
+    expect(await probe("gibs-aqua", "2026-12-07", fetchImpl)).toBe("real");
+    expect(confirms).toEqual(["/tiles/confirm/gibs-aqua/2026-12-07"]);
+  });
+
+  it("today's verdict still caches like any other (the Update button clears it; the watchdog backstops)", async () => {
+    const { fetchImpl } = spyFetch();
+    const session = recordingStorage();
+    const probe = makeCachedSatProbe(session, () => Date.parse("2026-12-08T09:00:00Z"));
+    expect(await probe("gibs-aqua", "2026-12-08", fetchImpl)).toBe("real");
+    const raw = session.map.get("radar.satProbe.gibs-aqua:2026-12-08");
+    expect(raw).toBeDefined();
+    expect(JSON.parse(raw!).state).toBe("real");
+  });
+
+  it("the gate is the injected clock, not a wall-clock date", async () => {
+    // Same date on both sides: pinged when it is finished, refused on its day.
+    const a = spyFetch();
+    const past = makeCachedSatProbe(recordingStorage(), () => Date.parse("2026-03-05T12:00:00Z"));
+    expect(await past("gibs", "2026-03-04", a.fetchImpl)).toBe("real");
+    expect(a.confirms).toEqual(["/tiles/confirm/gibs/2026-03-04"]);
+    const b = spyFetch();
+    const present = makeCachedSatProbe(recordingStorage(), () => Date.parse("2026-03-04T12:00:00Z"));
+    expect(await present("gibs", "2026-03-04", b.fetchImpl)).toBe("real");
+    expect(b.confirms).toEqual([]);
   });
 });

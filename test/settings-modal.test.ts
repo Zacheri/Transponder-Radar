@@ -219,6 +219,7 @@ function setup(
     onBasemapChange: vi.fn(),
     satelliteDateInitial: mapDisplay.date ?? "2026-11-28",
     onSatelliteDate: vi.fn(),
+    updateImagery: vi.fn(),
     blendInitial: mapDisplay.blend ?? 100,
     onBlend: vi.fn(),
     ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
@@ -308,6 +309,13 @@ function setup(
       must(
         find(root, (el) => el.tag === "button" && el.textContent.startsWith("Use ")),
         "use-day button",
+      ),
+    // Intra-day slices (2026-12-08): "Update imagery" on the date row —
+    // main fetches the newest slices through GET /tiles/refresh.
+    updateBtn: () =>
+      must(
+        find(root, (el) => el.tag === "button" && el.textContent === "Update imagery"),
+        "update-imagery button",
       ),
     blendSlider: () => byAria("Satellite blend", "input"),
     air3dCb: () => byAria("3D altitude view", "input"),
@@ -952,6 +960,55 @@ describe("settings Map display group", () => {
       expect(disabled(el)).toBe(false);
       expect(attr(el, "aria-disabled")).toBe("false");
     }
+  });
+
+  // Intra-day slices (2026-12-08): GIBS publishes today through the UTC day,
+  // so the row carries an Update button (main fetches /tiles/refresh, clears
+  // the probe cache and rebuilds the source) and honest copy while the
+  // effective date is today.
+  it("an Update imagery button on the date row calls the seam once per click", () => {
+    const { opts, updateBtn } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const btn = updateBtn();
+    expect(disabled(btn)).toBe(false);
+    btn.fire("click");
+    expect(opts.updateImagery).toHaveBeenCalledTimes(1);
+    btn.fire("click");
+    expect(opts.updateImagery).toHaveBeenCalledTimes(2);
+  });
+
+  it("Update imagery rides the date row's enable posture (gibs only)", () => {
+    const { updateBtn, basemapSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "carto" });
+    expect(disabled(updateBtn())).toBe(true);
+    expect(attr(updateBtn(), "aria-disabled")).toBe("true");
+    basemapSel().value = "gibs";
+    basemapSel().fire("change");
+    expect(disabled(updateBtn())).toBe(false);
+    expect(attr(updateBtn(), "aria-disabled")).toBe("false");
+  });
+
+  it("a today date row says the imagery fills in through the day", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const { dateLabel, updateBtn } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", date: today });
+    expect(dateLabel().textContent).toBe("Satellite date (fills in through the day)");
+    expect(String((dateLabel() as unknown as { title?: string }).title ?? "")).toContain(
+      "grows as satellite passes arrive",
+    );
+    expect(disabled(updateBtn())).toBe(false);
+  });
+
+  it("the today note yields to a real hint and returns when the hint clears", () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const { ui, dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", date: today });
+    ui.setSatelliteDateHint({ kind: "no-data" });
+    expect(dateLabel().textContent).toBe("Satellite date (no satellite imagery available yet)");
+    ui.setSatelliteDateHint({ kind: "none" });
+    expect(dateLabel().textContent).toBe("Satellite date (fills in through the day)");
+  });
+
+  it("a past date row stays plain — the note is today-only", () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const { dateLabel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs", date: yesterday });
+    expect(dateLabel().textContent).toBe("Satellite date");
   });
 
   // Fix wave 2026-12-05 — the date row renders the boot heal's verdict:

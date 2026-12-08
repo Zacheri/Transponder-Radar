@@ -115,7 +115,8 @@ commit it; delete it to reset all cached data.
   published days, measured live) is what certifies a (product, date) fully
   published. When `makeCachedSatProbe` PRODUCES a `real` verdict (not a cache
   replay) it pings `GET /tiles/confirm/<product>/<date>` (fire-and-forget,
-  errors swallowed — the verdict is what matters). The server records the pair
+  errors swallowed — the verdict is what matters; never for today's date —
+  the intra-day rule at the end of this paragraph). The server records the pair
   in memory + as a 0-byte `.confirmed` sentinel inside the dated dir:
   idempotent, and the sentinel is the ONLY byte that route can ever write
   (source must be a cacheDates source else 404; date strict DATE_RE + realDate
@@ -127,6 +128,39 @@ commit it; delete it to reset all cached data.
   never indexes them: the dotfile is invisible to YFILE_RE (LRU can't count
   it) and unaddressable by every tile route (segments pass COORD_RE/DATE_RE).
   `status()` gains `confirmedDates` (no client consumer yet).
+  **Intra-day slices — confirm is for FINISHED days and placeholder bytes
+  are never cached (2026-12-08)**: GIBS publishes TODAY throughout the UTC
+  day (every satellite pass adds slices) and yesterday's composite keeps
+  finalizing for hours, so `GET /tiles/confirm` REFUSES `date >= today's UTC
+  day` (server's own clock) with 200 `{confirmed:false, reason:"today"}`
+  (idempotent-friendly; source/date validation still runs first) — client
+  symmetry: `makeCachedSatProbe` never pings for today's date (same strict
+  verdict, just uncertified). And NASA's all-black placeholder IS a normal
+  200 image: both variants (pure + dithered) measure exactly 1665 B, and a
+  growing day's early slices measured 1834–2041 B at z0, while the smallest
+  REAL composite ever measured is 5904 B (real z0 11.5–22 kB; a 2711 B dark
+  land z4 confirms the cap) — so a dated-source body ≤ **2048 B**
+  (`PLACEHOLDER_MAX_BYTES`) is served pass-through with `no-store` and is
+  never stored/indexed/`writtenAt`'d, confirmed state included: the
+  placeholder→real transition self-heals on the next request whenever the
+  slices land. `status().placeholdersRefused` counts refusals; one
+  `slices arrive later` log line per (source,date). The init scan also
+  **purges** ≤ 2048 B tile files out of dated dirs (pre-rule black residue —
+  confirmed dirs included; the z/x walk can never reach the `.confirmed`
+  sentinel one level up; `status().placeholdersPurged`). The intra-day
+  staleness answer: `GET /tiles/refresh/<source>/<date>` (validation mirrors
+  confirm; TODAY is refreshable — that is the point) drops that day's index
+  entries + dated dir + writtenAt ages + confirmation (memory + sentinel)
+  and answers `{dropped:N}`; no other date is touched. The Settings Map
+  tab's date row carries **"Update imagery"** (enabled with the row on gibs
+  choices only; a rejected fetch — offline — flashes it disabled for 2 s
+  and does nothing else): `main.updateImagery` runs the GET refresh for the
+  effective (product,date), removes the `radar.satProbe.<product>:<date>`
+  session entries, REBUILDS the source through the sanctioned `applyBasemap`
+  path (setTiles stays banned) and re-applies the current hint. Honest copy:
+  while the effective date is TODAY and no other hint applies, the date row
+  reads "Satellite date (fills in through the day)" — placeholder/no-data/
+  switched kinds win over it (`syncDateLabel` precedence, today-note last).
 - Keyless/invalid requests return the **"API KEY REQUIRED" placeholder as a
   normal 200 `image/png`** — HTTP status cannot detect failure. The placeholder
   is byte-identical at every coordinate; real tiles differ. `GET /tiles/probe`

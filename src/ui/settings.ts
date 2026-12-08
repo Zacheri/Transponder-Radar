@@ -46,6 +46,11 @@ const DATE_LABEL_SWITCHED_HINT =
   "This day is published later; the newest real imagery is shown automatically.";
 const DATE_LABEL_NO_DATA_HINT =
   "No satellite imagery is published for any recent day — check back later.";
+// Intra-day slices (2026-12-08): the effective date is TODAY — honest copy
+// while it grows (the hint kinds win over this note; see syncDateLabel).
+const DATE_LABEL_TODAY = "Satellite date (fills in through the day)";
+const DATE_LABEL_TODAY_HINT =
+  "Today's imagery grows as satellite passes arrive — use Update imagery to fetch the newest slices.";
 
 // Tabbed dialog: every control lives in exactly one pane (panes are
 // display:none, never lazy-created, so refs — and setStats pushes — stay
@@ -199,6 +204,11 @@ export function createSettings(
     onBasemapChange: (choice: BasemapChoice) => void;
     satelliteDateInitial: string; // ISO YYYY-MM-DD (already normalized)
     onSatelliteDate: (iso: string) => void;
+    // "Update imagery" on the date row (intra-day slices, 2026-12-08): main
+    // fetches GET /tiles/refresh/<product>/<date>, clears that pair's probe
+    // cache and rebuilds the satellite source through the sanctioned path.
+    // A rejection (offline) only costs the button a brief disabled flash.
+    updateImagery: () => Promise<void>;
     blendInitial: number; // 0–100
     onBlend: (blend: number) => void;
     // Satellite blend (0–100): the slider is live only while a satellite
@@ -591,6 +601,19 @@ export function createSettings(
   const prevBtn = dayBtn("Previous day", "←", () => commitDate(shiftIsoDate(committedDate, -1)));
   const nextBtn = dayBtn("Next day", "→", () => commitDate(shiftIsoDate(committedDate, 1)));
   const todayBtn = dayBtn("Today", "Today", () => commitDate(todayIso()));
+  // Intra-day slices (2026-12-08): fetch the newest slices for the effective
+  // (product, date) — main drops the server's cached day (GET /tiles/refresh),
+  // clears the probe cache and rebuilds the source. Offline-quiet: a
+  // rejected seam flashes the button disabled for 2 s, then the date row's
+  // own enable posture is recomputed. No toast, no crash.
+  const updateBtn = dayBtn("Update satellite imagery", "Update imagery", () => {
+    void Promise.resolve(opts.updateImagery()).catch(() => {
+      updateBtn.disabled = true;
+      updateBtn.setAttribute("aria-disabled", "true");
+      setTimeout(() => syncSatelliteRows(), 2000);
+    });
+  });
+  updateBtn.title = "Fetch the newest slices for the shown day — today fills in as satellite passes arrive.";
   // One-click exit from a placeholder day (fix wave 2026-12-05): commits the
   // newest real day through the same seam as the arrows — main persists it
   // as an explicit pick (marker cleared, wish cleared).
@@ -608,6 +631,10 @@ export function createSettings(
     } else if (dateHint.kind === "no-data") {
       dateLabel.textContent = DATE_LABEL_NO_DATA;
       dateLabel.title = DATE_LABEL_NO_DATA_HINT;
+    } else if (committedDate === todayIso()) {
+      // Hint kinds win: the today note only renders on an otherwise-clean row.
+      dateLabel.textContent = DATE_LABEL_TODAY;
+      dateLabel.title = DATE_LABEL_TODAY_HINT;
     } else {
       dateLabel.textContent = DATE_LABEL;
       dateLabel.title = DATE_LABEL_HINT_DEFAULT;
@@ -620,7 +647,7 @@ export function createSettings(
     }
   };
   syncDateLabel();
-  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, useBtn);
+  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn);
 
   const blendRow = document.createElement("div");
   blendRow.className = "settings-row";
@@ -652,7 +679,7 @@ export function createSettings(
   // Date is GIBS-only: the cloudless mosaic is annual, carto has no date.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
-    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, useBtn]) {
+    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn]) {
       ctl.disabled = off;
       ctl.setAttribute("aria-disabled", String(off));
     }
@@ -1148,6 +1175,7 @@ export function createSettings(
   function setSatelliteDate(iso: string): void {
     committedDate = iso;
     dateInput.value = iso;
+    syncDateLabel(); // the today note tracks the date from every seam
   }
 
   // A fresh commit changes the date the boot verdict was about — main turns
