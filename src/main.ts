@@ -57,6 +57,7 @@ import {
 } from "./map/basemap.js";
 import { loadMotion, saveMotion } from "./data/motion-cfg.js";
 import { createTileWatch } from "./data/tilewatch.js";
+import { createSatRecheck } from "./data/sat-recheck.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
@@ -1417,6 +1418,22 @@ map.on("sourcedata", (e) => {
   const ev = e as { sourceId?: unknown; tile?: unknown };
   if (ev.sourceId === SAT_SOURCE_ID && ev.tile !== undefined) tileWatch.success();
 });
+
+// Young-day dark recheck (wave 22): GIBS re-publishes young dates and can
+// regress a day to placeholder-dark stragglers WHILE the page is open —
+// HTTP 200s, so the error watchdog above never fires for it. Every 10 min,
+// if the served date is ≤3 days old, re-run the fresh-probing self-heal;
+// it swaps product/date (applyBasemap) exactly like the watchdog path.
+const satRecheck = createSatRecheck({
+  intervalMs: 600_000,
+  maxAgeDays: 3,
+  active: () => basemapChoice === "gibs" && !document.hidden && !replay.rewound,
+  effectiveDate: () => satelliteDate,
+  today: () => new Date().toISOString().slice(0, 10),
+  check: () => selfHealSatellite(),
+  log: (m) => console.warn(`[radar] ${m}`),
+});
+satRecheck.start();
 
 // aiscast follow tile: push the settled viewport center, 1 s debounce,
 // only while the status says the fill feed is enabled.
