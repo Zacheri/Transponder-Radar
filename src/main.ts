@@ -41,6 +41,7 @@ import {
   saveBasemap,
   saveSatelliteBlend,
   saveSatelliteDate,
+  type BasemapChoice,
   type SatelliteDateHint,
 } from "./data/basemap-cfg.js";
 import {
@@ -82,6 +83,7 @@ import { createTimeline } from "./ui/timeline.js";
 import { DEFAULT_VIEW_SEL, computeViewWindow, parseViewSel } from "./ui/format.js";
 import type { ViewSel } from "./ui/format.js";
 import { createSettings, type SettingsStats } from "./ui/settings.js";
+import { createQuickSettings, type QuickSettingsPatch } from "./ui/quicksettings.js";
 import { createTrafficPanel } from "./ui/traffic.js";
 import { ReplayGate } from "./data/replay.js";
 import { createBrowserTx } from "./data/browser-tx.js";
@@ -203,6 +205,102 @@ let zonesCfg: ZonesCfg =
     auto: DEFAULT_ZONES_AUTO,
   };
 zonesCfg.boostMs = clampZonesBoost(zonesCfg.boostMs);
+// Map-display rows: the settings modal and the quick settings menu drive
+// the SAME setters below — each change does its work once, then mirrorMapRows
+// pushes the field onto both surfaces (the modal applier, registered through
+// onQuickSettingsChange, and quickUi.sync; each is a no-emit display refresh,
+// so neither echo-loops nor double-applies). Persistence and map logic stay
+// exclusively here.
+let applySettingsPatch: ((patch: QuickSettingsPatch) => void) | null = null;
+function mirrorMapRows(patch: QuickSettingsPatch): void {
+  applySettingsPatch?.(patch);
+  quickUi.sync(patch);
+}
+const changeBasemap = (c: BasemapChoice): void => {
+  const prev = basemapChoice;
+  basemapChoice = c;
+  saveBasemap(c, localStorage);
+  if (needsBasemapReload(prev, c)) {
+    location.reload();
+    return;
+  }
+  // c cannot be openfreemap here: needsBasemapReload is true on that side.
+  const raster = c as Exclude<typeof c, "openfreemap">;
+  const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  mirrorMapRows({ basemap: c });
+};
+const commitSatelliteDate = (iso: string): void => {
+  satelliteDate = normalizeSatelliteDate(iso); // corrupt → default (yesterday)
+  saveSatelliteDate(satelliteDate, localStorage);
+  // A settings commit is an explicit pick: provenance marker cleared, so
+  // the boot resolver/heal honor it verbatim forever (fix wave 2026-12-04),
+  // and a boot-heal's remembered wish no longer applies (fix wave 2026-12-05).
+  markSatelliteDateExplicit(localStorage);
+  clearSatelliteDateWanted(localStorage);
+  mirrorMapRows({ satelliteDate });
+  applySatelliteDateHint({ kind: "none" });
+  // The date rides the tile URL: re-apply the source so every tile refetches.
+  if (basemapChoice === "gibs") {
+    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  }
+};
+const changeBlend = (v: number): void => {
+  satelliteBlend = v;
+  saveSatelliteBlend(v, localStorage);
+  setSatelliteBlend(map, v, cartoAvailable);
+  mirrorMapRows({ blend: v });
+};
+const changeMotion = (on: boolean): void => {
+  motionOn = on;
+  saveMotion(on, localStorage);
+  syncMotionTick();
+  // flush, not void refresh(): immediate, and single-flight — an in-flight
+  // refresh that started motion-ON can never land after this OFF rebuild
+  refreshRun.flush();
+  mirrorMapRows({ motion: on });
+};
+const changeAir3d = (on: boolean): void => {
+  saveAir3dEnabled(on, localStorage);
+  applyAir3d(on);
+  mirrorMapRows({ air3d: on });
+};
+const changeAir3dExag = (v: "auto" | number): void => {
+  // The live layer reads this through its getter closure — no re-apply.
+  air3dExag = v;
+  saveAir3dExag(v, localStorage);
+  // With motion off and the feeds quiet no frame may be coming: nudge one
+  // so the exaggeration change lands while the map otherwise sits still.
+  map.triggerRepaint();
+  mirrorMapRows({ air3dExag: v });
+};
+// "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
+// (product, date) from scratch — the server drops its cached day, we drop
+// our probe verdicts for that pair, and the source rebuilds through the
+// sanctioned path (fresh tile cache; setTiles stays banned). Today is the
+// point: GIBS adds slices all UTC day. A rejection rides to the date row's
+// quiet offline flash on either surface; nothing else acts on it.
+const updateImagery = async (): Promise<void> => {
+  const res = await fetch(`/tiles/refresh/${satelliteProduct}/${satelliteDate}`);
+  if (!res.ok) throw new Error(`tile refresh ${res.status}`);
+  try {
+    // Drop this pair's cached probe verdicts so the first post-refresh
+    // boot/heal re-probes (sessionStorage, not StorageLike: key iteration).
+    const raw = window.sessionStorage;
+    const prefix = `radar.satProbe.${satelliteProduct}:${satelliteDate}`;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      const key = raw.key(i);
+      if (key?.startsWith(prefix)) raw.removeItem(key);
+    }
+  } catch {
+    /* blocked storage: the TTL and the watchdog already bound staleness */
+  }
+  const raster = map.getStyle()?.layers.some((l) => l.id === SAT_LAYER_ID) ? "gibs" : "carto";
+  const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  applySatelliteDateHint(satelliteDateHint); // refresh re-applies the row state
+};
 const settingsUi = createSettings(document.getElementById("app") as HTMLElement, {
   update: (p) => socket?.sendSettingsUpdate(p),
   removePin: (id) => socket?.sendPinRemove(id),
@@ -212,28 +310,11 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   },
   clearHome: () => socket?.sendSettingsUpdate({ homeRegion: null }),
   motionOn,
-  setMotion: (on) => {
-    motionOn = on;
-    saveMotion(on, localStorage);
-    syncMotionTick();
-    // flush, not void refresh(): immediate, and single-flight — an in-flight
-    // refresh that started motion-ON can never land after this OFF rebuild
-    refreshRun.flush();
-  },
+  setMotion: changeMotion,
   air3dOn,
-  setAir3d: (on) => {
-    saveAir3dEnabled(on, localStorage);
-    applyAir3d(on);
-  },
+  setAir3d: changeAir3d,
   air3dExag,
-  setAir3dExag: (v) => {
-    // The live layer reads this through its getter closure — no re-apply.
-    air3dExag = v;
-    saveAir3dExag(v, localStorage);
-    // With motion off and the feeds quiet no frame may be coming: nudge one
-    // so the exaggeration change lands while the map otherwise sits still.
-    map.triggerRepaint();
-  },
+  setAir3dExag: changeAir3dExag,
   globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
   removeRegion: (id) => {
@@ -256,86 +337,50 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
     refreshZonesSend();
   },
   kindColor: (k) => iconColorFor(k),
-  // Map display (spec 2026-11-30 §C). Refresh path: applyBasemap removes and
-  // re-adds the raster source/layers anchored at the bottom of the overlay
-  // chain (flight-trail first) — no full setStyle (repo rule); maplibre
-  // re-refs the local tile URLs on the swap. openfreemap needs a reload on
-  // EITHER side of the change: its vector base is not a layer applyBasemap
-  // can strip, and switching away would otherwise leave it lingering.
-  // Effective blend (spec §F4): without carto there is no stack, so a stored
-  // blend < 100 is clamped to 100 at the apply seam, matching the drawer's
-  // locked readout.
+  // Map display (spec 2026-11-30 §C): the rows only edit — every change goes
+  // through the shared setters above (changeBasemap keeps the reload dance
+  // and the §F4 effective-blend clamp; commitSatelliteDate owns the explicit
+  // -pick provenance and the tile-URL re-apply).
   basemapInitial: basemapChoice,
-  onBasemapChange: (c) => {
-    const prev = basemapChoice;
-    basemapChoice = c;
-    saveBasemap(c, localStorage);
-    if (needsBasemapReload(prev, c)) {
-      location.reload();
-      return;
-    }
-    // c cannot be openfreemap here: needsBasemapReload is true on that side.
-    const raster = c as Exclude<typeof c, "openfreemap">;
-    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-    applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
-  },
+  onBasemapChange: changeBasemap,
   satelliteDateInitial: satelliteDate,
-  onSatelliteDate: (iso) => {
-    satelliteDate = normalizeSatelliteDate(iso); // corrupt → default (yesterday)
-    saveSatelliteDate(satelliteDate, localStorage);
-    // A settings commit is an explicit pick: provenance marker cleared, so
-    // the boot resolver/heal honor it verbatim forever (fix wave 2026-12-04),
-    // and a boot-heal's remembered wish no longer applies (fix wave 2026-12-05).
-    markSatelliteDateExplicit(localStorage);
-    clearSatelliteDateWanted(localStorage);
-    // The boot verdict was about the old date; this one is unprobed (the
-    // next boot re-judges).
-    settingsUi.setSatelliteDate(satelliteDate);
-    applySatelliteDateHint({ kind: "none" });
-    // The date rides the tile URL: re-apply the source so every tile refetches.
-    if (basemapChoice === "gibs") {
-      const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-      applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
-    }
-  },
-  // "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
-  // (product, date) from scratch — the server drops its cached day, we drop
-  // our probe verdicts for that pair, and the source rebuilds through the
-  // sanctioned path (fresh tile cache; setTiles stays banned). Today is the
-  // point: GIBS adds slices all UTC day. A rejection rides to the settings
-  // button's quiet offline flash; nothing else acts on it.
-  updateImagery: async () => {
-    const res = await fetch(`/tiles/refresh/${satelliteProduct}/${satelliteDate}`);
-    if (!res.ok) throw new Error(`tile refresh ${res.status}`);
-    try {
-      // Drop this pair's cached probe verdicts so the first post-refresh
-      // boot/heal re-probes (sessionStorage, not StorageLike: key iteration).
-      const raw = window.sessionStorage;
-      const prefix = `radar.satProbe.${satelliteProduct}:${satelliteDate}`;
-      for (let i = raw.length - 1; i >= 0; i--) {
-        const key = raw.key(i);
-        if (key?.startsWith(prefix)) raw.removeItem(key);
-      }
-    } catch {
-      /* blocked storage: the TTL and the watchdog already bound staleness */
-    }
-    const raster = map.getStyle()?.layers.some((l) => l.id === SAT_LAYER_ID) ? "gibs" : "carto";
-    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-    applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
-    settingsUi.setSatelliteDateHint(satelliteDateHint); // refresh re-applies the row state
-  },
+  onSatelliteDate: commitSatelliteDate,
+  updateImagery,
   blendInitial: satelliteBlend,
   satelliteDateHint: boot.satelliteDateHint,
-  onBlend: (v) => {
-    satelliteBlend = v;
-    saveSatelliteBlend(v, localStorage);
-    setSatelliteBlend(map, v, cartoAvailable);
-  },
+  onBlend: changeBlend,
   cartoAvailable,
   // Gear aria-pressed mirrors the modal (gear click, Escape, scrim, ×).
   onVisibility: (open) => mapControls.setSettingsOpen(open),
+  // Quick settings menu: capture the modal's mirror applier; main
+  // invokes it from mirrorMapRows on every quick-menu row change.
+  onQuickSettingsChange: (apply) => {
+    applySettingsPatch = apply;
+  },
 });
 settingsUi.setRegions(regions);
+
+// Quick settings menu: the top-left dropdown of the Map-display rows
+// (where the pre-modal filters drawer drew). Same setters as the modal rows,
+// boot values from the same main-owned state.
+const quickUi = createQuickSettings(document.getElementById("app") as HTMLElement, {
+  basemapInitial: basemapChoice,
+  satelliteDateInitial: satelliteDate,
+  satelliteDateHint: boot.satelliteDateHint,
+  blendInitial: satelliteBlend,
+  motionOn,
+  air3dOn,
+  air3dExag,
+  globeInitial: isGlobeProjection(),
+  cartoAvailable,
+  updateImagery,
+  onBasemapChange: changeBasemap,
+  onSatelliteDate: commitSatelliteDate,
+  onBlend: changeBlend,
+  onMotion: changeMotion,
+  onAir3d: changeAir3d,
+  onAir3dExag: changeAir3dExag,
+});
 
 // Single writer of the hint: settings renders it, the mirror feeds
 // updateImagery's re-apply (never write settingsUi.setSatelliteDateHint
@@ -343,6 +388,7 @@ settingsUi.setRegions(regions);
 const applySatelliteDateHint = (hint: SatelliteDateHint): void => {
   satelliteDateHint = hint;
   settingsUi.setSatelliteDateHint(hint);
+  quickUi.setSatelliteDateHint(hint);
 };
 
 // Both registrars are created once and survive style reloads: each holds
@@ -408,6 +454,7 @@ const air3d = createAir3dWiring({
     // click revives it here.
     air3dOn = false;
     settingsUi.setAir3dChecked(false);
+    quickUi.sync({ air3d: false });
     console.warn("air-3d: render failed — 3D view turned off, flat icons restored");
   },
 });
@@ -892,6 +939,7 @@ function setupStyleLayers(): void {
   // globe gating (a rebuild can land on either projection).
   applyAir3d(air3dOn);
   settingsUi.setGlobe(isGlobeProjection());
+  quickUi.setGlobe(isGlobeProjection());
   if (engine != null && engine.state !== "idle") setPlaybackMode(map, true);
   if (trailId) {
     // Selected craft: re-anchor trail, prediction and dest marker from the
@@ -1206,6 +1254,7 @@ map.on("mouseleave", "craft-icons", () => {
 map.on("projectiontransition", () => {
   applyAir3d(air3dOn);
   settingsUi.setGlobe(isGlobeProjection());
+  quickUi.setGlobe(isGlobeProjection());
 });
 
 // Runtime satellite self-heal (fix wave 2026-12-05): GIBS re-publishes dated
@@ -1272,6 +1321,7 @@ async function selfHealSatellite(): Promise<void> {
       satelliteDate = heal.date;
       satelliteProduct = heal.product;
       settingsUi.setSatelliteDate(satelliteDate);
+      quickUi.setSatelliteDate(satelliteDate);
       applySatelliteDateHint(heal.hint);
       if (served !== heal.date || servedProduct !== heal.product) {
         // Rebuild, do not re-serve: fresh source, fresh tile cache (see the

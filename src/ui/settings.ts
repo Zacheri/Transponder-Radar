@@ -30,27 +30,38 @@ import {
   type RegionKind,
 } from "../data/regions.js";
 import type { Pin } from "../data/ws.js";
+import type { QuickSettingsPatch } from "./quicksettings.js";
 import { formatBytes, formatPinRange } from "./format.js";
 
 const TAB_KEY = "radar.settingsTab";
 const PARK_TEXT = "Park AIS fill tile here";
 const PARK_TEXT_NOKEY = "Needs AISCAST_API_KEY";
-const DATE_LABEL = "Satellite date";
-const DATE_LABEL_NO_IMAGERY = "Satellite date (no imagery for this date)";
-const DATE_LABEL_NO_DATA = "Satellite date (no satellite imagery available yet)";
-const DATE_LABEL_HINT_DEFAULT =
+// Date-row copy (exported: the quick settings menu renders the same rows and
+// must never drift from these labels/hints).
+export const DATE_LABEL = "Satellite date";
+export const DATE_LABEL_NO_IMAGERY = "Satellite date (no imagery for this date)";
+export const DATE_LABEL_NO_DATA = "Satellite date (no satellite imagery available yet)";
+export const DATE_LABEL_HINT_DEFAULT =
   "NASA imagery for the current day fills in through the day — yesterday is the newest complete day.";
-const DATE_LABEL_NO_IMAGERY_HINT =
+export const DATE_LABEL_NO_IMAGERY_HINT =
   "No satellite imagery is published for this date. Pick another date, or reload once NASA publishes it.";
-const DATE_LABEL_SWITCHED_HINT =
+export const DATE_LABEL_SWITCHED_HINT =
   "This day is published later; the newest real imagery is shown automatically.";
-const DATE_LABEL_NO_DATA_HINT =
+export const DATE_LABEL_NO_DATA_HINT =
   "No satellite imagery is published for any recent day — check back later.";
 // Intra-day slices (2026-12-08): the effective date is TODAY — honest copy
 // while it grows (the hint kinds win over this note; see syncDateLabel).
-const DATE_LABEL_TODAY = "Satellite date (fills in through the day)";
-const DATE_LABEL_TODAY_HINT =
+export const DATE_LABEL_TODAY = "Satellite date (fills in through the day)";
+export const DATE_LABEL_TODAY_HINT =
   "Today's imagery grows as satellite passes arrive — use Update imagery to fetch the newest slices.";
+
+// Exported for the quick settings menu (same options, same order).
+export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
+  ["carto", "Dark — CARTO"],
+  ["openfreemap", "Dark — OpenFreeMap"],
+  ["gibs", "Satellite — true color (NASA GIBS)"],
+  ["cloudless", "Satellite — cloudless (Sentinel-2)"],
+];
 
 // Tabbed dialog: every control lives in exactly one pane (panes are
 // display:none, never lazy-created, so refs — and setStats pushes — stay
@@ -224,6 +235,10 @@ export function createSettings(
     // Fires on every open/close (including Escape/scrim), so the gear can
     // keep aria-pressed honest without owning the dialog.
     onVisibility?: (open: boolean) => void;
+    // Quick settings menu: called once at build with this modal's mirror
+    // callback — main invokes it when a quick-menu row changes; the fields
+    // apply here WITHOUT emitting (no echo loop; main owns the single source).
+    onQuickSettingsChange?: (apply: (patch: QuickSettingsPatch) => void) => void;
   },
 ): SettingsApi {
   // Modal chrome: a scrim (click = close) around a centered role=dialog.
@@ -528,12 +543,6 @@ export function createSettings(
   const bmSel = document.createElement("select");
   bmSel.className = "settings-basemap-select";
   bmSel.setAttribute("aria-label", "Basemap");
-  const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
-    ["carto", "Dark — CARTO"],
-    ["openfreemap", "Dark — OpenFreeMap"],
-    ["gibs", "Satellite — true color (NASA GIBS)"],
-    ["cloudless", "Satellite — cloudless (Sentinel-2)"],
-  ];
   for (const [v, label] of BASEMAP_OPTIONS) {
     const o = document.createElement("option");
     o.value = v;
@@ -1198,6 +1207,33 @@ export function createSettings(
     air3dCb.checked = on;
     syncAir3dRows();
   }
+
+  // Quick settings menu: hand main the applier that mirrors quick-menu
+  // row changes into these controls — posture refreshed, nothing emitted.
+  opts.onQuickSettingsChange?.((patch) => {
+    if (patch.basemap !== undefined && isBasemapChoice(patch.basemap) && patch.basemap !== basemap) {
+      basemap = patch.basemap;
+      bmSel.value = basemap;
+      syncSatelliteRows();
+      syncBlendRow();
+    }
+    if (patch.satelliteDate !== undefined) setSatelliteDate(patch.satelliteDate);
+    if (patch.blend !== undefined && !blendLocked) {
+      blendInput.value = String(patch.blend);
+      blendVal.textContent = `${patch.blend} %`;
+    }
+    if (patch.air3d !== undefined) air3dCb.checked = patch.air3d;
+    if (patch.air3dExag !== undefined) {
+      exagAutoCb.checked = patch.air3dExag === "auto";
+      if (typeof patch.air3dExag === "number") {
+        exagInput.value = String(patch.air3dExag);
+        exagVal.textContent = `${patch.air3dExag} ×`;
+      }
+    }
+    if (patch.motion !== undefined) motionInput.checked = patch.motion;
+    if (patch.globe !== undefined) globeOn = patch.globe;
+    syncAir3dRows();
+  });
 
   return {
     setStats,
