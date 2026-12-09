@@ -13,7 +13,11 @@ import {
   unwrapLongitudes,
   trimToCurrentFlight,
   lastFlightSegment,
+  dropTrailSpikes,
+  destMatchesFlight,
+  trailBearingDeg,
 } from "../src/map/trackLayers.js";
+import { initialBearingDeg } from "../shared/geo.js";
 import { CRAFT_SOURCE_ID, CRAFT_TEXT_FONT, craftLayerDefs } from "../src/map/layers.js";
 import { buildIconFilter } from "../src/data/filter.js";
 
@@ -302,5 +306,76 @@ describe("lastFlightSegment (trail stitching artifacts — 2026-12-03)", () => {
   it("empty input → empty; single point passes through", () => {
     expect(lastFlightSegment([])).toEqual([]);
     expect(lastFlightSegment([pt("a", 0, 33, -117)])).toHaveLength(1);
+  });
+});
+
+// wave 22 — spike filter and destination sanity
+// ---------------------------------------------------------------------------
+
+const ll = (lon: number, lat: number) => ({ lon, lat });
+
+describe("dropTrailSpikes", () => {
+  it("drops an isolated fix that detours from both close neighbors", () => {
+    // ~0.25° hop east ≈ 24 km; a fix ~1° north of the middle is a spike.
+    const pts = [ll(-117, 33), ll(-116.75, 33), ll(-116.75, 34), ll(-116.5, 33), ll(-116.25, 33)];
+    const out = dropTrailSpikes(pts);
+    expect(out).toHaveLength(4);
+    expect(out[2]).toEqual(ll(-116.5, 33));
+  });
+
+  it("keeps a real corner: the chord past a turn is not a detour", () => {
+    // 0.25° hops (≈24 km): the turn's chord is 1.41× a hop, and the spike
+    // rule only fires when the chord is under ¼ of the through-distance.
+    const pts = [ll(-117, 33), ll(-116.75, 33), ll(-116.5, 33), ll(-116.5, 33.25), ll(-116.5, 33.5)];
+    expect(dropTrailSpikes(pts)).toHaveLength(5);
+  });
+
+  it("endpoints and short paths pass through", () => {
+    const spiky = [ll(-117, 33), ll(-110, 40)];
+    expect(dropTrailSpikes(spiky)).toEqual(spiky);
+    expect(dropTrailSpikes([])).toEqual([]);
+  });
+
+  it("sub-threshold jitter is never dropped", () => {
+    const pts = [ll(0, 0), ll(0.001, 0.001), ll(0.002, 0)];
+    expect(dropTrailSpikes(pts)).toHaveLength(3);
+  });
+});
+
+describe("destMatchesFlight", () => {
+  const here = ll(-117, 33); // San Diego
+  const lax = ll(-118.4, 33.95); // ~175 km NW
+  it("no evidence keeps the route (honest default)", () => {
+    expect(destMatchesFlight(here, ll(0, 0), null)).toBe(true);
+    expect(destMatchesFlight(here, ll(0, 0), NaN)).toBe(true);
+  });
+  it("near the airport any heading keeps it (on approach, holding)", () => {
+    expect(destMatchesFlight(ll(-118.41, 33.94), ll(-118.4, 33.95), 90)).toBe(true);
+  });
+  it("inside the cone keeps it; flying away rejects it", () => {
+    const toward = initialBearingDeg(here, lax);
+    expect(destMatchesFlight(here, lax, toward)).toBe(true);
+    expect(destMatchesFlight(here, lax, (toward + 180) % 360)).toBe(false);
+    expect(destMatchesFlight(here, lax, toward + 95)).toBe(true); // dogleg room
+    expect(destMatchesFlight(here, lax, toward + 130)).toBe(false);
+  });
+  it("bearing wrap does not fake a mismatch", () => {
+    const a = ll(-179, 0);
+    const b = ll(179, 0); // ~222 km WEST across the dateline, past the keep-near radius
+    expect(destMatchesFlight(a, b, 270)).toBe(true);
+    expect(destMatchesFlight(a, b, 90)).toBe(false);
+  });
+});
+
+describe("trailBearingDeg", () => {
+  it("null when nothing is separated enough to steer", () => {
+    expect(trailBearingDeg([])).toBeNull();
+    expect(trailBearingDeg([ll(0, 0), ll(0.001, 0)])).toBeNull();
+  });
+  it("uses the last well-separated pair", () => {
+    const east = trailBearingDeg([ll(0, 0), ll(1, 0), ll(1.0001, 0)]);
+    expect(east).toBeCloseTo(90, 0);
+    const north = trailBearingDeg([ll(1, 0), ll(1.0001, 0), ll(1.0001, 0.1)]);
+    expect(north).toBeCloseTo(0, 0);
   });
 });

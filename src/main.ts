@@ -10,6 +10,9 @@ import {
   clearPredicted,
   setDestMarker,
   clearDestMarker,
+  dropTrailSpikes,
+  destMatchesFlight,
+  trailBearingDeg,
   trimToCurrentFlight,
   lastFlightSegment,
   unwrapLongitudes,
@@ -675,15 +678,34 @@ function rewindCursor(): number | null {
 // 3D trail pass (air3d.feedTrail, a no-op while 3D is off). Predicted
 // geometry comes from the current position — great-circle to the arrival
 // airport, else a 20-minute heading stub (Craft.speed is knots).
+let destRouteOk = true;
+
+// Single writer for the destination marker (fix wave 22): the route must
+// pass the motion-consistency check applyTrailLayers runs, and every draw
+// path (context reply, style rebuild) goes through this gate so the marker
+// never shows a city the aircraft is leaving. The panel's chip fly-to is a
+// deliberate click and bypasses the gate.
+function syncDestMarker(): void {
+  const arr = trailRoute?.arr;
+  if (!trailId || !destRouteOk || arr == null || arr.lat == null || arr.lon == null) {
+    clearDestMarker(map);
+    return;
+  }
+  setDestMarker(map, { lon: arr.lon, lat: arr.lat, name: arr.name ?? arr.icao ?? arr.code });
+}
+
 function applyTrailLayers(): void {
   if (trailId == null || trailKind == null) return;
   const cursor = rewindCursor();
   const pts: LonLat[] = [];
   const lifted: Air3dTrailPoint[] = [];
-  // trim (observed ground history) then segment (unobserved hops/glitches):
-    // only the CURRENT flight draws — 24 h merges otherwise stitch hops with
-    // teleports and park taxi loops at the route ends (2026-12-03 ruling).
-    for (const p of lastFlightSegment(trimToCurrentFlight(trailPath))) {
+  // Spikes first (single glitch fixes would otherwise cut the segment here
+  // AND draw their giant diagonal), then trim (observed ground history)
+  // then segment (unobserved hops): only the CURRENT flight draws — 24 h
+  // merges otherwise stitch hops with teleports and park taxi loops at the
+  // route ends (2026-12-03 ruling, spike order wave 22).
+  const flight = lastFlightSegment(trimToCurrentFlight(dropTrailSpikes(trailPath)));
+  for (const p of flight) {
     if (cursor != null && p.t > cursor) break;
     pts.push({ lon: p.lon, lat: p.lat });
     lifted.push({ lon: p.lon, lat: p.lat, altFt: p.alt }); // TrackPoint.alt is feet (R6)
@@ -698,13 +720,24 @@ function applyTrailLayers(): void {
   if (craft) {
     const here = { lon: craft.lon, lat: craft.lat };
     const arr = trailRoute?.arr;
-    if (arr && arr.lat != null && arr.lon != null) {
-      pred = greatCircle(here, { lon: arr.lon, lat: arr.lat });
+    // A route that names an airport the aircraft is flying AWAY from is a
+    // wrong-flight callsign collision (the ladder caches by callsign) —
+    // hide the line and marker, fall back to the heading stub.
+    const motion =
+      trailBearingDeg(pts) ?? (craft.speed != null && craft.speed > 50 ? craft.heading : null);
+    const arrKnown = arr != null && arr.lat != null && arr.lon != null;
+    const arrOk = arrKnown && destMatchesFlight(here, { lon: arr!.lon!, lat: arr!.lat! }, motion);
+    if (arrOk) {
+      pred = greatCircle(here, { lon: arr!.lon!, lat: arr!.lat! });
     } else if (craft.speed != null && craft.speed > 0 && craft.heading != null) {
       pred = [here, destinationPoint(here, craft.heading, craft.speed * 1852 * (20 / 60))];
     }
+    destRouteOk = !arrKnown || arrOk;
+  } else {
+    destRouteOk = true; // no craft evidence: keep the route's word
   }
   setPredictedData(map, pred);
+  syncDestMarker();
 }
 
 // Close/change bump: in-flight replies for the old selection fall below the
@@ -722,6 +755,7 @@ function clearTrail(): void {
   trailKind = null;
   trailPath = [];
   trailRoute = null;
+  destRouteOk = true;
   stopTrailTimer();
   bumpFlightSeqs();
   clearTrailData(map);
@@ -863,10 +897,7 @@ function setupStyleLayers(): void {
     // Selected craft: re-anchor trail, prediction and dest marker from the
     // state already held — a style rebuild never re-fetches.
     applyTrailLayers();
-    const arr = trailRoute?.arr;
-    if (arr && arr.lat != null && arr.lon != null) {
-      setDestMarker(map, { lon: arr.lon, lat: arr.lat, name: arr.name ?? arr.icao ?? arr.code });
-    }
+    syncDestMarker();
   }
   void refresh();
 }
@@ -1028,13 +1059,7 @@ socket = new RadarSocket(wsUrl, {
     routeCache.set(id, route);
     if (id === trailId) {
       trailRoute = route;
-      const arr = route?.arr;
-      if (arr && arr.lat != null && arr.lon != null) {
-        setDestMarker(map, { lon: arr.lon, lat: arr.lat, name: arr.name ?? arr.icao ?? arr.code });
-      } else {
-        clearDestMarker(map);
-      }
-      applyTrailLayers(); // prediction may switch stub → great circle
+      applyTrailLayers(); // prediction may switch stub → great circle; gates the dest marker
     }
     panel.showContext(id, route);
   },

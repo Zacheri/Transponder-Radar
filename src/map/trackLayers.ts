@@ -16,6 +16,7 @@
 import type maplibregl from "maplibre-gl";
 import type { LayerSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { CRAFT_TEXT_FONT } from "./layers.js";
+import { initialBearingDeg } from "../../shared/geo.js";
 import type { LonLat } from "../../shared/geo.js";
 
 export const TRACK_SOURCES = ["flight-trail", "flight-predicted", "flight-dest"] as const;
@@ -144,6 +145,73 @@ const FLIGHT_GAP_MS = 9 * 60_000;
 /** 250 km inside 90 s = 10 000 km/h — no aircraft; a different flight or a
  * glitch fix, and everything before it is not the path being flown now. */
 const FLIGHT_JUMP_M = 250_000;
+
+/**
+ * Drop single-point position spikes (ADS-B multipath near airports and
+ * handoff mismatches put a fix tens of km off the path for one sample).
+ * A point is a spike when it sits SPIKE_M or more from BOTH neighbors while
+ * the neighbors sit close to each other (detour test: the hop past it must
+ * be under a quarter of the hop through it) — a real turn fails that test
+ * (chord ≈ 1.4× a hop, not ¼×), so corners survive. Fix wave 22: lastFlight-
+ * Segment alone could not express this — one glitch pair cut the suffix
+ * there and kept the glitch point itself, drawing one giant diagonal AND
+ * silently amputating the trail before it ("spiky, impossibly shaped").
+ */
+const SPIKE_M = 15_000;
+
+export function dropTrailSpikes<T extends LonLat>(points: readonly T[]): T[] {
+  if (points.length < 3) return [...points];
+  const out: T[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = out[out.length - 1];
+    const b = points[i];
+    const c = points[i + 1];
+    const ab = groundDistanceM(a, b);
+    const bc = groundDistanceM(b, c);
+    if (ab >= SPIKE_M && bc >= SPIKE_M && groundDistanceM(a, c) < (ab + bc) / 4) continue;
+    out.push(b);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Destination sanity (fix wave 22): the callsign→route ladder (adsbdb 24 h
+ * cache, OpenSky est-airports for the last flight seen) can name the WRONG
+ * flight's arrival airport, and the app flies the prediction stub and dest
+ * marker to a city the aircraft is leaving. Only evidence-backed mismatches
+ * are rejected: no bearing or speed evidence → keep (honest default);
+ * within 75 km of the airport (on approach/holding, any heading) → keep;
+ * otherwise the airport must lie within ±100° of the direction of travel.
+ * 100°, not 90°: a departure dogleg still counts as "toward". */
+const DEST_NEAR_M = 75_000;
+const DEST_CONE_DEG = 100;
+
+export function destMatchesFlight(
+  here: LonLat,
+  arr: LonLat,
+  motionBearingDeg: number | null,
+): boolean {
+  if (motionBearingDeg == null || !Number.isFinite(motionBearingDeg)) return true;
+  if (groundDistanceM(here, arr) <= DEST_NEAR_M) return true;
+  const brg = initialBearingDeg(here, arr);
+  const delta = Math.abs(((brg - motionBearingDeg + 540) % 360) - 180);
+  return delta <= DEST_CONE_DEG;
+}
+
+/** Direction of travel in degrees from a trail's recent positions: the last
+ * two points at least minSepM apart (jitter and 1 s hops must not steer).
+ * Null when the trail cannot yet speak. */
+export function trailBearingDeg(
+  points: readonly LonLat[],
+  minSepM = 2000,
+): number | null {
+  for (let i = points.length - 1; i > 0; i--) {
+    if (groundDistanceM(points[i - 1], points[i]) >= minSepM) {
+      return initialBearingDeg(points[i - 1], points[i]);
+    }
+  }
+  return null;
+}
 
 /**
  * Return only the CURRENT FLIGHT: the trailing airborne segment of a merged
