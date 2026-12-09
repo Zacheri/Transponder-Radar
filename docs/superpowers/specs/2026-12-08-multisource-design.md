@@ -128,5 +128,10 @@ source for a future per-source timeline. All sources free-tier; keys via
 
 ## Non-goals (this wave)
 - Per-source timeline playback UI (future wave; today's journal is its feed).
-- AIS third source (aisstream + aiscast remain the free-field pair).
+- AIS third source — ruled 2026-12-09 after evaluating AISHub: its free API
+  is give-and-get (key requires sharing a receiver station), 1 req/min, and
+  AISHub is exactly the network aiscast already aggregates (verified
+  2026-11-20) — a direct feed re-pulls the same data through a worse door.
+  MarineTraffic/VesselFinder/MyShipTracking are paid. Free AIS = aisstream +
+  aiscast; revisit only if a genuinely open stream appears.
 - Storing raw on the composed recorder (separate trees on purpose).

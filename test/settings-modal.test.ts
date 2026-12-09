@@ -1496,6 +1496,17 @@ describe("settings modal tabs", () => {
     expect(park.textContent).toBe("Park AIS fill tile here");
   });
 
+  it("Data tab reports the raw-source journal when status carries one (wave 22)", () => {
+    const { ui, dialog } = setup();
+    const line = () =>
+      find(dialog, (el) => el.tag === "div" && String(el.textContent).startsWith("Raw sources:"));
+    ui.setStats({ ...STATS, journal: { bytes: 12.5 * 1024 * 1024, files: 7 } });
+    expect(line()?.textContent).toBe("Raw sources: 12.5 MB in 7 files (data/sources/)");
+    // Legacy/absent census: the line hides rather than lie.
+    ui.setStats({ ...STATS });
+    expect(line()).toBeUndefined();
+  });
+
   it("setStats/setRegions keep updating while the modal is CLOSED", () => {    const { ui, park, rows, isOpen } = setup();
     ui.close();
     expect(isOpen()).toBe(false);

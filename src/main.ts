@@ -1099,6 +1099,7 @@ socket = new RadarSocket(wsUrl, {
       homeRegion: s.settings?.homeRegion ?? null,
       secondaryEnabled: s.feeds.ais.secondary?.enabled ?? true, // legacy absent → enabled
       boostCreditsToday: s.feeds.opensky.boost?.creditsToday,
+      journal: s.sources ? { bytes: s.sources.journalBytes, files: s.sources.journalFiles } : undefined,
     };
     settingsUi.setStats(lastStats);
   },

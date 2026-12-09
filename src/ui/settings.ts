@@ -97,6 +97,8 @@ export interface SettingsStats {
   // BoostStatus v2 creditsToday (spec 2026-11-27 §C, memory-only). Undefined
   // until the T2 server ships → the "Y cr today" group readout stays hidden.
   boostCreditsToday?: number;
+  // Raw source journal census (wave 22); undefined → the Data-tab line hides.
+  journal?: { bytes: number; files: number };
 }
 
 export interface SettingsApi {
@@ -386,6 +388,11 @@ export function createSettings(
   cacheLine.className = "settings-line";
   cacheRow.append(cacheLabel, cacheInput, cacheVal, cacheLine);
   group.appendChild(cacheRow);
+
+  // Raw source journals (wave 22): the per-source archive on disk.
+  const sourcesLine = document.createElement("div");
+  sourcesLine.className = "settings-line";
+  group.appendChild(sourcesLine);
 
   const pins = document.createElement("div");
   pins.className = "settings-pins";
@@ -1171,6 +1178,9 @@ export function createSettings(
     cacheVal.textContent = s.ramCacheGb === 0 ? "off" : `${s.ramCacheGb} GB`;
     storageLine.textContent = `using ${formatBytes(s.usedBytes)} (pinned ${formatBytes(s.pinnedBytes)})`;
     cacheLine.textContent = `holding ${formatBytes(s.cacheUsedBytes)}`;
+    sourcesLine.textContent = s.journal
+      ? `Raw sources: ${formatBytes(s.journal.bytes)} in ${s.journal.files} files (data/sources/)`
+      : "";
     const over = s.usedBytes - s.storageCapGb * GB;
     warnLine.classList.toggle("warn", over > 0);
     warnLine.textContent = over > 0 ? `⚠ pinned data exceeds cap by ${formatBytes(over)}` : "";
