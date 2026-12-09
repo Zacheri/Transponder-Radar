@@ -570,7 +570,11 @@ column reads the device superset: now · 24 h · lifetime · uptime (per-frame
 session (client-integrated since page load). While
 expanded it draws a 10-min
 two-line canvas graph (device = thin translucent, radar = bold accent) plus
-the top-5 process bands.
+the top-5 process bands; the totals column reads
+`now · 24 h · lifetime · uptime · session` (hourly buckets `hours.json`
+48-h cap feed the rolling 24 h, `lifetime.json` folds rolled days and seeds
+once from `history.json`, uptime rides per-frame `bootAt` = monitor
+creation, session integrates client rates since page load).
 
 Counting caveats (verified Nov 2026):
 
@@ -892,7 +896,16 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   via `creditsPerDay`, live `active/idle` badge, section rows also surface
   `Y cr today` in the group title). Settings and filters both merge onto
   the live config from main (single source; `radar.regions`/`radar.zonesCfg`
-  each have exactly one writer).
+  each have exactly one writer). `quicksettings.ts` = the wave-22 top-left
+  QUICK SETTINGS dropdown (where the pre-modal drawer drew, z-index 19 under
+  the modal scrim): gear button, hover-opens (click toggles on coarse
+  pointers and keyboards), closes on pointer-leave with a 300 ms grace /
+  control re-click / outside click / Escape (focus returns); rows mirror the
+  Settings Map tab (basemap, satellite date + Update imagery, blend, the 3D
+  rows with mercator gating, smooth motion), labels imported from settings.ts
+  so they can't drift — writes go through main-owned shared setters and both
+  surfaces re-sync from the same patch; the component owns no state and never
+  touches localStorage.
 - WS protocol (both ends mirror it, no shared file):
   client → server: `{type:"feed.rate",feed,ms}` (`feed` ∈ hub `FEED_IDS` =
   `["opensky", "ais"]`; the server clamps `feed.rate`/`ais` to [60000, 600000]
@@ -972,6 +985,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 69 files, 1799 tests. Node-environment Vitest; browser-only code
+- `test/` — 70 files, 1821 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
