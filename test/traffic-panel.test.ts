@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRing, createTrafficPanel, humanize, RING_CAP } from "../src/ui/traffic.js";
+import {
+  compactDuration,
+  createRing,
+  createTrafficPanel,
+  humanize,
+  RING_CAP,
+} from "../src/ui/traffic.js";
 import type { TrafficSample } from "../src/data/ws.js";
 
 // Node-env Vitest without jsdom: minimal DOM shim covering exactly what the
@@ -137,7 +143,9 @@ function val(root: FakeEl, cls: string): string {
   return cell.textContent;
 }
 
-function setup(o: { storage?: ReturnType<typeof makeStorage>; collapsed?: boolean; dpr?: number } = {}) {
+function setup(
+  o: { storage?: ReturnType<typeof makeStorage>; collapsed?: boolean; dpr?: number; now?: () => number } = {},
+) {
   const root = new FakeEl("div");
   recorder.calls = [];
   const watch = vi.fn();
@@ -146,6 +154,7 @@ function setup(o: { storage?: ReturnType<typeof makeStorage>; collapsed?: boolea
   const ui = createTrafficPanel(root as unknown as HTMLElement, {
     watch,
     ...(o.collapsed === undefined ? {} : { collapsed: o.collapsed }),
+    ...(o.now === undefined ? {} : { now: o.now }),
     devicePixelRatio: o.dpr ?? 1,
     ResizeObserverCtor: null,
   });
@@ -156,8 +165,27 @@ function setup(o: { storage?: ReturnType<typeof makeStorage>; collapsed?: boolea
 
 const SAMPLE: TrafficSample = {
   at: 1_700_000_000_000,
-  radar: { up: 200, down: 100_000, upTotal: 999, downTotal: 40_000_000 },
-  device: { up: 1500, down: 2_300_000, upTotal: 2_300_000, downTotal: 1_020_000_000 },
+  bootAt: 1_700_000_000_000 - (4 * 3_600_000 + 7 * 60_000), // 4h 07m before `at`
+  radar: {
+    up: 200,
+    down: 100_000,
+    upTotal: 999,
+    downTotal: 40_000_000,
+    up24: 5_000,
+    down24: 60_000,
+    upLife: 3_000_000_000,
+    downLife: 40_000_000_000,
+  },
+  device: {
+    up: 1500,
+    down: 2_300_000,
+    upTotal: 2_300_000,
+    downTotal: 1_020_000_000,
+    up24: 12_000,
+    down24: 340_000,
+    upLife: 5_000_000_000,
+    downLife: 6_000_000_000,
+  },
   top: null,
 };
 
@@ -175,6 +203,20 @@ describe("humanize (ruling-2 pinned strings)", () => {
     expect(humanize(1050)).toBe("1.05 KB");
     expect(humanize(-5)).toBe("0 B");
     expect(humanize(Number.NaN)).toBe("0 B");
+  });
+});
+
+describe("compactDuration (uptime clock)", () => {
+  it("renders the terse ladder: s, m+s, h+m, d+h+m", () => {
+    expect(compactDuration(0)).toBe("0s");
+    expect(compactDuration(42_000)).toBe("42s");
+    expect(compactDuration(422_000)).toBe("7m 02s");
+    expect(compactDuration((4 * 60 + 7) * 60_000)).toBe("4h 07m");
+    expect(compactDuration(2 * 86_400_000 + 6 * 3_600_000 + 12 * 60_000)).toBe("2d 6h 12m");
+  });
+  it("clamps negatives and non-finite values to zero", () => {
+    expect(compactDuration(-9_000)).toBe("0s");
+    expect(compactDuration(Number.NaN)).toBe("0s");
   });
 });
 
@@ -330,19 +372,34 @@ describe("traffic panel rendering", () => {
     expect(val(root, "traffic-down-device")).toBe("2.3 MB/s · 1.02 GB");
     expect(val(root, "traffic-down-radar")).toBe("100 KB/s · 40 MB");
   });
-  it("totals rows show now/today/session from the device superset", () => {
-    const { ui, root } = setup({ collapsed: false });
+  it("totals rows show now/24 h/lifetime/uptime/session from the device superset", () => {
+    const { ui, root } = setup({ collapsed: false, now: () => SAMPLE.at });
     ui.update(SAMPLE);
     expect(val(root, "traffic-total-now")).toBe("↑1.5 KB/s ↓2.3 MB/s");
-    expect(val(root, "traffic-total-today")).toBe("↑2.3 MB ↓1.02 GB");
+    expect(val(root, "traffic-total-24h")).toBe("↑12 KB ↓340 KB");
+    expect(val(root, "traffic-total-life")).toBe("↑5 GB ↓6 GB");
+    expect(val(root, "traffic-total-uptime")).toBe("4h 07m");
     expect(val(root, "traffic-total-session")).toMatch(/^↑.+ ↓.+/u);
+  });
+  it("legacy frames degrade: 24 h shows the day totals, lifetime/uptime dash", () => {
+    const { ui, root } = setup({ collapsed: false });
+    ui.update({
+      at: SAMPLE.at,
+      radar: { up: 200, down: 100_000, upTotal: 999, downTotal: 40_000_000 },
+      device: null,
+      top: null,
+    });
+    expect(val(root, "traffic-total-24h")).toBe("↑999 B ↓40 MB");
+    expect(val(root, "traffic-total-life")).toBe("—");
+    expect(val(root, "traffic-total-uptime")).toBe("—");
   });
   it("null device degrades the device rows and switches totals to radar", () => {
     const { ui, root } = setup({ collapsed: false });
     ui.update({ ...SAMPLE, device: null });
     expect(val(root, "traffic-up-device")).toBe("—");
     expect(val(root, "traffic-down-device")).toBe("—");
-    expect(val(root, "traffic-total-today")).toBe("↑999 B ↓40 MB");
+    expect(val(root, "traffic-total-24h")).toBe("↑5 KB ↓60 KB");
+    expect(val(root, "traffic-total-life")).toBe("↑3 GB ↓40 GB");
   });
   it("collapsed updates keep the canvas cold but refresh the compact readout", () => {
     const { ui, root } = setup(); // collapsed at boot

@@ -122,16 +122,27 @@ export interface FlightRoute {
 }
 
 // Mirror of server/traffic.ts TrafficSample — redeclared (client never
-// imports server code); keep in sync by hand.
+// imports server code); keep in sync by hand. The wave-22 fields are absent
+// on legacy frames (the old traffic frame carried only the day totals) and
+// every panel read of them is `??`-guarded.
 export interface TrafficRates {
   up: number;
   down: number;
+  /** Current UTC-day total. */
   upTotal: number;
   downTotal: number;
+  /** Rolling last-24-h total (hourly buckets). */
+  up24?: number;
+  down24?: number;
+  /** Lifetime counter + today. */
+  upLife?: number;
+  downLife?: number;
 }
 
 export interface TrafficSample {
   at: number;
+  /** Server boot (monitor creation) epoch ms; absent on legacy frames. */
+  bootAt?: number;
   radar: TrafficRates;
   device: TrafficRates | null;
   top: { proc: string; bytes: number }[] | null;

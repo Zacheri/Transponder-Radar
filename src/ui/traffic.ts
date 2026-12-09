@@ -44,6 +44,20 @@ export function humanize(n: number): string {
 
 const rate = (x: number): string => `${humanize(x)}/s`;
 
+/** Compact uptime clock: `42s`, `7m 02s`, `4h 07m`, `2d 6h 12m`. */
+export function compactDuration(ms: number): string {
+  const s = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${pad(m)}m`;
+  if (m > 0) return `${m}m ${pad(sec)}s`;
+  return `${sec}s`;
+}
+
 export interface Ring<T> {
   push(v: T): void;
   toArray(): T[];
@@ -165,11 +179,13 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
   totals.className = "traffic-totals";
   const totSrc = line("traffic-totals-src", "");
   const totNow = row("traffic-total-now", "now");
-  const totToday = row("traffic-total-today", "today");
+  const tot24 = row("traffic-total-24h", "24 h");
+  const totLife = row("traffic-total-life", "lifetime");
+  const totUptime = row("traffic-total-uptime", "uptime");
   const totSession = row("traffic-total-session", "session");
   const topEl = document.createElement("div");
   topEl.className = "traffic-top";
-  totals.append(totSrc, totNow.el, totToday.el, totSession.el, topEl);
+  totals.append(totSrc, totNow.el, tot24.el, totLife.el, totUptime.el, totSession.el, topEl);
 
   const main = document.createElement("div");
   main.className = "traffic-main";
@@ -335,7 +351,12 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
     const ses = s.device ? session.device : session.radar;
     totSrc.textContent = s.device ? "device totals" : "radar totals (device n/a)";
     totNow.val.textContent = `↑${rate(tot.up)} ↓${rate(tot.down)}`;
-    totToday.val.textContent = `↑${humanize(tot.upTotal)} ↓${humanize(tot.downTotal)}`;
+    tot24.val.textContent = `↑${humanize(tot.up24 ?? tot.upTotal)} ↓${humanize(tot.down24 ?? tot.downTotal)}`;
+    totLife.val.textContent =
+      tot.upLife != null && tot.downLife != null
+        ? `↑${humanize(tot.upLife)} ↓${humanize(tot.downLife)}`
+        : "—";
+    totUptime.val.textContent = s.bootAt != null ? compactDuration(now() - s.bootAt) : "—";
     totSession.val.textContent = `↑${humanize(ses.up)} ↓${humanize(ses.down)}`;
     const rows = (s.top ?? []).slice(0, 3);
     topEl.replaceChildren(

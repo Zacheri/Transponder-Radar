@@ -159,7 +159,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await settle(); // drain the monitor's write chain before removing the dir
-  await rm(dir, { recursive: true, force: true });
+  // maxRetries covers the ENOTEMPTY race when a chained write lands mid-rm
+  // (the full suite's parallel workers can stretch the settle window).
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function monitor(overrides: Partial<TrafficMonitorOpts> = {}) {
@@ -189,15 +191,15 @@ describe("createTrafficMonitor", () => {
     const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
     m.start();
     const s0 = m.sample(); // first tick: no previous => rates 0
-    expect(s0.radar).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
+    expect(s0.radar).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0, up24: 0, down24: 0, upLife: 0, downLife: 0 });
     m.count("out", 1500);
     m.count("in", 500);
     clock += 1000;
     const s1 = m.sample();
-    expect(s1.radar).toEqual({ up: 1500, down: 500, upTotal: 1500, downTotal: 500 });
+    expect(s1.radar).toEqual({ up: 1500, down: 500, upTotal: 1500, downTotal: 500, up24: 1500, down24: 500, upLife: 1500, downLife: 500 });
     clock += 1000;
     const s2 = m.sample(); // nothing new: rates fall to 0
-    expect(s2.radar).toEqual({ up: 0, down: 0, upTotal: 1500, downTotal: 500 });
+    expect(s2.radar).toEqual({ up: 0, down: 0, upTotal: 1500, downTotal: 500, up24: 1500, down24: 500, upLife: 1500, downLife: 500 });
   });
 
   it("ignores non-finite or negative counts", () => {
@@ -209,7 +211,7 @@ describe("createTrafficMonitor", () => {
     m.addBrowserDown(Number.NaN);
     m.addBrowserDown(-1);
     const s = m.sample();
-    expect(s.radar).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
+    expect(s.radar).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0, up24: 0, down24: 0, upLife: 0, downLife: 0 });
   });
 
   it("folds browser bytes into radar down (rate and total)", () => {
@@ -242,7 +244,7 @@ describe("createTrafficMonitor", () => {
     await settle(); // seed observation lands
     const s0 = m.sample(); // fires a second netstat (same counters)
     await settle();
-    expect(s0.device).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
+    expect(s0.device).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0, up24: 0, down24: 0, upLife: 0, downLife: 0 });
     ib = 6000;
     ob = 2500;
     clock += 1000;
@@ -250,7 +252,7 @@ describe("createTrafficMonitor", () => {
     await settle(); // delta computed over 1 s
     clock += 1000;
     const s1 = m.sample();
-    expect(s1.device).toEqual({ up: 500, down: 1000, upTotal: 500, downTotal: 1000 });
+    expect(s1.device).toEqual({ up: 500, down: 1000, upTotal: 500, downTotal: 1000, up24: 500, down24: 1000, upLife: 500, downLife: 1000 });
   });
 
   it("zeroes counter-wrap deltas and logs at most once per 10 minutes", async () => {
@@ -366,7 +368,7 @@ describe("createTrafficMonitor", () => {
     m.sample();
     await settle();
     const s = m.sample();
-    expect(s.device).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0 });
+    expect(s.device).toEqual({ up: 0, down: 0, upTotal: 0, downTotal: 0, up24: 0, down24: 0, upLife: 0, downLife: 0 });
   });
 
   it("skips spawns while a netstat or nettop is still in flight", async () => {
@@ -547,6 +549,162 @@ describe("createTrafficMonitor", () => {
   });
 });
 
+// ------------------------------------------------- rolling 24h / lifetime / bootAt
+
+const HOUR = 3_600_000;
+
+describe("traffic rolling window, lifetime and bootAt", () => {
+  it("bootAt is the monitor creation time and rides every frame", () => {
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    clock += 5_000;
+    expect(m.sample().bootAt).toBe(DAY1);
+  });
+
+  it("up24 sums the hour buckets across an hour boundary", () => {
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 1000); // 10:xx bucket
+    m.sample();
+    clock += 2 * HOUR; // same UTC day, new hour
+    m.count("out", 500);
+    const s = m.sample();
+    expect(s.radar.up24).toBe(1500);
+    expect(s.radar.down24).toBe(0);
+    expect(s.radar.upTotal).toBe(1500);
+    expect(s.radar.upLife).toBe(1500); // nothing rolled yet: lifetime = today
+  });
+
+  it("the 24 h window spans midnight while upTotal rolls to the new day", () => {
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 1000);
+    m.sample();
+    clock = Date.parse("2026-11-25T00:00:05.000Z");
+    m.count("out", 300);
+    const s = m.sample();
+    expect(s.radar.upTotal).toBe(300);
+    expect(s.radar.up24).toBe(1300);
+  });
+
+  it("device carries the same 24h/lifetime fields", async () => {
+    let ib = 5000;
+    let ob = 2000;
+    const m = monitor({ spawnImpl: okSpawn(() => nsOut(ib, ob)) });
+    m.start();
+    await settle(); // seed observation
+    m.sample();
+    await settle();
+    ib = 6000;
+    ob = 2500;
+    clock += 1000;
+    m.sample(); // delta 1000/500 observed into the current hour bucket
+    await settle();
+    clock += 1000;
+    const s = m.sample();
+    expect(s.device).toMatchObject({ upTotal: 500, downTotal: 1000, up24: 500, down24: 1000, upLife: 500, downLife: 1000 });
+  });
+
+  it("evicts hour buckets older than 48 h from memory and hours.json", async () => {
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 1000); // 2026-11-24T10
+    m.sample();
+    await settle();
+    clock = Date.parse("2026-11-27T10:30:00.000Z");
+    m.count("out", 1);
+    m.sample();
+    await settle();
+    const hours = JSON.parse(await readFile(join(dir, "hours.json"), "utf8"));
+    expect(hours.every((h: { hour: string }) => h.hour >= "2026-11-25T11")).toBe(true);
+    expect(m.sample().radar.up24).toBe(1);
+  });
+
+  it("restart reloads hours.json into the window; corrupt files degrade to fresh", async () => {
+    await writeFile(
+      join(dir, "hours.json"),
+      JSON.stringify([
+        { hour: "2026-11-23T15", radarUp: 700, radarDown: 30, devUp: 0, devDown: 0 }, // 19 h before DAY1
+        { hour: "bogus", radarUp: 9999, radarDown: 0, devUp: 0, devDown: 0 },
+      ]),
+    );
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    const s = m.sample();
+    expect(s.radar.up24).toBe(700);
+    expect(s.radar.down24).toBe(30);
+    expect(s.radar.upTotal).toBe(0); // the day itself still comes from day.json
+
+    await writeFile(join(dir, "hours.json"), "{nope");
+    const m2 = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m2.start();
+    expect(m2.sample().radar.up24).toBe(0);
+  });
+
+  it("lifetime folds rolled days and counts today exactly once", async () => {
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 1000);
+    m.addBrowserDown(200);
+    m.sample();
+    await settle();
+    clock = Date.parse("2026-11-25T00:00:05.000Z");
+    m.count("out", 300);
+    const s = m.sample();
+    await settle();
+    expect(s.radar.upLife).toBe(1300); // folded 1000 + today 300, no double count
+    expect(s.radar.downLife).toBe(200);
+    const life = JSON.parse(await readFile(join(dir, "lifetime.json"), "utf8"));
+    expect(life).toEqual({ radarUp: 1000, radarDown: 200, devUp: 0, devDown: 0 });
+    expect(m.sample().radar.upLife).toBe(1300); // stable across samples
+  });
+
+  it("first run seeds lifetime from history.json when lifetime.json is absent", async () => {
+    await writeFile(
+      join(dir, "history.json"),
+      JSON.stringify([
+        { day: "2026-11-22", radarUp: 100, radarDown: 20, devUp: 5, devDown: 6 },
+        { day: "2026-11-23", radarUp: 200, radarDown: 0, devUp: 0, devDown: 0 },
+        { garbage: true },
+      ]),
+    );
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 50);
+    const s = m.sample();
+    await settle();
+    expect(s.radar.upLife).toBe(350); // history seed 300 + today 50
+    expect(s.radar.downLife).toBe(20);
+    const life = JSON.parse(await readFile(join(dir, "lifetime.json"), "utf8"));
+    expect(life).toEqual({ radarUp: 300, radarDown: 20, devUp: 5, devDown: 6 }); // persisted after seeding
+  });
+
+  it("lifetime keeps growing after history evicts at the 30-day cap", async () => {
+    const seeded = Array.from({ length: 30 }, (_, i) => ({
+      day: `2026-10-${String(i + 1).padStart(2, "0")}`,
+      radarUp: 10,
+      radarDown: 0,
+      devUp: 0,
+      devDown: 0,
+    }));
+    await writeFile(join(dir, "history.json"), JSON.stringify(seeded));
+    const m = monitor({ spawnImpl: async () => NETSTAT_FIXTURE });
+    m.start();
+    m.count("out", 5);
+    m.sample();
+    await settle();
+    clock = Date.parse("2026-11-25T00:00:05.000Z");
+    m.sample(); // rolls: history appends + evicts, lifetime folds
+    await settle();
+    const life = JSON.parse(await readFile(join(dir, "lifetime.json"), "utf8"));
+    expect(life.radarUp).toBe(305);
+    const history = JSON.parse(await readFile(join(dir, "history.json"), "utf8"));
+    expect(history).toHaveLength(30);
+    const hsum = history.reduce((a: number, e: { radarUp: number }) => a + e.radarUp, 0);
+    expect(life.radarUp).toBeGreaterThan(hsum); // the evicted day survives in lifetime
+  });
+});
+
 // ---------------------------------------------------------------- wire (buildApp)
 
 /** Full-surface stub: records every call, returns a fixed sample. */
@@ -573,7 +731,8 @@ function stubMonitor() {
       this.samples += 1;
       return {
         at: Date.now(),
-        radar: { up: 1, down: 2, upTotal: 10, downTotal: 20 },
+        bootAt: 111,
+        radar: { up: 1, down: 2, upTotal: 10, downTotal: 20, up24: 30, down24: 40, upLife: 50, downLife: 60 },
         device: null,
         top: null,
       };
@@ -651,7 +810,8 @@ describe("traffic wire (buildApp)", () => {
     const f = frames.find((fr) => fr.type === "traffic")!;
     expect(f).toMatchObject({
       at: expect.any(Number),
-      radar: { up: 1, down: 2, upTotal: 10, downTotal: 20 },
+      bootAt: 111,
+      radar: { up: 1, down: 2, upTotal: 10, downTotal: 20, up24: 30, down24: 40, upLife: 50, downLife: 60 },
       device: null,
       top: null,
     });
