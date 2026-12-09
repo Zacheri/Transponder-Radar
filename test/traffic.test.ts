@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -181,9 +181,21 @@ function okSpawn(netstatOut = () => NETSTAT_FIXTURE, nettopOut = () => NETTOP_FI
   };
 }
 
-/** Let spawned promises and the chained fs writes settle. */
+/**
+ * Let spawned promises and the chained fs writes settle. Under the parallel
+ * suite's load a timer-based wait can finish before in-flight fs callbacks
+ * land (a chain job queues the next op only when the previous fs call
+ * completes), so finish with a quiescence probe: every chained write passes
+ * through a .tmp file, and three clean scans mean the chain observably idle.
+ */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 1));
+  let clean = 0;
+  for (let i = 0; i < 80 && clean < 3; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    const names = await readdir(dir).catch(() => [] as string[]);
+    clean = names.some((n) => n.endsWith(".tmp")) ? 0 : clean + 1;
+  }
 }
 
 describe("createTrafficMonitor", () => {

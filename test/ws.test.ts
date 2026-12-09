@@ -745,6 +745,22 @@ describe("traffic client protocol mirror", () => {
     expect(parseRadarMessage(JSON.stringify({ ...trafficSample, top: 5 }))).toBeNull();
   });
 
+  it("traffic gate is additive: legacy frames pass, wave-22 fields (bootAt/24h/lifetime) pass too", () => {
+    // trafficSample above is the pre-wave-22 shape: the gate must still take it.
+    expect(parseRadarMessage(JSON.stringify(trafficSample))?.type).toBe("traffic");
+    const v2 = {
+      ...trafficSample,
+      bootAt: 5,
+      radar: { ...trafficSample.radar, up24: 9, down24: 9, upLife: 1_000_000_000_000, downLife: 2_000_000_000_000 },
+    };
+    const msg = parseRadarMessage(JSON.stringify(v2));
+    expect(msg?.type).toBe("traffic");
+    if (msg?.type === "traffic") {
+      expect(msg.bootAt).toBe(5);
+      expect(msg.radar.upLife).toBe(1_000_000_000_000);
+    }
+  });
+
   it("onTraffic fires once per frame with the parsed sample", () => {
     const { restore } = withFakeSocket();
     try {
