@@ -1066,6 +1066,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 70 files, 1821 tests. Node-environment Vitest; browser-only code
+- `test/` — 73 files, 1870 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.

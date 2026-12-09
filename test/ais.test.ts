@@ -297,10 +297,13 @@ describe("AisClient setBoxes", () => {
       resubscribeMs: 30,
     });
     client.start();
-    await waitFor(() => client.isConnected, 3000);
+    await waitFor(() => client.isConnected, 10000);
 
     for (let i = 0; i < 50; i++) client.setBoxes([BOX_B]);
-    await waitFor(() => frames.length === 2, 3000);
+    // Pacing floor is ~1.1 s of REAL timers; a 3 s budget starved under
+    // full-suite parallelism (flake 2026-12-09). The spacing assertion below
+    // is against measured timestamps, so a generous wait weakens nothing.
+    await waitFor(() => frames.length === 2, 10000);
     await sleep(400);
     client.stop();
 
