@@ -24,6 +24,9 @@ export interface TileSource {
   cacheDates?: boolean;
   /** Present = the upstream needs a key; empty key → 503/off, never fetched. */
   key?: string;
+  /** "browser" = the upstream refuses non-browser User-Agents (USGS); the
+   * proxy's upstream fetch sends a desktop-browser UA for this source only. */
+  ua?: "browser";
   /**
    * Health-probe URLs. Two or more compare bytes: identical means placeholder
    * (Carto's "API KEY REQUIRED" tile is byte-identical at every coordinate —
@@ -109,6 +112,37 @@ export const cloudlessSource: TileSource = {
   probeUrls: () => [CLOUDLESS_URL(1, 0, 0)],
 };
 
+// Esri World Imagery (wave 22, live-verified 2026-12-08): ArcGIS MapServer
+// path takes row before column ({z}/{y}/{x} — swapping silently fetches the
+// wrong tile), jpg, keyless, z19 real street level.
+const ESRI_URL = (z: number, x: number, y: number): string =>
+  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+
+export const esriSource: TileSource = {
+  url: ESRI_URL,
+  ext: "jpg",
+  maxzoom: 19,
+  probeUrls: () => [ESRI_URL(1, 0, 0)],
+};
+
+// USGS The National Map imagery (wave 22): also row before column, jpg,
+// keyless; US-only coverage (outside it upstream 404s → the 502 path). z19
+// conservative — the service carries z20, not shipped. Host is the SINGULAR
+// basemap.nationalmap.gov (the plural spelling has no DNS record). The spec
+// measures this upstream refusing non-browser User-Agents, hence ua (defense
+// in depth: undici's default passed once on 2026-12-09, the refusal is not
+// consistent).
+const USGS_URL = (z: number, x: number, y: number): string =>
+  `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`;
+
+export const usgsSource: TileSource = {
+  url: USGS_URL,
+  ext: "jpg",
+  maxzoom: 19,
+  ua: "browser",
+  probeUrls: () => [USGS_URL(1, 0, 0)],
+};
+
 export function defaultSources(cartoKey = ""): Record<string, TileSource> {
   return {
     carto: cartoSource(cartoKey),
@@ -117,12 +151,21 @@ export function defaultSources(cartoKey = ""): Record<string, TileSource> {
     "gibs-aqua": gibsAquaSource,
     "gibs-noaa20": gibsNoaa20Source,
     cloudless: cloudlessSource,
+    esri: esriSource,
+    usgs: usgsSource,
   };
 }
 
 const MAX_Z = 19; // global shape cap (>= every source's maxzoom)
 export const TILE_CACHE_MAX_BYTES_DEFAULT = 524_288_000; // 500 MB
 const CACHE_CONTROL = "public, max-age=86400";
+
+// Plain desktop-browser UA for `ua: "browser"` sources only (USGS refuses
+// anything else); every other source fetches with Node's default unchanged.
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const upstreamInit = (src: TileSource): RequestInit | undefined =>
+  src.ua === "browser" ? { headers: { "User-Agent": BROWSER_UA } } : undefined;
 
 // GIBS re-publishes tiles for a YOUNG date (placeholder -> partial -> real
 // under the same URL), so dated sources are only immutable after aging.
@@ -598,7 +641,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
 
     inflight++;
     try {
-      const res = await fetchImpl(src.url(c.z, c.x, c.y, date));
+      const res = await fetchImpl(src.url(c.z, c.x, c.y, date), upstreamInit(src));
       if (!res.ok) {
         lastFailed = true;
         log(`tiles: upstream ${res.status} for ${id}`);
@@ -665,7 +708,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     const today = new Date().toISOString().slice(0, 10);
     const urls = src.probeUrls ? src.probeUrls(today) : [src.url(1, 0, 0, today)];
     try {
-      const res = await Promise.all(urls.map((u) => fetchImpl(u)));
+      const res = await Promise.all(urls.map((u) => fetchImpl(u, upstreamInit(src))));
       // A non-2xx upstream means the outcome is unknown (rate-limited, down,
       // ...), not that the key is bad — the client replays its sticky choice.
       if (res.some((r) => !r.ok)) return "network";

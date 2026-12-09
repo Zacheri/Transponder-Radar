@@ -922,7 +922,7 @@ describe("settings Map display group", () => {
   const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
   const disabled = (el: FakeEl) => disabledOf(el) === true;
 
-  it("renders a titled group with the 4-option basemap select", () => {
+  it("renders a titled group with the 6-option basemap select", () => {
     const { root, basemapSel } = setup();
     const titles = allByClass(root, "settings-group-title").map((t) => t.textContent);
     expect(titles).toContain("Map display");
@@ -932,6 +932,8 @@ describe("settings Map display group", () => {
       ["openfreemap", "Dark — OpenFreeMap"],
       ["gibs", "Satellite — true color (NASA GIBS)"],
       ["cloudless", "Satellite — cloudless (Sentinel-2)"],
+      ["esri", "Satellite — Esri (street level)"],
+      ["usgs", "Satellite — USGS (US, street level)"],
     ]);
     expect(sel.value).toBe("carto");
   });
@@ -1225,6 +1227,12 @@ describe("settings Map display group", () => {
     blendSlider().value = "20";
     blendSlider().fire("input");
     expect(opts.onBlend).toHaveBeenLastCalledWith(20);
+    // Wave 22: the deep-zoom choices join the blend family too.
+    for (const choice of ["esri", "usgs"] as const) {
+      basemapSel().value = choice;
+      basemapSel().fire("change");
+      expect(disabled(blendSlider())).toBe(false);
+    }
     basemapSel().value = "openfreemap";
     basemapSel().fire("change");
     expect(disabled(blendSlider())).toBe(true);

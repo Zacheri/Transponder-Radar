@@ -177,10 +177,26 @@ commit it; delete it to reset all cached data.
   MODIS_Aqua, `gibs-noaa20` = VIIRS_NOAA20, template clones that differ only
   in the product path segment (same grid/Level9/z≤9/TMS order/jpg), so the
   old Terra disk cache stays valid; `cloudless` = EOX Sentinel-2 cloudless 2025
-  mosaic, z≤14, CC BY-NC-SA; `carto-labels` = Carto `dark_only_labels`
-  @2x, the transparent label overlay of the wave-22 blend, same key). Client:
-  `radar.basemap` ∈ carto|openfreemap|gibs|cloudless (satellite choices
-  short-circuit the sticky probe; changing basemap where EITHER side is
+  mosaic, z≤14, CC BY-NC-SA; `esri` = Esri World Imagery (wave 22: ArcGIS
+  MapServer path is {z}/{y}/{x} — ROW before COL; the swap lives in the source
+  `url()` builder and NEVER in the client template (maplibre always substitutes
+  {x} then {y} into `/tiles/{source}/{z}/{x}/{y}.jpg`); jpg, z≤19, keyless,
+  attribution "Imagery © Esri, Maxar, Earthstar Geographics"); `usgs` = USGS
+  The National Map imagery (wave 22: host is the SINGULAR
+  `basemap.nationalmap.gov` — the plural spelling has no DNS record; same
+  row-before-col ArcGIS shape, jpg, z≤19 conservative (the service carries
+  z20), US-only — outside the US upstream 404s onto the normal 502 path; the
+  ONE source with `ua: "browser"` — a new optional TileSource field making the
+  proxy's upstream fetch send a desktop browser User-Agent (this upstream
+  refuses non-browser UAs), default UA everywhere else untouched — public
+  domain, attribution "USGS The National Map"); `carto-labels` = Carto
+  `dark_only_labels` @2x, the transparent label overlay of the wave-22 blend,
+  same key). Client:
+  `radar.basemap` ∈ carto|openfreemap|gibs|cloudless|esri|usgs (satellite
+  choices short-circuit the sticky probe — the SATELLITE_CHOICES set +
+  `isSatelliteChoice` in `basemap-cfg.ts` own the family (blend row gating on
+  both settings surfaces); esri/usgs are undated: the date row stays
+  GIBS-only; changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (**wave 22 rework: the satellite raster
   always draws at FULL opacity — alpha-mixing it over a dark carto base

@@ -2,6 +2,7 @@ import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
 import {
   clampSatelliteBlend,
   isBasemapChoice,
+  isSatelliteChoice,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
@@ -288,7 +289,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   blendRow.append(blendLabel, blendInput, blendVal);
 
-  // Date is GIBS-only (the cloudless mosaic is annual, carto has no date);
+  // Date is GIBS-only (cloudless/esri/usgs are undated, carto has no date);
   // the blend only exists over satellite, and never without label tiles.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
@@ -304,7 +305,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     blendVal.textContent = "100 %";
   }
   function syncBlendRow(): void {
-    const off = (basemap !== "gibs" && basemap !== "cloudless") || !cartoOk;
+    const off = !isSatelliteChoice(basemap) || !cartoOk;
     blendInput.disabled = off;
     blendInput.setAttribute("aria-disabled", String(off));
     blendRow.classList.toggle("settings-row-disabled", off);

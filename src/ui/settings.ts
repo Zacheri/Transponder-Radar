@@ -5,6 +5,7 @@ import type { AirKind, CraftKind } from "../../shared/craft.js";
 import {
   clampSatelliteBlend,
   isBasemapChoice,
+  isSatelliteChoice,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
@@ -61,6 +62,8 @@ export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
   ["openfreemap", "Dark — OpenFreeMap"],
   ["gibs", "Satellite — true color (NASA GIBS)"],
   ["cloudless", "Satellite — cloudless (Sentinel-2)"],
+  ["esri", "Satellite — Esri (street level)"],
+  ["usgs", "Satellite — USGS (US, street level)"],
 ];
 
 // Tabbed dialog: every control lives in exactly one pane (panes are
@@ -687,7 +690,7 @@ export function createSettings(
   });
   blendRow.append(blendLabel, blendInput, blendVal);
 
-  // Date is GIBS-only: the cloudless mosaic is annual, carto has no date.
+  // Date is GIBS-only: cloudless/esri/usgs are undated sources, carto has no date.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
     for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn]) {
@@ -705,7 +708,7 @@ export function createSettings(
     blendVal.textContent = "100 %";
   }
   function syncBlendRow(): void {
-    const off = (basemap !== "gibs" && basemap !== "cloudless") || !cartoOk;
+    const off = !isSatelliteChoice(basemap) || !cartoOk;
     blendInput.disabled = off;
     blendInput.setAttribute("aria-disabled", String(off));
     blendRow.classList.toggle("settings-row-disabled", off);

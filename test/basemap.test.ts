@@ -18,6 +18,9 @@ import {
   tilesUrlFor,
   SAT_PRODUCT_ORDER,
   cloudlessTilesUrl,
+  satelliteSource,
+  esriTilesUrl,
+  usgsTilesUrl,
   makeCachedSatProbe,
   newestCachedRealDate,
   PROBE_TILES,
@@ -177,9 +180,9 @@ describe("cartoStyle", () => {
   });
 });
 
-// Wave 14 §C: gibs/cloudless are explicit user choices, never probe outcomes.
-// The auto matrix above is UNTOUCHED for carto/openfreemap — a stored
-// satellite value short-circuits resolveBasemap before any fetch.
+// Wave 14 §C: gibs/cloudless/esri/usgs are explicit user choices, never probe
+// outcomes. The auto matrix above is UNTOUCHED for carto/openfreemap — a
+// stored satellite value short-circuits resolveBasemap before any fetch.
 describe("resolveBasemap — explicit satellite choices short-circuit the matrix", () => {
   function countingFetch(status = 200): { fetch: typeof fetch; calls: string[] } {
     const calls: string[] = [];
@@ -192,7 +195,7 @@ describe("resolveBasemap — explicit satellite choices short-circuit the matrix
     };
   }
 
-  for (const choice of ["gibs", "cloudless"] as const) {
+  for (const choice of ["gibs", "cloudless", "esri", "usgs"] as const) {
     it(`stored ${choice} with an explicit date returns immediately: no probe, no persist`, async () => {
       // An explicit satellite date is the user's pick — honored verbatim (even
       // a black/historical day), never re-probed or rewritten.
@@ -991,11 +994,47 @@ describe("gibsStyle / cloudlessStyle", () => {
     expect(attr).toContain("Contains modified Copernicus Sentinel data 2025");
   });
 
+  // Wave 22 deep-zoom pair. The CLIENT template is the plain local route with
+  // positional {x}/{y}: maplibre always substitutes {x} then {y}, and the
+  // ArcGIS {z}/{y}/{x} order lives server-side in the source url() builder —
+  // never spelled out here.
+  it("esri and usgs are undated z19 satellite sources on their local routes", () => {
+    const cases = [
+      ["esri", "/tiles/esri/{z}/{x}/{y}.jpg", esriTilesUrl()],
+      ["usgs", "/tiles/usgs/{z}/{x}/{y}.jpg", usgsTilesUrl()],
+    ] as const;
+    for (const [choice, url, helper] of cases) {
+      const src = satelliteSource(choice, "2026-11-30") as unknown as Record<string, unknown>;
+      expect(helper).toBe(url);
+      expect(src.type).toBe("raster");
+      expect(src.tiles).toEqual([url]);
+      expect((src.tiles as string[])[0]).not.toMatch(/\d{4}-\d{2}-\d{2}/); // undated, like cloudless
+      expect(src.maxzoom).toBe(19);
+      expect(src.tileSize).toBe(256);
+    }
+    const esri = String((satelliteSource("esri", "") as unknown as Record<string, unknown>).attribution);
+    expect(esri).toContain("Esri");
+    expect(esri).toContain("Maxar");
+    expect(esri).toContain("Earthstar Geographics");
+    expect(String((satelliteSource("usgs", "") as unknown as Record<string, unknown>).attribution)).toBe(
+      "USGS The National Map",
+    );
+  });
+
   it("neither builder reaches a third-party host or carries a key", () => {
-    for (const s of [gibsStyle("2026-11-30"), gibsStyle("2026-11-30", "gibs-aqua"), gibsStyle("2026-11-30", "gibs-noaa20"), cloudlessStyle()]) {
+    for (const s of [
+      gibsStyle("2026-11-30"),
+      gibsStyle("2026-11-30", "gibs-aqua"),
+      gibsStyle("2026-11-30", "gibs-noaa20"),
+      cloudlessStyle(),
+      satelliteStyle("esri", { date: "2026-11-30", blend: 100 }),
+      satelliteStyle("usgs", { date: "2026-11-30", blend: 100 }),
+    ]) {
       const json = JSON.stringify(s);
       expect(json).not.toContain("nasa");
       expect(json).not.toContain("eox");
+      expect(json).not.toContain("arcgis");
+      expect(json).not.toContain("nationalmap");
       expect(json).not.toContain("http://");
       expect(json).not.toContain("?");
     }
@@ -1015,16 +1054,19 @@ describe("satelliteStyle — blend stack (wave 22 label overlay)", () => {
   });
 
   it("blend < 100 keeps the satellite at full opacity and overlays transparent labels", () => {
-    const s = satelliteStyle("cloudless", { date: "2026-11-30", blend: 60 });
-    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, CARTO_LABELS_ID]);
-    const sat = s.layers?.[0] as unknown as Record<string, Record<string, number>>;
-    // The whole point of the fix: imagery never alpha-mixes toward a dark base.
-    expect(sat.paint["raster-opacity"]).toBeUndefined();
-    const src = s.sources?.[CARTO_LABELS_ID] as Record<string, unknown>;
-    expect(src.tiles).toEqual([`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`]);
-    expect(src.tileSize).toBe(256); // @2x upstream, same retina spelling as carto
-    const layer = s.layers?.[1] as unknown as Record<string, Record<string, number>>;
-    expect(layer.paint["raster-opacity"]).toBe(0.4); // (100 − blend) %
+    // Every undated satellite choice joins the stack the same way (wave 22).
+    for (const choice of ["cloudless", "esri", "usgs"] as const) {
+      const s = satelliteStyle(choice, { date: "2026-11-30", blend: 60 });
+      expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, CARTO_LABELS_ID]);
+      const sat = s.layers?.[0] as unknown as Record<string, Record<string, number>>;
+      // The whole point of the fix: imagery never alpha-mixes toward a dark base.
+      expect(sat.paint["raster-opacity"]).toBeUndefined();
+      const src = s.sources?.[CARTO_LABELS_ID] as Record<string, unknown>;
+      expect(src.tiles).toEqual([`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`]);
+      expect(src.tileSize).toBe(256); // @2x upstream, same retina spelling as carto
+      const layer = s.layers?.[1] as unknown as Record<string, Record<string, number>>;
+      expect(layer.paint["raster-opacity"]).toBe(0.4); // (100 − blend) %
+    }
   });
 
   it("no label overlay when carto is unavailable", () => {
@@ -1040,6 +1082,14 @@ describe("satelliteStyle — blend stack (wave 22 label overlay)", () => {
     // cloudless ignores the product entirely (its own undated source):
     const c = satelliteStyle("cloudless", { date: "2026-12-07", blend: 100, product: "gibs-aqua" });
     expect((c.sources?.[SAT_SOURCE_ID] as Record<string, unknown>).tiles).toEqual(["/tiles/cloudless/{z}/{x}/{y}.jpg"]);
+    // …and so do the wave-22 deep-zoom choices:
+    for (const [choice, url] of [
+      ["esri", "/tiles/esri/{z}/{x}/{y}.jpg"],
+      ["usgs", "/tiles/usgs/{z}/{x}/{y}.jpg"],
+    ] as const) {
+      const s = satelliteStyle(choice, { date: "2026-12-07", blend: 100, product: "gibs-aqua" });
+      expect((s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>).tiles).toEqual([url]);
+    }
   });
 });
 

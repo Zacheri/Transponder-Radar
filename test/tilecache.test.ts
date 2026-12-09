@@ -9,10 +9,12 @@ import {
   cloudlessSource,
   createTileCache,
   defaultSources,
+  esriSource,
   gibsAquaSource,
   gibsNoaa20Source,
   gibsSource,
   registerTileRoutes,
+  usgsSource,
   type TileCache,
   type TileCacheOpts,
 } from "../server/tilecache.js";
@@ -67,12 +69,15 @@ interface StubRes {
   body: Uint8Array;
 }
 
-// Stub upstream: records every requested URL, answers with canned responses.
+// Stub upstream: records every requested URL and User-Agent header, answers
+// with canned responses.
 function upstream(responder: (url: string) => StubRes | Promise<StubRes>) {
   const urls: string[] = [];
-  const fetchImpl = (async (input: unknown) => {
+  const userAgents: (string | undefined)[] = [];
+  const fetchImpl = (async (input: unknown, init?: { headers?: Record<string, string> }) => {
     const url = String(input);
     urls.push(url);
+    userAgents.push(init?.headers?.["User-Agent"]);
     const r = await responder(url);
     return {
       ok: r.ok,
@@ -84,7 +89,7 @@ function upstream(responder: (url: string) => StubRes | Promise<StubRes>) {
       arrayBuffer: async () => r.body.buffer as ArrayBuffer,
     };
   }) as unknown as typeof fetch;
-  return { fetchImpl, urls };
+  return { fetchImpl, urls, userAgents };
 }
 
 function throwingFetch(): typeof fetch {
@@ -872,6 +877,80 @@ describe("GET /tiles/cloudless/... — static Sentinel-2 mosaic", () => {
   });
 });
 
+// Wave 22 deep-zoom pair: Esri World Imagery + USGS The National Map. Both
+// ArcGIS MapServer paths take ROW before COLUMN — the swap lives here in the
+// source url() builder, never in the client template (maplibre substitutes
+// {x} then {y} positionally into the local /tiles/:source/{z}/{x}/{y} route).
+describe("GET /tiles/{esri,usgs}/... — deep-zoom ArcGIS pair", () => {
+  const UP: Record<"esri" | "usgs", string> = {
+    esri: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile",
+    usgs: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile",
+  };
+
+  for (const source of ["esri", "usgs"] as const) {
+    it(`${source} builds the {z}/{y}/{x} URL, caches it under static, and re-answers from disk`, async () => {
+      const dir = await tmpDir();
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(6) }));
+      const cache = makeCache({ dir, fetchImpl });
+      await cache.init();
+      const app = await serve(cache);
+
+      const res = await app.inject({ method: "GET", url: `/tiles/${source}/12/3477/1581.jpg` });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toContain("image/jpeg");
+      expect(urls).toEqual([`${UP[source]}/12/1581/3477`]); // z12 x3477 y1581 → row 1581, col 3477
+      expect(new Uint8Array(await readFile(join(dir, source, "static", "12", "3477", "1581.jpg")))).toEqual(png(6));
+      await app.inject({ method: "GET", url: `/tiles/${source}/12/3477/1581.jpg` });
+      expect(urls).toHaveLength(1); // the hit never re-fetches
+      await app.close();
+    });
+
+    it(`${source} 400s a date segment and 404s the wrong ext without an upstream hit`, async () => {
+      const dir = await tmpDir();
+      const { fetchImpl, urls } = upstream(() => ({ ok: true, contentType: "image/jpeg", body: png(6) }));
+      const cache = makeCache({ dir, fetchImpl });
+      await cache.init();
+      const app = await serve(cache);
+      expect((await app.inject({ method: "GET", url: `/tiles/${source}/2026-12-08/1/0/0.jpg` })).statusCode).toBe(400);
+      expect((await app.inject({ method: "GET", url: `/tiles/${source}/1/0/0.png` })).statusCode).toBe(404);
+      expect(urls).toHaveLength(0);
+      await app.close();
+    });
+  }
+
+  it("only the usgs upstream request carries the browser UA; carto fetches headerless", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls, userAgents } = upstream((url) => ({
+      ok: true,
+      contentType: url.includes("/MapServer/tile/") ? "image/jpeg" : "image/png", // ArcGIS paths carry no extension
+      body: png(1),
+    }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    expect((await app.inject({ method: "GET", url: "/tiles/3/4/2.png" })).statusCode).toBe(200); // carto
+    expect((await app.inject({ method: "GET", url: "/tiles/usgs/12/3477/1581.jpg" })).statusCode).toBe(200);
+    expect(urls).toHaveLength(2);
+    expect(userAgents[0]).toBeUndefined(); // default UA for every other source
+    expect(userAgents[1]).toMatch(/^Mozilla\/5\.0 .*Chrome\//);
+    await app.close();
+  });
+
+  // USGS is US-only: outside the coverage the upstream 404s, and that lands
+  // on the existing 502 path (nothing stored, honest no-imagery rendering).
+  it("usgs maps an upstream 404 to a 502 and caches nothing", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl } = upstream(() => ({ ok: false, status: 404, body: new Uint8Array(0) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    const res = await app.inject({ method: "GET", url: "/tiles/usgs/12/3477/1581.jpg" });
+    expect(res.statusCode).toBe(502);
+    expect(await existsFile(join(dir, "usgs", "static", "12", "3477", "1581.jpg"))).toBe(false);
+    await app.close();
+  });
+});
+
 describe("cache isolation across sources and dates", () => {
   it("the same z/x/y in three spellings is three files, three entries, three bodies", async () => {
     const dir = await tmpDir();
@@ -1177,7 +1256,16 @@ describe("GET /tiles/probe/:source — per-source health probe", () => {
 describe("source registry wiring", () => {
   it("defaultSources carries the wave-14 sources plus the wave-21 GIBS products", () => {
     const src = defaultSources("k");
-    expect(Object.keys(src)).toEqual(["carto", "carto-labels", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless"]);
+    expect(Object.keys(src)).toEqual([
+      "carto",
+      "carto-labels",
+      "gibs",
+      "gibs-aqua",
+      "gibs-noaa20",
+      "cloudless",
+      "esri",
+      "usgs",
+    ]);
     expect(src.carto).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
     expect(src.carto.cacheDates).toBeUndefined();
     // Wave 22 label overlay: same key, same png/z19 contract as carto, and
@@ -1195,6 +1283,17 @@ describe("source registry wiring", () => {
     }
     expect(src.cloudless).toMatchObject({ ext: "jpg", maxzoom: 14 });
     expect(src.cloudless.cacheDates).toBeUndefined();
+    // Wave 22 deep-zoom pair: jpg, z19, keyless, undated, single-sample probe.
+    for (const key of ["esri", "usgs"] as const) {
+      expect(src[key]).toMatchObject({ ext: "jpg", maxzoom: 19 });
+      expect(src[key].cacheDates).toBeUndefined();
+      expect("key" in src[key]).toBe(false);
+      expect(src[key].probeUrls?.("2026-12-08")).toHaveLength(1);
+    }
+    // Only usgs refuses non-browser User-Agents upstream; nobody else opts in.
+    expect(src.usgs.ua).toBe("browser");
+    for (const key of ["carto", "carto-labels", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless", "esri"] as const)
+      expect(src[key].ua).toBeUndefined();
   });
 
   it("the source url builders match the researched templates", () => {
@@ -1221,6 +1320,13 @@ describe("source registry wiring", () => {
     ]);
     expect(cloudlessSource.url(2, 1, 0)).toBe(
       "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/2/0/1.jpg",
+    );
+    // ArcGIS MapServer order is {z}/{y}/{x} — row before column, for both.
+    expect(esriSource.url(12, 3477, 1581)).toBe(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/12/1581/3477",
+    );
+    expect(usgsSource.url(12, 3477, 1581)).toBe(
+      "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/12/1581/3477",
     );
   });
 });

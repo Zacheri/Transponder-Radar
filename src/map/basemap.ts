@@ -11,8 +11,10 @@ import {
   saveSatelliteDateWanted,
   shiftIsoDate,
   todayIso,
+  isSatelliteChoice,
   type BasemapChoice,
   type SatDateProvenance,
+  type SatelliteChoice,
   type SatelliteDateHint,
 } from "../data/basemap-cfg.js";
 import type { StorageLike } from "../data/icon-colors.js";
@@ -73,10 +75,10 @@ export async function probeCarto(fetchImpl: typeof fetch = fetch): Promise<Carto
  * nothing, so an offline reload keeps using the tile cache the spec
  * promises instead of fetching a doomed OpenFreeMap style.
  *
- * Wave 14 §C: a stored gibs/cloudless choice is an explicit user pick and
- * short-circuits the matrix before the probe — the matrix's whole job is
- * picking a dark basemap when the user hasn't chosen; it must never flip or
- * re-persist a satellite value.
+ * Wave 14 §C: a stored satellite-family choice (gibs/cloudless/esri/usgs) is
+ * an explicit user pick and short-circuits the matrix before the probe — the
+ * matrix's whole job is picking a dark basemap when the user hasn't chosen;
+ * it must never flip or re-persist a satellite value.
  */
 export async function resolveBasemap(
   fetchImpl: typeof fetch = fetch,
@@ -85,7 +87,7 @@ export async function resolveBasemap(
   now?: Date,
 ): Promise<BasemapChoice> {
   const stored = loadBasemap(storage);
-  if (stored === "gibs" || stored === "cloudless") {
+  if (isSatelliteChoice(stored)) {
     // Explicit satellite pick, but the DATE may still be the absent default.
     // GIBS publishes a recent day as a uniform all-black composite for hours
     // after midnight UTC (the newest complete day is regularly all-black —
@@ -545,8 +547,13 @@ export const SAT_LAYER_ID = "satellite";
 export const GIBS_ATTRIBUTION = "NASA GIBS Terra/Aqua/VIIRS True Color (LANCE)";
 export const CLOUDLESS_ATTRIBUTION =
   "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025)";
+// Deep-zoom satellite choices (wave 22): required attribution strings,
+// verbatim from the providers' terms (Esri demands credit; USGS is public
+// domain and names itself here).
+export const ESRI_ATTRIBUTION = "Imagery © Esri, Maxar, Earthstar Geographics";
+export const USGS_ATTRIBUTION = "USGS The National Map";
 
-export type SatelliteChoice = "gibs" | "cloudless";
+export type { SatelliteChoice };
 
 export function tilesUrlFor(product: SatProduct, date: string): string {
   return `/tiles/${product}/${date}/{z}/{x}/{y}.jpg`;
@@ -560,16 +567,33 @@ export function cloudlessTilesUrl(): string {
   return "/tiles/cloudless/{z}/{x}/{y}.jpg";
 }
 
+export function esriTilesUrl(): string {
+  return "/tiles/esri/{z}/{x}/{y}.jpg";
+}
+
+export function usgsTilesUrl(): string {
+  return "/tiles/usgs/{z}/{x}/{y}.jpg";
+}
+
 export function satelliteSource(
   choice: SatelliteChoice,
   date: string,
   product: SatProduct = "gibs",
 ): maplibregl.RasterSourceSpecification {
-  return choice === "gibs"
+  if (choice === "gibs") {
     // GoogleMapsCompatible_Level9: EPSG:3857, 256 px, z ≤ 9 (over-scale, no 404s).
-    ? { type: "raster", tiles: [tilesUrlFor(product, date)], tileSize: 256, maxzoom: 9, attribution: GIBS_ATTRIBUTION }
-    // Sentinel-2 cloudless 2025 annual mosaic: static path, z ≤ 14.
-    : { type: "raster", tiles: [cloudlessTilesUrl()], tileSize: 256, maxzoom: 14, attribution: CLOUDLESS_ATTRIBUTION };
+    return { type: "raster", tiles: [tilesUrlFor(product, date)], tileSize: 256, maxzoom: 9, attribution: GIBS_ATTRIBUTION };
+  }
+  // Undated family: the client template is always the LOCAL
+  // /tiles/:source/{z}/{x}/{y} route — any y/x swap lives server-side in the
+  // source url() builder (maplibre substitutes {x} then {y} positionally).
+  const undated =
+    choice === "cloudless"
+      ? { tiles: [cloudlessTilesUrl()], maxzoom: 14, attribution: CLOUDLESS_ATTRIBUTION } // Sentinel-2 cloudless 2025 annual mosaic
+      : choice === "esri"
+        ? { tiles: [esriTilesUrl()], maxzoom: 19, attribution: ESRI_ATTRIBUTION } // Esri World Imagery, street level
+        : { tiles: [usgsTilesUrl()], maxzoom: 19, attribution: USGS_ATTRIBUTION }; // USGS National Map, US-only
+  return { type: "raster", tileSize: 256, ...undated };
 }
 
 // No raster cross-fade in satellite styles (fix wave 2026-12-07): maplibre
@@ -638,7 +662,7 @@ export interface SatelliteStackOpts {
   date: string;
   blend: number; // 100 = pure satellite; < 100 overlays labels at (100 − blend) %
   cartoAvailable?: boolean; // false → no label overlay (spec §F4)
-  /** GIBS true-color product; ignored by cloudless. Defaults to "gibs". */
+  /** GIBS true-color product; ignored by the undated sources. Defaults to "gibs". */
   product?: SatProduct;
 }
 

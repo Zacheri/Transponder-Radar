@@ -44,11 +44,12 @@ function throwingStorage(): StorageLike {
 
 describe("loadBasemap", () => {
   // Wave 14 §C: the key grew from the two probe-matrix values to four; the
-  // satellite values are explicit user choices. Old stored values stay valid
-  // (migration = the parser simply accepts more), corrupt stays null.
-  it("all four choices parse; absent/corrupt yield null", () => {
+  // satellite values are explicit user choices, and wave 22 grew it to six
+  // with the esri/usgs deep-zoom pair. Old stored values stay valid (migration
+  // = the parser simply accepts more), corrupt stays null.
+  it("all six choices parse; absent/corrupt yield null", () => {
     expect(loadBasemap(stubStorage())).toBeNull();
-    for (const v of ["carto", "openfreemap", "gibs", "cloudless"]) {
+    for (const v of ["carto", "openfreemap", "gibs", "cloudless", "esri", "usgs"]) {
       expect(loadBasemap(stubStorage({ "radar.basemap": v }))).toBe(v);
     }
     for (const raw of ["", "CARTO", "carto ", "Carto", "banana", "{}", "null", "GIBS", "satellite"]) {
@@ -61,9 +62,9 @@ describe("loadBasemap", () => {
 });
 
 describe("saveBasemap", () => {
-  it("round-trips all four values under radar.basemap", () => {
+  it("round-trips all six values under radar.basemap", () => {
     const s = stubStorage();
-    for (const v of ["carto", "openfreemap", "gibs", "cloudless"] as const) {
+    for (const v of ["carto", "openfreemap", "gibs", "cloudless", "esri", "usgs"] as const) {
       saveBasemap(v, s);
       expect(s.map.get("radar.basemap")).toBe(v);
       expect(loadBasemap(s)).toBe(v);

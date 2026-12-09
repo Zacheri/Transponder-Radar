@@ -3,7 +3,8 @@ import type { StorageLike } from "./icon-colors.js";
 // Last DEFINITIVE basemap choice, persisted under radar.basemap. Since wave
 // 14 the key holds four values: "carto" | "openfreemap" are the probe-matrix
 // outcomes, "gibs" | "cloudless" are explicit satellite user choices (spec
-// §C) — never a probe outcome, never rewritten by the matrix. The carto
+// §C) — never a probe outcome, never rewritten by the matrix; wave 22 adds
+// the deep-zoom satellite choices "esri" | "usgs" to that family. The carto
 // values are read only when a probe is inconclusive (the server could not
 // reach upstream): an offline reload then replays the working choice — carto
 // hits the server's tile cache, openfreemap the browser's style cache.
@@ -14,9 +15,19 @@ const KEY = "radar.basemap";
 const DATE_KEY = "radar.satelliteDate";
 const BLEND_KEY = "radar.satelliteBlend";
 
-export type BasemapChoice = "carto" | "openfreemap" | "gibs" | "cloudless";
+export type BasemapChoice = "carto" | "openfreemap" | "gibs" | "cloudless" | "esri" | "usgs";
 
-const CHOICES: readonly string[] = ["carto", "openfreemap", "gibs", "cloudless"];
+const CHOICES: readonly string[] = ["carto", "openfreemap", "gibs", "cloudless", "esri", "usgs"];
+
+// Satellite family: explicit user picks rendered by satelliteStyle (full
+// opacity imagery + label overlay) and short-circuiting the carto probe.
+// The date row is GIBS-only — cloudless/esri/usgs are undated sources.
+export type SatelliteChoice = Extract<BasemapChoice, "gibs" | "cloudless" | "esri" | "usgs">;
+export const SATELLITE_CHOICES: readonly SatelliteChoice[] = ["gibs", "cloudless", "esri", "usgs"];
+
+export function isSatelliteChoice(v: BasemapChoice | null): v is SatelliteChoice {
+  return v !== null && (SATELLITE_CHOICES as readonly string[]).includes(v);
+}
 
 export function isBasemapChoice(v: unknown): v is BasemapChoice {
   return typeof v === "string" && CHOICES.includes(v);
