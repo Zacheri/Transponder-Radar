@@ -1,5 +1,5 @@
 import { AIR_KINDS } from "../shared/craft.js";
-import type { CraftStore } from "./store.js";
+import type { CraftWriter } from "./store.js";
 import { normalizeOpenSky } from "./normalize.js";
 import type { Craft, AirKind } from "../shared/craft.js";
 import type { TokenProvider } from "./opensky-auth.js";
@@ -34,7 +34,7 @@ export interface OpenSkyPollerOpts {
   url?: string;
   pollMs: number;
   graceMs: number;
-  store: CraftStore;
+  store: CraftWriter;
   fetchImpl?: typeof fetch;
   now?: () => number;
   log?: (msg: string) => void;

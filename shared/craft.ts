@@ -27,6 +27,10 @@ export interface Craft {
   // snapshots and runs without an FAA provider leave it unset, and the
   // client falls back (src/data/features.ts).
   icon?: string;
+  // Composite provenance: which feed currently wins this id's position
+  // (multi-source composer, spec 2026-12-08 §2). Purely informational —
+  // renderers must not branch on it.
+  src?: string;
   lat: number;
   lon: number;
   speed: number | null;

@@ -33,6 +33,7 @@ import { resolveAirIcon } from "./icons.js";
 import { IconPack } from "./iconpack.js";
 import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
+import { createComposer } from "./compose.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
@@ -112,6 +113,9 @@ export async function buildApp(deps: ServerDeps = {}) {
     iconPack = deps.iconPack;
   }
   const store = deps.store ?? new CraftStore();
+  // Multi-source composition (spec 2026-12-08 §2): feeds write tagged views;
+  // the composite lands in the store newest-wins, others act as redundancy.
+  const composer = createComposer({ store });
   const faaDir = resolve(process.cwd(), "data/faa");
   const faa: FaaProvider | null =
     deps.faa === undefined
@@ -160,14 +164,14 @@ export async function buildApp(deps: ServerDeps = {}) {
     new OpenSkyPoller({
       pollMs: config.OPENSKY_POLL_MS,
       graceMs: 30000,
-      store,
+      store: composer.feed("opensky"),
       log,
       tokenProvider: openskyToken,
       resolveIcon: faa ? resolveCraftIcon : undefined,
       traffic,
       journal: rawJournal ?? undefined,
     });
-  const ais = deps.ais ?? new AisClient({ apiKey: config.AISSTREAM_API_KEY, store, log, traffic, journal: rawJournal ?? undefined });
+  const ais = deps.ais ?? new AisClient({ apiKey: config.AISSTREAM_API_KEY, store: composer.feed("aisstream"), log, traffic, journal: rawJournal ?? undefined });
   const settingsOpts = {
     file: settingsFile,
     envDefaults: {
@@ -211,7 +215,7 @@ export async function buildApp(deps: ServerDeps = {}) {
       name: "aiscast",
       url: AISCAST_URL,
       apiKey: config.AISCAST_API_KEY,
-      store,
+      store: composer.feed("aiscast"),
       trackAttribution: true,
       boxesProvider: () => composeTiles(aisAimedHome(), aisFollow).map(boxesFor),
       log,
@@ -697,6 +701,7 @@ export async function buildApp(deps: ServerDeps = {}) {
 
   const sweeper = setInterval(() => {
     store.sweep(Date.now(), config.STALE_MS, config.REMOVE_MS);
+    composer.sweep(Date.now());
   }, 5000);
 
   hub.start();

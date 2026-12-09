@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import type { BoundingBoxes } from "./ais-tiles.js";
-import type { CraftStore } from "./store.js";
+import type { CraftWriter } from "./store.js";
 import {
   normalizePositionReport,
   normalizeShipStaticData,
@@ -28,7 +28,7 @@ const GLOBAL_BOXES = Object.freeze([
 export interface AisClientOpts {
   url?: string;
   apiKey: string;
-  store: CraftStore;
+  store: CraftWriter;
   wsImpl?: typeof WebSocket;
   now?: () => number;
   log?: (msg: string) => void;

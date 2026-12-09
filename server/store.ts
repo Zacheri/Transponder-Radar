@@ -1,5 +1,17 @@
 import type { Craft, Domain } from "../shared/craft.js";
 
+// Structural surface feeds write through (CraftStore satisfies it; the
+// multi-source composer hands each feed a tagged view — spec 2026-12-08 §2).
+export interface CraftWriter {
+  upsert(items: Craft | Craft[], now: number): void;
+  pruneAir(present: Set<string>, now: number, graceMs: number): string[];
+  get(id: string): Craft | undefined;
+  all(): Craft[];
+  sweep(now: number, staleMs: number, removeMs: number): string[];
+  drainDirty(domain: Domain): { upsert: Craft[]; remove: string[] };
+  readonly size: number;
+}
+
 export class CraftStore {
   private craft = new Map<string, Craft>();
   private dirtyUpsert = new Set<string>();
