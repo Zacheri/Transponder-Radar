@@ -14,10 +14,13 @@ source for a future per-source timeline. All sources free-tier; keys via
   gs, track, lat, lon, baro_rate, category, seen). Live-verified: keyless
   point query returns real data. Full-globe `?all` remains feeder-gated
   (memory #50 re-confirmed) — adsb.lol is therefore a VIEWPORT-fill source.
-- **adsb.fi opendata** — `opendata.adsb.fi/api/v2/...`, keyless, 1 req/s
-  (4xx/429 count against the limit). ADSBx-v2 shapes. Public endpoints are
-  point/mil/hex only; snapshot is feeder-gated. Second viewport-fill /
-  redundancy source, used when no adsb.lol key is configured.
+- **adsb.fi opendata** — `opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{dist}`
+  (dist ≤ 250 nm; the v2 point form 400s — v3 is the documented new shape,
+  live-verified keyless 2026-12-09 returning readsb-flavored `{"ac":[...]}`),
+  keyless, 1 req/s (4xx/429 count toward the limit — never fire on error).
+  Public endpoints are point/mil/hex only; snapshot is feeder-gated. Second
+  viewport-fill / redundancy source, used when no adsb.lol key is configured.
+  Terms: personal non-commercial + cite "adsb.fi" with link (attribution row).
 - **adsb.no** — api host did not resolve 2026-12-08; DROP (superseded by adsb.fi).
 - **Esri World Imagery** — `server.arcgisonline.com/ArcGIS/rest/services/
   World_Imagery/MapServer/tile/{z}/{y}/{x}` (y BEFORE x), JPEG, live z19,
@@ -113,14 +116,15 @@ source for a future per-source timeline. All sources free-tier; keys via
   free (its select imports the shared options list).
 
 ## Rollout (implementation order — each step ships through the full gate)
-1. rawJournal + wiring at existing edges (opensky/aisstream/aiscast) — no
-   behavior change otherwise; test journal rotate/corrupt/cap.
-2. esri + usgs tile sources + basemap choices (pure tilecache/basemap wave).
-3. Composer refactor behind OpenSky-only (behavior-preserving) with a full
-   test matrix: newest-wins, source-stale, all-stale remove, id-space dedupe.
-4. adsb-fill (adsb.fi default, adsb.lol when key present) + viewport point
-   polling + quota gate + sliders + attribution.
-5. Status/HUD surfaces + docs.
+1. ✅ rawJournal + wiring at existing edges — commit 12dcb18.
+2. ✅ esri + usgs tile sources + basemap choices — commit a0744dc (USGS host
+   corrected to the singular `basemap.nationalmap.gov`; live tiles verified).
+3. ✅ Composer behind existing feeds (behavior-preserving; full matrix:
+   newest-wins, priority ties, pruneAir hold/fallback, reap) — commit 7c9aef6.
+4. ✅ adsb-fill (adsb.fi default, adsb.lol when key present) + viewport point
+   polling + quota gate + sliders + attribution — commit 2c059ef (both
+   providers live-verified 2026-12-09 — same aircraft returned by each).
+5. ✅ Status/HUD surfaces + docs fold — final docs commit of this wave.
 
 ## Non-goals (this wave)
 - Per-source timeline playback UI (future wave; today's journal is its feed).

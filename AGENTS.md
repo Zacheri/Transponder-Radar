@@ -42,15 +42,19 @@ in the repo root and gitignored. Values: `AISSTREAM_API_KEY`,
 `AISCAST_API_KEY`,
 `OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`, `CARTO_API_KEY`
 (`VITE_CARTO_API_KEY` is the retired browser-side spelling — still accepted as a
-fallback since wave 13, when the key moved fully server-side).
+fallback since wave 13, when the key moved fully server-side),
+`ADSBLOL_API_KEY` (optional; the adsb.lol fill runs only with this free key).
 `.env.example` holds empty secrets plus non-secret defaults (`PORT`,
 `OPENSKY_POLL_MS`, `BATCH_MS`, `STALE_MS`, `REMOVE_MS`, `HISTORY_SNAPSHOT_MS`,
 `HISTORY_MAX_BYTES`, `FAA_REFRESH_MS`, `TILE_CACHE_MAX_BYTES` — tile cache cap,
-default 500 MB). When reporting or committing, never
+default 500 MB, `RAW_JOURNAL_MAX_BYTES` — raw source journal cap, default
+2 GB, `ADSBFI_ENABLED` — keyless adsb.fi fill opt-out, `ADSBFILL_POLL_MS`).
+When reporting or committing, never
 print the secret values.
 
 `data/` (gitignored) is a local runtime cache — `data/faa/` (FAA registry
-cache + `enrichment.json`), `data/history/` (timeline snapshots). Never
+cache + `enrichment.json`), `data/history/` (timeline snapshots),
+`data/sources/` (raw per-source journals). Never
 commit it; delete it to reset all cached data.
 
 ## Execution conventions (established with the user)
@@ -492,6 +496,54 @@ Recolor limit: `recolorPixels`
 (`shared/pack-transforms.ts`) recolors only near‑white pixels (r, g, b all
 ≥ 200) — non‑white painted details keep their color.
 
+### ADS-B fill feeds (`server/adsb-fill.ts`, spec 2026-12-08)
+
+- Viewport point-poll mirroring the aiscast AIS fill: aimed by
+  `{type:"adsb.tile",lat,lon}` (same moveend debounce as `ais.tile`, its own
+  enable gate), deferred-connect until first aimed (never aimed = zero
+  network), radius 120 nm, rate 10–120 s (`feed.rate` ids `adsblol`/`adsbfi`,
+  slider band clamped in `adsb-fill.ts`).
+- **adsb.lol** — `api.adsb.lol/v2/point/{lat}/{lon}/{rNm}`, header
+  `x-api-key`; runs only with `ADSBLOL_API_KEY` (free mint at adsb.lol/mmb;
+  keyless 500/day exists but adsb.fi already covers that tier). ODbL — HUD
+  attribution link required (rendered). **adsb.fi** — keyless
+  `opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{nm}` (dist ≤ 250; the v2
+  point form 400s), 1 req/s upstream — on unless `ADSBFI_ENABLED=0`. Terms:
+  personal/non-commercial + cite with link.
+- Same `{"ac":[...]}` readsb shape on both (live-verified 2026-12-09: same
+  aircraft from both providers). `normalizeReadsb` maps to `Craft` (feet/kt
+  native, `seen` s→updatedAt, `alt_baro:"ground"`→onGround).
+- UTC-day budgets (memory-only, `creditsToday` idiom): adsb.lol 1,000/day
+  keyed, adsb.fi 10,000; exhaustion pauses silently to UTC tomorrow
+  (`status().paused`; HUD attribution reads `paused`). 429 honors
+  `retry-after`, else exponential ×2 (cap 5 min). Bodies raw-journaled and
+  traffic-counted like every WAN edge.
+- Composite: fills write `composer.feed("adsblol"|"adsbfi")` — newest receive
+  wins per id, OpenSky's `pruneAir` sweep holds craft that a fresh fill
+  streams (and re-provenances them); `Craft.src` names the winning feed.
+  Timeline/replay are unaffected (they read the composed HistoryRecorder).
+
+### Raw source journals (`server/rawjournal.ts`)
+
+Every ADS-B/AIS WAN body is journaled VERBATIM per source under
+`data/sources/<source>/<ms>-<nonce>-<seq>.jsonl.gz` (gzip jsonl, one file per
+flush tick): fire-and-forget, never-throws, gzip-capped
+(`RAW_JOURNAL_MAX_BYTES`, default 2 GB, init census + oldest-first eviction).
+The maximalist record for a future per-source timeline; nothing reads it
+back yet (`status().sources = {journalBytes,journalFiles,journalRefused}`).
+
+### Multi-source composition (`server/compose.ts`)
+
+Feeds never touch `CraftStore` directly: `composer.feed(id)` tags every
+upsert; the composite per id is the freshest sighting (ties: opensky >
+adsblol > adsbfi > aisstream > aiscast), so redundant feeds are live
+redundancy and single-source behavior is byte-identical to pre-composer.
+OpenSky's `pruneAir(present)` runs through the composer: ids with a fresh
+(≤3 min) non-opensky sighting are held and re-published under that fill,
+stale ones prune exactly as before (never resurrected). `composer.sweep`
+rides the store sweep interval (reap 3×stale, fallback republish).
+`composer.stats()` = provenance census (status has no consumer yet).
+
 ### aisstream.io (`server/ais.ts`)
 
 - Auth is an **in-band JSON subscription** sent after WS `open` (NOT headers):
@@ -746,6 +798,12 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   client — url/name/boxesProvider/attribution injectable; index.ts runs two
   instances: primary aisstream + the `aiscast` fill client aimed by
   `ais-tiles.ts` composed home/follow tiles),
+  `compose.ts` (createComposer — newest-wins multi-source composite, feeds
+  write tagged `feed(id)` views, see Multi-source composition),
+  `adsb-fill.ts` (createAdsbFill — adsb.lol/adsb.fi viewport point-poll fill,
+  normalizeReadsb, budgets + backoff),
+  `rawjournal.ts` (createRawJournal — verbatim per-source WAN archive into
+  data/sources/, see Raw source journals),
   `normalize.ts` (raw → `Craft`), `classify.ts` (kind inference from
   callsign/`aisType`; exports `N_NUMBER_RE`), `history.ts` (HistoryRecorder:
   gzipped snapshots to `data/history/`, size-capped eviction, `seek()`; tiered
@@ -924,7 +982,7 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   touches localStorage.
 - WS protocol (both ends mirror it, no shared file):
   client → server: `{type:"feed.rate",feed,ms}` (`feed` ∈ hub `FEED_IDS` =
-  `["opensky", "ais"]`; the server clamps `feed.rate`/`ais` to [60000, 600000]
+  `["opensky", "ais", "adsblol", "adsbfi"]`; the server clamps `feed.rate`/`ais` to [60000, 600000]
   (default 120000; `AIS_FLUSH_*` in `hub.ts`) — bounds agree with the client
   slider — and ignores non-finite values; a
   new service adds one `feedRate` handler entry in `index.ts` + a slider via
@@ -941,6 +999,10 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `{type:"ais.tile",lat,lon}` (viewport center; sent from the client's
   moveend 1 s debounce only while status `secondary.enabled` — multiple
   connected browsers are last-writer-wins, by design),
+  `{type:"adsb.tile",lat,lon}` (same debounce/gate as `ais.tile` but while
+  either fill is enabled — `feeds.adsblol.enabled || feeds.adsbfi.enabled`;
+  first aim starts the fills (deferred connect), last-writer-wins,
+  memory-only),
   `{type:"zones.config",kinds,boostMs,auto{enabled,createMin,standdownAt},
   sections[{id,kinds,boostMs,b}]}` (boost config v2, full replace; v1 frames
   still valid — the poller materializes today's auto defaults; the hub
@@ -963,9 +1025,12 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   server → client: `{type:"snapshot",craft}`, `{type:"update",upsert,remove}`
   (craft objects carry an optional `icon` — air shape family / sea kind /
   absent in pre-icon snapshots),
-  `{type:"status",feeds:{opensky:{lastOkAt,lastError,pollMs,boost?},ais:{connected,enabled,lastError,lastMessageAt,flushMs,secondary:{enabled,connected,lastError,lastMessageAt,attributions,boxes?}}},settings:{storageCapGb,ramCacheGb,cacheUsedBytes,homeRegion},history:{from,to,snapshots},faa:{state,updatedAt,aircraft,lastError},icons:{state,count,updatedAt,lastError},hotzones,serverTime}`
+  `{type:"status",feeds:{opensky:{lastOkAt,lastError,pollMs,boost?},ais:{connected,enabled,lastError,lastMessageAt,flushMs,secondary:{enabled,connected,lastError,lastMessageAt,attributions,boxes?}},adsblol?,adsbfi?},settings:{storageCapGb,ramCacheGb,cacheUsedBytes,homeRegion},history:{from,to,snapshots},faa:{state,updatedAt,aircraft,lastError},icons:{state,count,updatedAt,lastError},tiles?,sources?,hotzones,serverTime}`
   (icons.state: ready|downloading|failed|absent; `secondary` is non-nullable —
-  disabled = `enabled:false` zeroed, never null; `homeRegion` is
+  disabled = `enabled:false` zeroed, never null; `adsblol`/`adsbfi` (wave 22)
+  = `AdsbFillStatus {enabled,provider,lastOkAt,lastError,pollMs,dayCount,
+  dayBudget,paused}` — disabled = `enabled:false` zeroed, absent on legacy
+  frames, every client read `??`-guarded; `homeRegion` is
   `{lat,lon}|null`; `boost` = poller BoostStatus v2
   `{active,count,intervalMs,paused:"credits"|"standdown"|null,zones,
   sectionsActive,sectionsIdle,creditsToday}` — `count` = distinct craft in
