@@ -277,6 +277,7 @@ export async function run(): Promise<Evidence> {
     // Probes use saturated channel colors (the cloud detector wants a pure
     // channel on dark others — white would fail its own test).
     const cloudEdgeCss = (id: string, axis: 0 | 1 | 2, win = 320): { edge: number; cloud: { n: number; w: number; h: number } } => {
+      layer.syncProjected(); // perf wave: the pick mirror is on-demand
       const apex = layer.getProjected().get(id);
       if (!apex) throw new Error(`no projected position for ${id}`);
       const cx = Math.round(apex.x * dpr);
@@ -381,6 +382,7 @@ export async function run(): Promise<Evidence> {
       const blue: Air3dCraft = { ...craftAt("blue", 0.22, SQ, "#0000ff"), speedKt: 250 };
       layer.setCraft([red, blue]);
       await settle(map, renders);
+      layer.syncProjected(); // perf wave: the pick mirror is on-demand
       const a1 = layer.getProjected().get("red");
       const a2 = layer.getProjected().get("blue");
       if (!a1 || !a2) throw new Error("overlap craft not projected");

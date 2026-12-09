@@ -29,6 +29,10 @@ export function craftLayerDefs(filter: any): LayerSpecification[] {
     {
       ...common,
       id: "craft-labels",
+      // minzoom = this layer's own opacity-ramp start: below it the text was
+      // invisible anyway, and minzoom (unlike visibility:none or text-opacity)
+      // actually skips symbol placement — the globe's dominant CPU cost.
+      minzoom: 4,
       layout: {
         "text-field": ["get", "label"],
         "text-font": [...CRAFT_TEXT_FONT],
@@ -47,6 +51,7 @@ export function craftLayerDefs(filter: any): LayerSpecification[] {
     {
       ...common,
       id: "craft-sublabels",
+      minzoom: 8, // own ramp start, same placement-skip rule as craft-labels
       layout: {
         "text-field": ["get", "sublabel"],
         "text-font": [...CRAFT_TEXT_FONT],

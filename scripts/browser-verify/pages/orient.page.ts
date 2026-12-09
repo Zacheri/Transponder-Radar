@@ -164,6 +164,7 @@ export async function run(): Promise<Evidence> {
     layer.setCraft(AIR);
     map.addLayer(layer as unknown as maplibregl.CustomLayerInterface);
     await pumpFrames(map, () => ev.frames >= 6, 25000);
+    layer.syncProjected(); // perf wave: the pick mirror is on-demand
 
     const dpr = map.getCanvas().width / (map.getContainer().clientWidth || 1);
     const H = map.getCanvas().height;

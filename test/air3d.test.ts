@@ -812,11 +812,12 @@ describe("createAir3dLayer — GL stub", () => {
     expect(gl.count("bufferData")).toBe(uploads + 5);
   });
 
-  it("caches screen projections per frame for the hit test", () => {
+  it("caches screen projections per frame for the hit test (while pointer-warm)", () => {
     const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5 });
     const gl = fakeGl();
     layer.onAdd(fakeMap(twoIcons) as never, gl as never);
     setCraftTwo(layer);
+    layer.notePointer(); // pick activity arms the per-frame mirror
     layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
     const projected = layer.getProjected();
     expect(projected.size).toBe(2);
@@ -883,6 +884,7 @@ describe("createAir3dLayer — GL stub", () => {
     const gl = fakeGl();
     layer.onAdd(fakeMap(twoIcons) as never, gl as never);
     setCraftTwo(layer);
+    layer.notePointer(); // warm window: the mirror keeps rebuilding per frame
     layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
     const first = layer.getProjected();
     const entryA = first.get("a")!;
@@ -926,6 +928,137 @@ describe("createAir3dLayer — GL stub", () => {
     const ops = gl.calls.length;
     layer.dispose();
     expect(gl.calls.length).toBe(ops);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// perf wave (docs/superpowers/specs/2026-12-08-globe-perf-findings.md):
+// probe cache (#1) + pre-projection cull (#2), hit-mirror idle gate (#3)
+// ---------------------------------------------------------------------------
+
+// MAIN without the z→w term: everything projects, and the positions differ
+// from MAIN's (the camera-change assertions).
+const MAIN2 = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, 0.25, 0, 1]);
+
+describe("probe cache and bake cull (perf wave #1 + #2)", () => {
+  const four = () =>
+    ["0", "12", "24", "36"].map((lon) => craft({ id: `c${lon}`, lon: Number(lon), altFt: 30000 }));
+
+  function bakedLayer() {
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap({ narrowbody: raster(96) }) as never, gl as never);
+    return { layer, gl };
+  }
+
+  it("same camera re-bakes on cache hits; a camera change drops the generation", () => {
+    const { layer, gl } = bakedLayer();
+    const list = four();
+    layer.setCraft(list);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    let s = layer.probeStats();
+    expect([s.misses, s.hits, s.culled]).toEqual([4, 0, 0]); // cold bake probes every bucket
+
+    layer.setCraft([...list]); // data frame, same camera
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    s = layer.probeStats();
+    expect([s.misses, s.hits]).toEqual([4, 4]); // re-bake reads the cache, no new probes
+
+    layer.setCraft([...list]);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN2 }) as never);
+    s = layer.probeStats();
+    expect([s.misses, s.hits]).toEqual([8, 4]); // new generation: re-probe, nothing reused
+  });
+
+  it("a far-side craft is culled before the probe extras (counted, never probed)", () => {
+    const { layer, gl } = bakedLayer();
+    layer.setCraft([
+      craft({ id: "near", altFt: 30000 }),
+      craft({ id: "far", lon: 180, altFt: 30000 }), // w ≤ 0 under MAIN → base null
+    ]);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    const s = layer.probeStats();
+    expect(s.culled).toBe(1);
+    expect(s.hits + s.misses).toBe(1);
+  });
+});
+
+describe("hit-mirror idle gate (perf wave #3)", () => {
+  function mirrorLayer() {
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5 });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    return { layer, gl };
+  }
+
+  const craftA: Air3dCraft = { id: "a", lon: 0, lat: 0, altFt: 35000, icon: "narrowbody", color: "#4fc3f7" };
+
+  it("idle render frames skip the mirror; syncProjected rebuilds on demand", () => {
+    const { layer, gl } = mirrorLayer();
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    expect(layer.getProjected().size).toBe(0); // no pointer, no per-frame pass
+    layer.syncProjected();
+    const p = layer.getProjected();
+    expect(p.size).toBe(2);
+    expect(p.get("b")!.x).toBeCloseTo(125, 10); // the warm path's exact positions
+    expect(p.get("b")!.y).toBeCloseTo(175, 10);
+  });
+
+  it("a pick after idle + camera motion reads the LAST RENDERED camera", () => {
+    const { layer, gl } = mirrorLayer();
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    layer.syncProjected();
+    const staleX = layer.getProjected().get("a")!.x;
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN2 }) as never);
+    expect(layer.getProjected().get("a")!.x).toBe(staleX); // idle frame: cache untouched
+    layer.syncProjected();
+    const want = projectCraftToScreen(craftA, 1, true, MAIN2, C2P)!;
+    const e = layer.getProjected().get("a")!;
+    expect(e.x).not.toBe(staleX);
+    expect(e.x).toBeCloseTo(want.x, 9);
+    expect(e.y).toBeCloseTo(want.y, 9);
+  });
+
+  it("pointer activity keeps the mirror current on every render frame (hover)", () => {
+    const { layer, gl } = mirrorLayer();
+    layer.notePointer();
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    expect(layer.getProjected().size).toBe(2);
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN2 }) as never);
+    const want = projectCraftToScreen(craftA, 1, true, MAIN2, C2P)!;
+    const e = layer.getProjected().get("a")!;
+    expect(e.x).toBeCloseTo(want.x, 9); // current with the newest camera, no sync needed
+  });
+
+  it("setCraft invalidates: a sync after a data change reflects the new list", () => {
+    const { layer, gl } = mirrorLayer();
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    layer.syncProjected();
+    expect(layer.getProjected().size).toBe(2);
+    layer.setCraft([craft({ id: "z", lon: 12, altFt: 5000, icon: "piston" })]);
+    layer.syncProjected(); // no render between: the sync itself must rebuild
+    expect([...layer.getProjected().keys()]).toEqual(["z"]);
+  });
+
+  it("a pointermove re-arms per-frame updates after the warm window closes", () => {
+    let t = 10_000;
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => 5, now: () => t });
+    const gl = fakeGl();
+    layer.onAdd(fakeMap(twoIcons) as never, gl as never);
+    setCraftTwo(layer);
+    layer.notePointer();
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN }) as never);
+    expect(layer.getProjected().size).toBe(2);
+    t += 5_000; // pointer cold
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN2 }) as never);
+    const frozen = layer.getProjected().get("a")!.y;
+    layer.notePointer(); // the pointermove that precedes a hover pick
+    layer.render(gl as never, renderOptions("globe", { mainMatrix: MAIN2 }) as never);
+    const want = projectCraftToScreen(craftA, 1, true, MAIN2, C2P)!;
+    expect(layer.getProjected().get("a")!.y).not.toBe(frozen);
+    expect(layer.getProjected().get("a")!.y).toBeCloseTo(want.y, 9);
   });
 });
 

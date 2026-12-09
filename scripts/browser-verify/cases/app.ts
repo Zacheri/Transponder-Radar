@@ -202,6 +202,9 @@ async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolea
       const impl = rec?.implementation ?? rec?._implementation ?? (rec?.render && rec?.getProjected ? rec : null);
       let projected: number | null = null;
       try {
+        // Perf wave: the pick mirror rebuilds on demand — pull it fresh, the
+        // way a pick would, before reading what the layer would hit-test.
+        impl?.syncProjected?.();
         projected = impl?.getProjected?.()?.size ?? null;
       } catch {
         projected = null;

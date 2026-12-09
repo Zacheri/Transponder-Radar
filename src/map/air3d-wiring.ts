@@ -214,7 +214,14 @@ export function createAir3dWiring(deps: {
     },
 
     hitTest(x: number, y: number): string | null {
-      return layer === null ? null : hitTestAir3d(x, y, layer.getProjected());
+      if (layer === null) return null;
+      // Freshness (perf wave #3): the pick marks pointer activity (render
+      // frames keep the mirror current while warm) and syncs the mirror to
+      // the last rendered camera first — a click after idle never picks
+      // against stale positions.
+      layer.notePointer();
+      layer.syncProjected();
+      return hitTestAir3d(x, y, layer.getProjected());
     },
 
     active(): boolean {

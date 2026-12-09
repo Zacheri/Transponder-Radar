@@ -71,6 +71,8 @@ function fakeWiringMap(opts: { withCraftIcons?: boolean; withTrailLayer?: boolea
 function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
   const fed: Air3dCraft[][] = [];
   const trails: unknown[][] = [];
+  // Records the pick-seam call order: a fresh pick must sync before reading.
+  const pickOrder: string[] = [];
   const layer = {
     id: AIR3D_LAYER_ID,
     onAdd: () => {},
@@ -78,7 +80,12 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
     render: () => {},
     setCraft: vi.fn((list: readonly Air3dCraft[]) => fed.push([...list])),
     setTrail: vi.fn((points: readonly unknown[]) => trails.push([...points])),
-    getProjected: () => projected,
+    getProjected: () => {
+      pickOrder.push("read");
+      return projected;
+    },
+    notePointer: vi.fn(() => pickOrder.push("note")),
+    syncProjected: vi.fn(() => pickOrder.push("sync")),
     dispose: vi.fn(),
   };
   return {
@@ -89,6 +96,7 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
     },
     fed,
     trails,
+    pickOrder,
     // Wiring hands createLayer the self-disable handler it wants the engine
     // to fire when a render throws; tests invoke it to play that death.
     selfDisable: null as (() => void) | null,
@@ -490,6 +498,25 @@ describe("hit-test routing", () => {
     expect(wiring.hitTest(101, 99)).toBe("a");
     expect(wiring.hitTest(100, 108)).toBe("b"); // exact on b
     expect(wiring.hitTest(500, 500)).toBeNull(); // miss → caller runs the flat path
+  });
+
+  it("a pick marks pointer activity and syncs the mirror BEFORE reading it", () => {
+    const m = fakeWiringMap();
+    let f: ReturnType<typeof fakeLayer> | null = null;
+    const wiring = createAir3dWiring({
+      map: m.map,
+      isGlobe: () => true,
+      colorFor: () => "#fff",
+      isRewound: () => false,
+      hasReplayFrame: () => false,
+      seedLive: () => {},
+      seedReplay: () => {},
+      seedTrail: () => {},
+      createLayer: () => ((f = fakeLayer(projected)), f.layer),
+    });
+    wiring.apply(true);
+    wiring.hitTest(101, 99);
+    expect(f!.pickOrder).toEqual(["note", "sync", "read"]); // never reads a stale mirror
   });
 
   it("inactive layer: hitTest answers null without consulting any layer", () => {

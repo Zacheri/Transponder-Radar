@@ -21,4 +21,11 @@ describe("craftLayerDefs", () => {
       expect((l.layout as Record<string, unknown>)["text-font"]).toEqual(["Noto Sans Regular"]);
     }
   });
+
+  it("minzooms the text layers to their opacity-ramp starts (minzoom skips placement; visibility/text-opacity do not)", () => {
+    const byId = Object.fromEntries(craftLayerDefs(["all"]).map((l) => [l.id, l as { minzoom?: number }]));
+    expect(byId["craft-icons"].minzoom).toBeUndefined(); // icons stay placed at every zoom
+    expect(byId["craft-labels"].minzoom).toBe(4); // text-opacity ramp starts (4, 0)
+    expect(byId["craft-sublabels"].minzoom).toBe(8); // text-opacity ramp starts (8, 0)
+  });
 });

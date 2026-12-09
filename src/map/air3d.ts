@@ -448,8 +448,15 @@ export type Air3dBuildOpts = {
    * When present it wins per craft, so an icon keeps its intended on-screen
    * size at any zoom/latitude/DPR; falls back to `metersPerPx` when it
    * projects off-screen. This is what the constant-`metersPerPx` bake got
-   * wrong — the perspective globe is not the nominal 256·2^z span. */
-  cameraMetersPerPx?: (c: Air3dCraft) => number | null;
+   * wrong — the perspective globe is not the nominal 256·2^z span. Receives
+   * the bake's pre-computed base projection (`projectBase`): null means the
+   * craft does not project at all (far side) and the probe must skip. */
+  cameraMetersPerPx?: (c: Air3dCraft, base?: { x: number; y: number } | null) => number | null;
+  /** Base screen projection of the craft position (the shader mirror), run
+   * FIRST per craft so a far-side (w ≤ 0) craft skips the probe extras — it
+   * could only have returned null, i.e. the nominal fallback, anyway.
+   * Omitted → the probe projects its own base and nothing is culled. */
+  projectBase?: (c: Air3dCraft) => { x: number; y: number } | null;
   /** The layer's turn tracker (bank, deg, for this craft id). Absent → 0. */
   turnBank?: (id: string) => number;
   /** Smoothed pitch (deg) for a craft — the layer's EMA store over the raw
@@ -520,6 +527,11 @@ export function buildAir3dBuffers(
     const x = mercatorX(c.lon);
     const y = mercatorY(c.lat);
     const z = elevationM(c.altFt, exag);
+    // Perf wave: the base projection runs FIRST — a craft that does not
+    // project (far side, w ≤ 0) could only probe to null, i.e. the nominal
+    // fallback, so it hands the null to the probe (which counts the cull)
+    // and skips the probe extras.
+    const base = opts?.projectBase ? opts.projectBase(c) : undefined;
     // Attitude: yaw = true track (absent → 0, nose-up = the legacy quad),
     // pitch = flight-path angle (smoothed by the layer's store when present),
     // roll = tracker bank (0 without history).
@@ -530,7 +542,7 @@ export function buildAir3dBuffers(
     const latRad = (Math.min(85.05, Math.max(-85.05, c.lat)) * Math.PI) / 180;
     const k = 1 / (2 * Math.PI * GLOBE_RADIUS * Math.max(1e-6, Math.cos(latRad)));
     // Per-craft camera scale (true on-screen size) or the nominal fallback.
-    const cMpp = opts?.cameraMetersPerPx ? opts.cameraMetersPerPx(c) ?? mpp : mpp;
+    const cMpp = opts?.cameraMetersPerPx ? opts.cameraMetersPerPx(c, base) ?? mpp : mpp;
     const halfM = ((uv.w * atlas!.size) / RASTER_PIXEL_RATIO / 2) * cMpp;
     // No UNPACK_FLIP_Y on atlas upload: image-bottom carries the larger v.
     const u0 = uv.x;
@@ -677,14 +689,17 @@ export function cameraMetersPerPx(
   isGlobe: boolean,
   mainMatrix: ArrayLike<number>,
   clipSpaceToPixels: ArrayLike<number>,
+  /** Pre-computed base projection (the bake shares its cull projection with
+   * the probe). Absent → project here, as before. */
+  base?: { x: number; y: number } | null,
 ): number | null {
   if (!Number.isFinite(c.lon) || !Number.isFinite(c.lat)) return null;
   const latRad = (Math.min(85.05, Math.max(-85.05, c.lat)) * Math.PI) / 180;
   const dl = 0.0005; // deg — sub-pixel at every zoom, but a stable ground arc
   const dEast = dl * (Math.PI / 180) * GLOBE_RADIUS * Math.cos(latRad); // arc along the parallel
   const dNorth = dl * (Math.PI / 180) * GLOBE_RADIUS; // arc along the meridian
-  const base = projectCraftToScreen(c, exag, isGlobe, mainMatrix, clipSpaceToPixels);
-  if (!base) return null;
+  const origin = base !== undefined ? base : projectCraftToScreen(c, exag, isGlobe, mainMatrix, clipSpaceToPixels);
+  if (!origin) return null;
   // Sample the icon quad's four axis directions (wing fwd/aft, nose/tail) AND
   // its two diagonals — a heading-0 square's corners are the ±east/±north
   // combinations, and near the globe limb the corner (not the pure axis) is
@@ -694,7 +709,7 @@ export function cameraMetersPerPx(
   const pxm = (dlon: number, dlat: number, meters: number): number | null => {
     const p = projectCraftToScreen({ ...c, lon: c.lon + dlon, lat: c.lat + dlat }, exag, isGlobe, mainMatrix, clipSpaceToPixels);
     if (!p) return null;
-    const px = Math.hypot(p.x - base.x, p.y - base.y);
+    const px = Math.hypot(p.x - origin.x, p.y - origin.y);
     return px > 1e-9 ? px / meters : null;
   };
   const dDiag = Math.hypot(dEast, dNorth); // corner offset magnitude
@@ -713,6 +728,27 @@ export function cameraMetersPerPx(
   }
   if (seen < samples.length || !(maxPxPerMeter > 0)) return null;
   return 1 / maxPxPerMeter;
+}
+
+/**
+ * Probe-cache bucket key: ~0.25° cells (probe scale varies slowly in ground
+ * distance; sub-bucket drift is the accepted budget — findings doc #1).
+ * Clamped so the key is injective over valid coords, integer-cheap and
+ * allocation-free.
+ */
+const PROBE_BUCKET_DEG = 0.25;
+const PROBE_LON_STEPS = 1449; // lon buckets span [4,1444] after the offset
+function probeBucketKey(lat: number, lon: number): number {
+  const latB = Math.round(Math.min(85.05, Math.max(-85.05, lat)) / PROBE_BUCKET_DEG) + 341;
+  const lonB = Math.round(Math.min(180, Math.max(-180, lon)) / PROBE_BUCKET_DEG) + 724;
+  return latB * PROBE_LON_STEPS + lonB;
+}
+
+/** Exact element equality against a stored copy (camera-generation test). */
+function sameMatrix(a: readonly number[], b: ArrayLike<number>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /**
@@ -779,6 +815,15 @@ export type Air3dLayer = {
   /** The selected flight's trail, lifted to its real altitudes. Empty clears. */
   setTrail(points: readonly Air3dTrailPoint[]): void;
   getProjected(): ReadonlyMap<string, ProjectedCraft>;
+  /** Pick seam: stamp pointer activity so render frames keep the projected
+   * mirror current (idle frames skip the pass; see `syncProjected`). */
+  notePointer(): void;
+  /** Bring the projected mirror up to date with the LAST RENDERED camera —
+   * no-op while fresh. Call before every pick; a click after idle then picks
+   * against fresh positions, never a stale cache. */
+  syncProjected(): void;
+  /** Cumulative probe-cache counters (diagnostics/tests). */
+  probeStats(): { hits: number; misses: number; culled: number };
   /** Craft ids currently in the turn-rate store (diagnostics/tests). */
   trackedCount(): number;
   dispose(): void;
@@ -919,6 +964,23 @@ export function createAir3dLayer(deps: {
   let projected = new Map<string, ProjectedCraft>();
   let frame = 0;
 
+  // Perf wave (docs/superpowers/specs/2026-12-08-globe-perf-findings.md #1):
+  // the per-craft camera probe is pure f(0.25° bucket, camera) — cache it
+  // across bakes per camera generation, dropped when the matrices or the
+  // exaggeration change (pan/zoom frames re-probe exactly as pre-cache).
+  const probeCache = new Map<number, number>();
+  let probeCam: { mm: number[]; c2p: number[]; exag: number } | null = null;
+  const probeStats = { hits: 0, misses: 0, culled: 0 };
+
+  // Perf wave (#3): the hit mirror exists only for picking, and picking
+  // follows the pointer. While the pointer is idle render frames skip the
+  // pass and only keep the camera snapshot syncProjected() rebuilds from —
+  // matching the last RENDERED frame is the mirror's whole contract.
+  const MIRROR_WARM_MS = 1000;
+  let lastPointerAt = 0;
+  let mirrorStale = true;
+  let mirrorCam: { variant: string; exag: number; mm: number[]; c2p: number[] } | null = null;
+
   // Spec-exact uniform arrays (Float32List only): Chrome here also accepts
   // Float64Array by value (texture probe, 2026-12-03), so this is insurance
   // against strict-binding browsers/drivers, not a bug fix. Never drop it
@@ -1027,7 +1089,11 @@ export function createAir3dLayer(deps: {
   function rebuildData(
     exag: number,
     mpp: number,
-    bakeOpts?: { cameraMetersPerPx?: (c: Air3dCraft) => number | null; pitchDeg?: (c: Air3dCraft) => number },
+    bakeOpts?: {
+      cameraMetersPerPx?: (c: Air3dCraft, base?: { x: number; y: number } | null) => number | null;
+      projectBase?: (c: Air3dCraft) => { x: number; y: number } | null;
+      pitchDeg?: (c: Air3dCraft) => number;
+    },
   ): void {
     // Sample the turn history at the same seam as the bake: one heading per
     // craft per changed frame (same-heading duplicates are rate-neutral).
@@ -1042,6 +1108,7 @@ export function createAir3dLayer(deps: {
       metersPerPx: mpp,
       turnBank: (id) => turns.bankDeg(id, now),
       cameraMetersPerPx: bakeOpts?.cameraMetersPerPx,
+      projectBase: bakeOpts?.projectBase,
       pitchDeg: bakeOpts?.pitchDeg
         ? (c) => pitches.smooth(c.id, bakeOpts.pitchDeg!(c))
         : undefined,
@@ -1162,17 +1229,45 @@ export function createAir3dLayer(deps: {
     // nominal fallback (nominalMpp folds in iconScaleAt; the bake's per-craft
     // override must, or the icon loses its 0.5@z0→1.1@z9 sizing).
     const iconScale = iconScaleAt(deps.zoom());
+    // Perf wave (#1): camera generation — matrices/exag compared by value
+    // every frame; any move drops the probe cache before this frame's bake.
+    if (isGlobe && c2p && (!probeCam || probeCam.exag !== exag || !sameMatrix(probeCam.mm, pd.mainMatrix) || !sameMatrix(probeCam.c2p, c2p))) {
+      probeCache.clear();
+      probeCam = { mm: Array.from(pd.mainMatrix), c2p: Array.from(c2p), exag };
+    }
     const cameraMppAt =
       isGlobe && c2p
-        ? (c: Air3dCraft): number | null => {
-            const m = cameraMetersPerPx(c, exag, true, pd.mainMatrix, c2p);
-            return m == null ? null : m * iconScale;
+        ? (c: Air3dCraft, base?: { x: number; y: number } | null): number | null => {
+            if (base === null) {
+              probeStats.culled++; // far side: the probe could only answer null → nominal
+              return null;
+            }
+            const bucketable = base !== undefined && Number.isFinite(c.lat) && Number.isFinite(c.lon);
+            const key = bucketable ? probeBucketKey(c.lat, c.lon) : Number.NaN;
+            if (bucketable) {
+              const hit = probeCache.get(key);
+              if (hit !== undefined) {
+                probeStats.hits++;
+                return hit * iconScale;
+              }
+            }
+            const m = cameraMetersPerPx(c, exag, true, pd.mainMatrix, c2p, base);
+            if (bucketable && m !== null) probeCache.set(key, m);
+            probeStats.misses++;
+            return m === null ? null : m * iconScale;
           }
+        : undefined;
+    // Bake seam (#2): the base projection runs before the probe and hands it
+    // over, so a far-side craft never touches the probe extras.
+    const projectBaseAt =
+      isGlobe && c2p
+        ? (c: Air3dCraft) => projectCraftToScreen(c, exag, isGlobe, pd.mainMatrix, c2p)
         : undefined;
     if (!layout || atlasCheckNeeded) ensureAtlas();
     atlasCheckNeeded = false;
     const bakeOpts = {
       cameraMetersPerPx: cameraMppAt,
+      projectBase: projectBaseAt,
       pitchDeg: (c: Air3dCraft) => flightPathAngle(c.vRateFpm, c.speedKt),
     };
     if (dataDirty || atlasDirty || exag !== lastExag || nominalMpp !== lastMpp) rebuildData(exag, nominalMpp, bakeOpts);
@@ -1227,22 +1322,35 @@ export function createAir3dLayer(deps: {
       g.depthMask(true);
     }
 
-    rebuildProjected(variant, pd, exag);
+    // Perf wave (#3): the mirror pass only exists for picking — run it per
+    // frame while the pointer is warm; while idle, keep just the camera
+    // snapshot (cheap) and let syncProjected() rebuild on demand.
+    if (nowMs() - lastPointerAt < MIRROR_WARM_MS) {
+      rebuildProjected(variant, pd.mainMatrix, c2p, exag);
+      mirrorStale = false;
+    } else {
+      mirrorStale = true;
+      mirrorCam = c2p ? { variant, exag, mm: Array.from(pd.mainMatrix), c2p: Array.from(c2p) } : null;
+    }
   }
 
-  function rebuildProjected(variant: string, pd: ProjectionDataLike, exag: number): void {
+  function rebuildProjected(
+    variant: string,
+    mainMatrix: ArrayLike<number>,
+    c2p: ArrayLike<number> | undefined,
+    exag: number,
+  ): void {
     // Pure-globe CPU mirror per projectCraftToScreen's honesty note: during
     // the globe↔fallback morph the drawn positions blend, so these can
     // transiently diverge (~300 ms, accepted).
     frame++;
-    const c2p = map?.transform?.clipSpaceToPixelsMatrix;
     if (!c2p) {
       projected.clear();
       return;
     }
     const isGlobe = variant === "globe";
     for (const c of craft) {
-      const p = projectCraftToScreen(c, exag, isGlobe, pd.mainMatrix, c2p);
+      const p = projectCraftToScreen(c, exag, isGlobe, mainMatrix, c2p);
       if (!p) continue;
       let e = projected.get(c.id);
       if (e) {
@@ -1319,6 +1427,7 @@ export function createAir3dLayer(deps: {
       craft = list;
       dataDirty = true;
       atlasCheckNeeded = true;
+      mirrorStale = true; // a pick after idle must see the new list
     },
 
     setTrail(points: readonly Air3dTrailPoint[]): void {
@@ -1328,6 +1437,23 @@ export function createAir3dLayer(deps: {
 
     getProjected(): ReadonlyMap<string, ProjectedCraft> {
       return projected;
+    },
+
+    notePointer(): void {
+      lastPointerAt = nowMs();
+    },
+
+    syncProjected(): void {
+      // Fresh while warm (the last render frame rebuilt it); after idle or a
+      // data change, rebuild now from the last RENDERED camera — the camera
+      // the on-screen pixels were drawn with, so picks match what is visible.
+      if (!mirrorStale || mirrorCam === null) return;
+      rebuildProjected(mirrorCam.variant, mirrorCam.mm, mirrorCam.c2p, mirrorCam.exag);
+      mirrorStale = false;
+    },
+
+    probeStats(): { hits: number; misses: number; culled: number } {
+      return { ...probeStats };
     },
 
     trackedCount(): number {

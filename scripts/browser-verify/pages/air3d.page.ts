@@ -688,6 +688,9 @@ export async function run(): Promise<Evidence> {
         if (st.ev.rawCalls.length < 400) st.ev.rawCalls.push(`${st.frame}|>>> ERROR ${err} after frame`);
       }
       readAtlas(st);
+      // Perf wave: the pick mirror is on-demand (syncProjected); this harness
+      // reads getProjected every frame, so pull it each frame here.
+      if (st.frame >= 1) layer.syncProjected();
       if (st.frame >= 1) sampleDefaultFramebuffer(st, layer, map);
       if (st.frame >= 1) scanCanvas(st);
       if (st.frame === 2) probeDraw(st);
