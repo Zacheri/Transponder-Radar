@@ -33,6 +33,18 @@ const linesOf = async (src: string, name: string): Promise<{ at: number; raw: st
     .map((l) => JSON.parse(l));
 };
 
+// Poll instead of sleeping a fixed span: under full-suite CPU load a fixed
+// wait can fire before the flush chain lands (flake caught 2026-12-09).
+const waitFiles = async (src: string, n: number, budgetMs = 4000): Promise<string[]> => {
+  const t0 = Date.now();
+  for (;;) {
+    const f = await filesIn(src);
+    if (f.length >= n) return f;
+    if (Date.now() - t0 > budgetMs) throw new Error(`timeout waiting for ${n} ${src} files (have ${f.length})`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+
 describe("rawJournal", () => {
   it("flushes pending writes per source into gzip jsonl on the timer", async () => {
     let t = 1_700_000_000_000;
@@ -40,9 +52,8 @@ describe("rawJournal", () => {
     j.write("opensky", '{"states":[]}');
     j.write("aisstream", "MSG-A");
     j.write("aisstream", "MSG-B");
-    await new Promise((r) => setTimeout(r, 60));
-    const os = await filesIn("opensky");
-    const ais = await filesIn("aisstream");
+    const os = await waitFiles("opensky", 1);
+    const ais = await waitFiles("aisstream", 1);
     expect(os).toHaveLength(1);
     expect(ais).toHaveLength(1);
     expect((await linesOf("opensky", os[0])).map((l) => l.raw)).toEqual(['{"states":[]}']);
@@ -67,10 +78,9 @@ describe("rawJournal", () => {
     j.write("../evil", "x");
     j.write("A B", "x");
     j.write("", "x");
-    await new Promise((r) => setTimeout(r, 40));
-    expect((await readdir(dir)).filter((f) => !f.startsWith("."))).toEqual([]);
     expect(j.stats().refused).toBe(3);
     await j.stop();
+    expect((await readdir(dir)).filter((f) => !f.startsWith("."))).toEqual([]);
   });
 
   it("evicts OLDEST files across sources until back under the cap", async () => {
@@ -79,12 +89,9 @@ describe("rawJournal", () => {
     const entropy = (): string => Array.from({ length: 70 }, () => Math.random().toString(36).slice(2)).join("");
     const j = createRawJournal({ dir, maxBytes: 1024, flushMs: 15, now: () => (t += 1_000) });
     j.write("opensky", `first-${entropy()}`);
-    await new Promise((r) => setTimeout(r, 40));
     j.write("opensky", `second-${entropy()}`);
-    await new Promise((r) => setTimeout(r, 40));
     j.write("aisstream", `third-${entropy()}`);
-    await new Promise((r) => setTimeout(r, 40));
-    await j.stop();
+    await j.stop(); // the evict-to-cap end-state is flush-order independent
     expect(j.stats().bytes).toBeLessThanOrEqual(1024);
     expect(await filesIn("opensky")).toHaveLength(0); // oldest two gone
     const kept = await filesIn("aisstream");
@@ -97,8 +104,7 @@ describe("rawJournal", () => {
     await writeFile(join(dir, "opensky", "100-a-000000.jsonl.gz"), gzipSync("old payload ".repeat(100)));
     await writeFile(join(dir, "opensky", "200-a-000001.jsonl.gz"), gzipSync("newer"));
     const j = createRawJournal({ dir, maxBytes: 1, flushMs: 5 });
-    await new Promise((r) => setTimeout(r, 40));
-    await j.stop();
+    await j.stop(); // stop drains the chain: the init census adoption + evict run
     expect(await filesIn("opensky")).toEqual([]); // sweep + evict adopted then cleared
   });
 
@@ -108,7 +114,6 @@ describe("rawJournal", () => {
     const seen: string[] = [];
     const j = createRawJournal({ dir, flushMs: 10, log: (m) => seen.push(m) });
     j.write("opensky", "payload");
-    await new Promise((r) => setTimeout(r, 40));
     await j.stop();
     expect(j.stats().refused).toBe(1);
     expect(seen.some((m) => m.includes("write failed"))).toBe(true);

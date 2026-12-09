@@ -24,8 +24,10 @@ source for a future per-source timeline. All sources free-tier; keys via
   keyless. Attribution required: "Imagery © Esri, Maxar, Earthstar Geographics".
   Esri's free-for-non-production terms match this app's local/non-commercial
   posture (same ruling class as cloudless CC BY-NC-SA).
-- **USGS The National Map** — `basemaps.nationalmap.gov/arcgis/rest/services/
-  USGSImageryOnly/MapServer/tile/{z}/{y}/{x}` (y before x), US-only, ~z20,
+- **USGS The National Map** — `basemap.nationalmap.gov/arcgis/rest/services/
+  USGSImageryOnly/MapServer/tile/{z}/{y}/{x}` (SINGULAR host — the plural
+  spelling has no DNS record; corrected at implementation, live-verified
+  2026-12-09), US-only, ~z20,
   public domain. REFUSES non-browser User-Agent → the server proxy must send a
   browser UA for this source only.
 
