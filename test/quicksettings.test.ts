@@ -204,6 +204,11 @@ function setup(
         ),
         "satellite-date label",
       ),
+    dateRow: () =>
+      must(
+        find(panel, (el) => el.tag === "div" && el.className.split(" ").includes("settings-date-row")),
+        "satellite-date row",
+      ),
     updateBtn: () =>
       must(
         find(panel, (el) => el.tag === "button" && el.textContent === "Update imagery"),
@@ -400,6 +405,23 @@ describe("quick settings rows emit", () => {
     motion().fire("change");
     expect(opts.onMotion).toHaveBeenCalledTimes(1);
     expect(opts.onMotion).toHaveBeenCalledWith(false);
+  });
+});
+
+// Date-row layout (user report 2026-12-09): the 280px panel squished the
+// label beside the date input. The stack is structural — settings-date-row
+// carries the full-width-label rule (style.css, panel-scoped) — pinned here;
+// the label leads the row as a sibling of the controls it used to share a
+// squeezed line with.
+describe("quick settings date row layout", () => {
+  it("the row carries the stacking class; label leads, input never shares its squeezed column", () => {
+    const { dateRow, satDate } = setup({ basemap: "gibs" });
+    const row = dateRow();
+    const classes = row.className.split(" ");
+    expect(classes).toContain("settings-row");
+    expect(classes).toContain("settings-date-row");
+    expect(row.children[0].tag).toBe("label");
+    expect(satDate().parent).toBe(row);
   });
 });
 

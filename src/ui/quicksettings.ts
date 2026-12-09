@@ -171,7 +171,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   // Enter + calendar change, day arrows, Today, Update imagery, Use-day on a
   // placeholder hint, and the same label/hint precedence).
   const dateRow = document.createElement("div");
-  dateRow.className = "settings-row";
+  dateRow.className = "settings-row settings-date-row";
   const dateLabel = document.createElement("label");
   dateLabel.textContent = DATE_LABEL;
   dateLabel.title = DATE_LABEL_HINT_DEFAULT;

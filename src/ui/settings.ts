@@ -563,8 +563,10 @@ export function createSettings(
   bmSel.value = basemap;
   bmRow.append(bmLabel, bmSel);
 
+  // settings-date-row: the quick panel's narrow width stacks this row's
+  // label over the controls (style.css); scoped there, inert in the modal.
   const dateRow = document.createElement("div");
-  dateRow.className = "settings-row";
+  dateRow.className = "settings-row settings-date-row";
   const dateLabel = document.createElement("label");
   dateLabel.textContent = DATE_LABEL;
   // Same-day GIBS composites fill in progressively through the UTC day —

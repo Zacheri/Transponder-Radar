@@ -1116,3 +1116,14 @@ body {
 .quick-settings-panel[hidden] {
   display: none;
 }
+/* Satellite-date row (user report 2026-12-09): in the 280px panel the
+   shrinkable label got crushed into the column beside the date input, its
+   long hint text overlapping the control. The label takes its own line (the
+   settings-line idiom) and the date input keeps a min-width; controls wrap
+   below. Scoped to the panel — the modal's rows are untouched. */
+.quick-settings-panel .settings-date-row label {
+  flex: 1 0 100%;
+}
+.quick-settings-panel .settings-date-row input[type="date"] {
+  min-width: 112px;
+}
