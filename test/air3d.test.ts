@@ -57,6 +57,9 @@ describe("autoExaggeration", () => {
     expect(autoExaggeration(5) * fl350Px(5)).toBeCloseTo(40, 8);
     expect(autoExaggeration(6) * fl350Px(6)).toBeCloseTo(40, 8);
     expect(autoExaggeration(9) * fl350Px(9)).toBeCloseTo(40, 8);
+    // Wave 22: the target rides THROUGH the high zoom — auto compresses
+    // altitude below 1× rather than drawing leader lines off-screen.
+    for (const z of [13, 15, 17, 20, 24]) expect(autoExaggeration(z) * fl350Px(z)).toBeCloseTo(40, 8);
   });
 
   it("pins the research anchors: true scale ≈2 px at z5 → 18.3× there", () => {
@@ -64,12 +67,14 @@ describe("autoExaggeration", () => {
     expect(autoExaggeration(5)).toBeCloseTo(18.3221, 3);
   });
 
-  it("clamps to [1, 20]", () => {
+  it("caps at 20×, and rides below 1 instead of flooring there (wave 22 fix)", () => {
     expect(autoExaggeration(0)).toBe(20);
     expect(autoExaggeration(3)).toBe(20);
     expect(autoExaggeration(4)).toBe(20);
-    expect(autoExaggeration(10)).toBe(1);
-    expect(autoExaggeration(24)).toBe(1);
+    expect(autoExaggeration(10)).toBeCloseTo(0.5726, 3); // 40 px / ~69.9 px
+    expect(autoExaggeration(13)).toBeLessThan(1);
+    expect(autoExaggeration(17)).toBeLessThan(0.01); // ~4500 px of true lift → compressed
+    expect(autoExaggeration(24)).toBeGreaterThan(0);
   });
 
   it("halves per zoom step in the unclamped band", () => {

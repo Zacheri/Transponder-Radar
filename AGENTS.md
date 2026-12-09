@@ -548,15 +548,26 @@ resource-timing (5 s, `transferSize` only, external origins) and folds them
 into the radar DOWN series via `traffic.report`, and macOS device-wide series
 come from `netstat -ib` (en* extended rows, 1 Hz) + `nettop` (top-5 processes
 by delta bytes, 5 s). Totals persist per UTC day (`data/traffic/day.json`,
-30-day `history.json`); failures on non-mac/restricted hosts degrade to
-`device`/`top` = null with the radar series unaffected. The panel docks at
+30-day `history.json`); hourly buckets (`hours.json`, UTC-hour keys, 48-h
+cap) feed the rolling 24-h totals, and rolled days fold into a lifetime
+counter (`lifetime.json`; first run seeds it from `history.json` — it keeps
+growing past the 30-day cap). Frame series fields: `upTotal`/`downTotal` =
+UTC day, `up24`/`down24` = last 24 hour buckets incl. the in-progress hour,
+`upLife`/`downLife` = lifetime.json + today (today counts exactly once),
+frame `bootAt` = monitor creation ms; corrupt/absent files degrade to fresh
+(the `validDay` idiom) and the lifetime/hours loads are sync reads at
+`start()` (a fold can never race a seed). Failures on non-mac/restricted
+hosts degrade to `device`/`top` = null with the radar series unaffected. The panel docks at
 the right edge (`right: 12px; top: 56px` — where the retired settings drawer drew), collapsed state persisted under
 `radar.trafficPanel`; the collapsed header shows condensed live rates
 (`u:1.5 KB/s d:2.3 MB/s`, device-preferred, tooltip names the source) — so
 the watch spans the whole panel life: `traffic.watch true` fires at panel
 creation, is re-sent on every socket open (`ais.tile` lifecycle), and is
 never re-fired by expand/collapse. Rows are two-cell flex (label left,
-flush-right value) so nothing can overlap or scroll horizontally. While
+flush-right value) so nothing can overlap or scroll horizontally. The totals
+column reads the device superset: now · 24 h · lifetime · uptime (per-frame
+`compactDuration(now − bootAt)`: `42s`/`7m 02s`/`4h 07m`/`2d 6h 12m`) ·
+session (client-integrated since page load). While
 expanded it draws a 10-min
 two-line canvas graph (device = thin translucent, radar = bold accent) plus
 the top-5 process bands.
@@ -577,7 +588,9 @@ Counting caveats (verified Nov 2026):
 
 Globe-only altitude view. Settings modal (Map tab): "3D altitude view" checkbox
 (`radar.air3d`, default **off**) + exaggeration (`radar.air3dExag`: "auto"
-— zoom-driven, ≈40 px at FL350, clamped [1,20] — or manual 1–20). Icon
+— zoom-driven, targeting ≈40 px at FL350 at EVERY zoom (capped 20× low,
+compresses below 1× high so leader lines never ride off-screen — wave 22)
+— or manual 1–20). Icon
 screen size tracks the 2D icon-size curve via a per-craft
 `cameraMetersPerPx()` measured through the shader's own projection (baking
 nominal world-span meters drew 2.4–3.8× too large — the perspective globe
@@ -954,10 +967,11 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `{type:"flight.context",id,seq?,route}` (`route:null` = none; else
   `{airline,dep,arr,source}` with server-resolved `{icao,iata,name,city,
   country,lat,lon}` airport refs — the client never looks airports up),
-  `{type:"traffic",at,radar:{up,down,upTotal,downTotal},device:{up,down,
-  upTotal,downTotal}|null,top:[{proc,bytes}]|null}` (1 Hz, only while
-  watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
-  monitor).
+   `{type:"traffic",at,bootAt,radar:{up,down,upTotal,downTotal,up24,down24,
+   upLife,downLife},device:{…same…}|null,top:[{proc,bytes}]|null}` (1 Hz, only
+   while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
+   monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
+   on legacy frames, every panel read `??`-guarded, validator unchanged).
 - `test/` — 68 files, 1651 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.

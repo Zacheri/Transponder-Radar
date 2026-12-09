@@ -57,17 +57,25 @@ const FL350_FT = 35000;
 const TARGET_PX = 40;
 
 /**
- * Exaggeration that draws FL350 at ≈40 screen px at `zoom`, clamped [1, 20].
+ * Exaggeration that draws FL350 at ≈40 screen px at `zoom`, capped at 20×.
  * World-space math: at zoom z the sphere circumference (2π·GLOBE_RADIUS m)
  * spans 2^(z+8) px at the equator, so pxPerMeter = 2^(z+8) / (2πR) — the
  * spherical-mercator metersPerPixel (156543.03392·cos(lat)/2^zoom) at lat 0
  * with the globe radius substituted for WGS84's. Foreshortening away from the
  * equator/center is honestly ignored: this sets a scale, not a measurement.
+ *
+ * Fix wave 22: the floor was 1, so past the zoom where true FL350 scale
+ * exceeds 40 px (~z9.2) the drawn lift grew as 2^zoom with no cap — zooming
+ * on an aircraft sent its leader line and icon thousands of px off the top of
+ * the screen (the exact "raises the line off-screen" report). Auto now rides
+ * BELOW 1 there (an altitude *compression*, the mirror of the low-zoom
+ * stretch): the lift keeps targeting ≈40 px at every zoom. The 20× cap stays
+ * to bound low-zoom distortion. Manual mode keeps its literal 1–20 wish.
  */
 export function autoExaggeration(zoom: number): number {
   const pxPerMeter = 2 ** (zoom + 8) / (2 * Math.PI * GLOBE_RADIUS);
   const truePx = FL350_FT * FT_TO_M * pxPerMeter;
-  return Math.min(20, Math.max(1, TARGET_PX / truePx));
+  return Math.min(20, TARGET_PX / truePx);
 }
 
 // ---------------------------------------------------------------------------
