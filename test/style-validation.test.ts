@@ -127,7 +127,7 @@ describe("full style validation (satellite basemaps)", () => {
     expect(validateStyleMin(withSatellite(cloudlessStyle() as any) as any)).toEqual([]);
   });
 
-  it("the blend stack (carto beneath satellite at raster-opacity) validates", () => {
+  it("the blend stack (transparent label overlay at raster-opacity) validates", () => {
     const stacked = satelliteStyle("gibs", { date: "2026-11-30", blend: 60 }) as any;
     expect(validateStyleMin(withSatellite(stacked) as any)).toEqual([]);
   });

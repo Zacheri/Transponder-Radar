@@ -177,12 +177,17 @@ commit it; delete it to reset all cached data.
   MODIS_Aqua, `gibs-noaa20` = VIIRS_NOAA20, template clones that differ only
   in the product path segment (same grid/Level9/z≤9/TMS order/jpg), so the
   old Terra disk cache stays valid; `cloudless` = EOX Sentinel-2 cloudless 2025
-  mosaic, z≤14, CC BY-NC-SA). Client:
+  mosaic, z≤14, CC BY-NC-SA; `carto-labels` = Carto `dark_only_labels`
+  @2x, the transparent label overlay of the wave-22 blend, same key). Client:
   `radar.basemap` ∈ carto|openfreemap|gibs|cloudless (satellite choices
   short-circuit the sticky probe; changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
-  today), `radar.satelliteBlend` (<100 stacks carto beneath at that raster
-  opacity; forced 100 without a working carto key); `radar.satelliteProduct`
+  today), `radar.satelliteBlend` (**wave 22 rework: the satellite raster
+  always draws at FULL opacity — alpha-mixing it over a dark carto base
+  used to darken the imagery — and <100 stacks the transparent `carto-labels`
+  tiles over it at (100−blend) % raster-opacity (5.24.1 has no layer blend
+  modes; they land in v6.18); forced 100 without a working carto key**);
+  `radar.satelliteProduct`
   (∈ gibs|gibs-aqua|gibs-noaa20, wave 21 — absent/corrupt → `gibs`: any date
   stored pre-wave-21 is by definition a Terra date; the seed marker governs
   the whole (product, date) pair). Boot seed: GIBS publishes its newest UTC

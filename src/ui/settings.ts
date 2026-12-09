@@ -211,10 +211,11 @@ export function createSettings(
     updateImagery: () => Promise<void>;
     blendInitial: number; // 0–100
     onBlend: (blend: number) => void;
-    // Satellite blend (0–100): the slider is live only while a satellite
-    // basemap is picked (drawer honesty, fix wave 2026-12-01). False → the
-    // blend stack has no carto base to sit on (spec §F4): it stays disabled
-    // at 100 (pure satellite) even then. Absent → available.
+    // Satellite blend (0–100): 100 = pure satellite; below it the transparent
+    // label overlay rides at (100 − blend) % over the imagery. The slider is
+    // live only while a satellite basemap is picked (drawer honesty, fix wave
+    // 2026-12-01). False → there are no label tiles to overlay (spec §F4): it
+    // stays disabled at 100 (pure satellite) even then. Absent → available.
     cartoAvailable?: boolean;
     // The boot heal's verdict on the effective satellite date (fix wave
     // 2026-12-05): labels the date row honestly — a swapped explicit wish,
@@ -660,6 +661,7 @@ export function createSettings(
   blendInput.step = "1";
   blendInput.value = String(opts.blendInitial);
   blendInput.setAttribute("aria-label", "Satellite blend");
+  blendLabel.title = "100 % is pure satellite. Lower values mix map labels over the imagery — the imagery always keeps its full brightness.";
   const blendVal = document.createElement("span");
   blendVal.className = "settings-value";
   blendVal.textContent = `${blendInput.value} %`;
@@ -685,9 +687,9 @@ export function createSettings(
     }
     dateRow.classList.toggle("settings-row-disabled", off);
   }
-  // Blend stacks satellite over a carto base: outside a satellite view there
-  // is nothing to blend (drawer honesty, like the date row), and with no
-  // carto there is nothing to blend under a satellite either (spec §F4).
+  // A transparent label overlay only exists over satellite imagery: outside
+  // a satellite view there is nothing to blend (drawer honesty, like the date
+  // row), and with no carto there are no label tiles at all (spec §F4).
   const cartoOk = opts.cartoAvailable !== false;
   if (!cartoOk) {
     blendInput.value = "100";

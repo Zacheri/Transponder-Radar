@@ -5,6 +5,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
   cartoSource,
+  cartoLabelsSource,
   cloudlessSource,
   createTileCache,
   defaultSources,
@@ -1176,9 +1177,13 @@ describe("GET /tiles/probe/:source — per-source health probe", () => {
 describe("source registry wiring", () => {
   it("defaultSources carries the wave-14 sources plus the wave-21 GIBS products", () => {
     const src = defaultSources("k");
-    expect(Object.keys(src)).toEqual(["carto", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless"]);
+    expect(Object.keys(src)).toEqual(["carto", "carto-labels", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless"]);
     expect(src.carto).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
     expect(src.carto.cacheDates).toBeUndefined();
+    // Wave 22 label overlay: same key, same png/z19 contract as carto, and
+    // a keyless source is gated 503 like its dark_all sibling.
+    expect(src["carto-labels"]).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
+    expect(src["carto-labels"].cacheDates).toBeUndefined();
     expect(src.gibs).toMatchObject({ ext: "jpg", maxzoom: 9, cacheDates: true });
     expect("key" in src.gibs).toBe(false); // keyless: never gated, never placeholder-probed
     // The two newer true-color products clone the Terra contract exactly:
@@ -1194,6 +1199,9 @@ describe("source registry wiring", () => {
 
   it("the source url builders match the researched templates", () => {
     expect(cartoSource("k").url(3, 4, 2)).toBe("https://basemaps.cartocdn.com/dark_all/3/4/2@2x.png?key=k");
+    expect(cartoLabelsSource("k").url(3, 4, 2)).toBe(
+      "https://basemaps.cartocdn.com/dark_only_labels/3/4/2@2x.png?key=k",
+    );
     expect(gibsSource.url(2, 1, 0, "2026-11-30")).toBe(
       "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/2026-11-30/GoogleMapsCompatible_Level9/2/0/1.jpg",
     );

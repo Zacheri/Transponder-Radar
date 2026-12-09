@@ -98,10 +98,9 @@ if (import.meta.env.DEV) (globalThis as { __radarMap?: unknown }).__radarMap = m
 // Map display (spec 2026-11-30 §C): main owns the persisted basemap/date/
 // blend trio; the drawer only edits. The resolved boot choice is the only
 // carto-availability signal there is (no status field): an openfreemap boot
-// means the last definitive probe said no carto → blend stack disabled (§F4).
-// A satellite boot skipped the probe and assumes carto works — worst case
-// the blend shows the dark base under the satellite, which is the blend's
-// intended look anyway.
+// means the last definitive probe said no carto → label overlay disabled
+// (§F4). A satellite boot skipped the probe and assumes carto works — worst
+// case the label tiles 502 and the satellite renders unblended.
 const cartoAvailable = boot.basemap !== "openfreemap";
 let basemapChoice = boot.basemap;
 // The EFFECTIVE boot date from createMap's heal (fix wave 2026-12-07): on a

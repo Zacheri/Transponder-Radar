@@ -13,6 +13,7 @@ import {
   needsBasemapReload,
   SAT_SOURCE_ID,
   SAT_LAYER_ID,
+  CARTO_LABELS_ID,
   gibsTilesUrl,
   tilesUrlFor,
   SAT_PRODUCT_ORDER,
@@ -397,7 +398,9 @@ describe("satellite date resolution — newest non-uniform day (fix wave 2026-12
   it("resolveBasemap seeds a stored gibs choice that has no date", async () => {
     const storage = recordingStorage({ "radar.basemap": "gibs" });
     const fetchImpl = policyFetch({ "2026-12-03": "missing", "2026-12-02": "uniform", "2026-12-01": "real" });
-    expect(await resolveBasemap(fetchImpl, storage)).toBe("gibs");
+    // Injected clock (fix 2026-12-09): the walk anchors on TODAY, so an
+    // un-injected wall clock rots this test the day after it is written.
+    expect(await resolveBasemap(fetchImpl, storage, undefined, new Date("2026-12-03T08:00:00Z"))).toBe("gibs");
     expect(storage.getItem("radar.satelliteDate")).toBe("2026-12-01");
     expect(storage.getItem("radar.satelliteProduct")).toBe("gibs-aqua");
   });
@@ -1004,24 +1007,29 @@ describe("gibsStyle / cloudlessStyle", () => {
   });
 });
 
-describe("satelliteStyle — blend stack (spec §C)", () => {
-  it("blend 100 is pure satellite: no carto beneath", () => {
+describe("satelliteStyle — blend stack (wave 22 label overlay)", () => {
+  it("blend 100 is pure satellite: no label overlay", () => {
     const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 100 });
-    expect(s.sources?.carto).toBeUndefined();
+    expect(s.sources?.[CARTO_LABELS_ID]).toBeUndefined();
     expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
   });
 
-  it("blend < 100 stacks the satellite over a carto base at raster-opacity", () => {
+  it("blend < 100 keeps the satellite at full opacity and overlays transparent labels", () => {
     const s = satelliteStyle("cloudless", { date: "2026-11-30", blend: 60 });
-    expect(s.layers?.map((l) => l.id)).toEqual(["carto", SAT_LAYER_ID]);
-    expect(s.sources?.carto).toEqual(cartoStyle().sources?.carto);
+    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, CARTO_LABELS_ID]);
+    const sat = s.layers?.[0] as unknown as Record<string, Record<string, number>>;
+    // The whole point of the fix: imagery never alpha-mixes toward a dark base.
+    expect(sat.paint["raster-opacity"]).toBeUndefined();
+    const src = s.sources?.[CARTO_LABELS_ID] as Record<string, unknown>;
+    expect(src.tiles).toEqual([`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`]);
+    expect(src.tileSize).toBe(256); // @2x upstream, same retina spelling as carto
     const layer = s.layers?.[1] as unknown as Record<string, Record<string, number>>;
-    expect(layer.paint["raster-opacity"]).toBe(0.6);
+    expect(layer.paint["raster-opacity"]).toBe(0.4); // (100 − blend) %
   });
 
-  it("no carto beneath when carto is unavailable", () => {
+  it("no label overlay when carto is unavailable", () => {
     const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 40, cartoAvailable: false });
-    expect(s.sources?.carto).toBeUndefined();
+    expect(s.sources?.[CARTO_LABELS_ID]).toBeUndefined();
     expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
   });
 
@@ -1120,20 +1128,32 @@ describe("applyBasemap — remove+add swap", () => {
     expect((map.getSource(SAT_SOURCE_ID)!).tiles).toEqual(["/tiles/gibs-aqua/2026-12-05/{z}/{x}/{y}.jpg"]);
   });
 
-  it("blend < 100 re-adds carto beneath when available, never when not", () => {
+  it("blend < 100 adds the label overlay when carto is available, never when not", () => {
     const map = new MapStub();
     map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
     map.sources.set(SAT_SOURCE_ID, {});
     applyBasemap(map, "cloudless", { date: "2026-11-30", blend: 75, cartoAvailable: true });
-    expect(map.getSource("carto")).toBeDefined();
-    expect(map.ops.indexOf("addLayer:carto") ).toBeLessThan(
+    expect(map.getSource(CARTO_LABELS_ID)).toBeDefined();
+    // The overlay draws ABOVE the satellite (both under the overlays):
+    expect(map.ops.indexOf(`addLayer:${CARTO_LABELS_ID}`)).toBeGreaterThan(
       map.ops.findIndex((o) => o === `addLayer:${SAT_LAYER_ID}` || o.startsWith(`addLayer:${SAT_LAYER_ID}<`)),
     );
     const map2 = new MapStub();
     map2.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
     map2.sources.set(SAT_SOURCE_ID, {});
     applyBasemap(map2, "cloudless", { date: "2026-11-30", blend: 75, cartoAvailable: false });
-    expect(map2.getSource("carto")).toBeUndefined();
+    expect(map2.getSource(CARTO_LABELS_ID)).toBeUndefined();
+  });
+
+  it("an old blend-stack carto base under the satellite is cleared by the swap", () => {
+    const map = new MapStub();
+    map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
+    map.layers.set("carto", { id: "carto" }); // pre-wave-22 dark base
+    map.sources.set(SAT_SOURCE_ID, {});
+    map.sources.set("carto", {});
+    applyBasemap(map, "gibs", { date: "2026-11-30", blend: 100 });
+    expect(map.getSource("carto")).toBeUndefined();
+    expect(map.layers.get("carto")).toBeUndefined();
   });
 
   it("satellite → carto clears the satellite source", () => {
@@ -1175,18 +1195,18 @@ describe("applyBasemap — remove+add swap", () => {
     expect(c.ops).toContain(`addLayer:carto<region-fill`);
   });
 
-  it("the blend-stack carto base anchors at the same bottom overlay, below the satellite layer", () => {
+  it("the blend-stack label overlay anchors at the same bottom overlay, above the satellite layer", () => {
     const map = new MapStub([["flight-trail", "layer"], ["hotzone-fill", "layer"], ["craft-icons", "layer"]]);
     applyBasemap(map, "cloudless", { date: "2026-11-30", blend: 40, cartoAvailable: true });
-    expect(map.ops).toContain("addLayer:carto<flight-trail");
+    expect(map.ops).toContain(`addLayer:${CARTO_LABELS_ID}<flight-trail`);
     expect(map.ops).toContain(`addLayer:${SAT_LAYER_ID}<flight-trail`);
-    expect(map.ops.indexOf("addLayer:carto<flight-trail")).toBeLessThan(
-      map.ops.indexOf(`addLayer:${SAT_LAYER_ID}<flight-trail`),
+    expect(map.ops.indexOf(`addLayer:${SAT_LAYER_ID}<flight-trail`)).toBeLessThan(
+      map.ops.indexOf(`addLayer:${CARTO_LABELS_ID}<flight-trail`),
     );
   });
 });
 
-describe("setSatelliteBlend — opacity setter path", () => {
+describe("setSatelliteBlend — label overlay opacity path", () => {
   const satMap = () => {
     const map = new MapStub();
     map.layers.set(SAT_LAYER_ID, { id: SAT_LAYER_ID });
@@ -1194,12 +1214,45 @@ describe("setSatelliteBlend — opacity setter path", () => {
     return map;
   };
 
-  it("drives raster-opacity on the stable satellite layer id", () => {
+  it("never touches the satellite layer's opacity — the imagery rides at full brightness", () => {
     const map = satMap();
     setSatelliteBlend(map, 42);
-    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=0.42`);
+    expect(map.ops.filter((o) => o.startsWith(`paint:${SAT_LAYER_ID}`))).toEqual([]);
     setSatelliteBlend(map, 100);
-    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=1`);
+    expect(map.ops.filter((o) => o.startsWith(`paint:${SAT_LAYER_ID}`))).toEqual([]);
+  });
+
+  it("blend < 100 adds the label overlay at (100 − blend) % and rides its opacity", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 42);
+    expect(map.getSource(CARTO_LABELS_ID)).toBeDefined();
+    expect(map.ops).toContain(`addLayer:${CARTO_LABELS_ID}`); // above sat, no overlays to anchor under
+    map.ops.length = 0;
+    setSatelliteBlend(map, 70); // still beneath: no second add, just the new opacity
+    expect(map.ops.filter((o) => o === `addSource:${CARTO_LABELS_ID}`)).toEqual([]);
+    expect(map.ops).toContain(`paint:${CARTO_LABELS_ID}:raster-opacity=0.3`);
+  });
+
+  it("back to 100 removes the overlay; crossing below again re-adds it", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 80);
+    map.ops.length = 0;
+    setSatelliteBlend(map, 100);
+    expect(map.getSource(CARTO_LABELS_ID)).toBeUndefined();
+    expect(map.layers.get(CARTO_LABELS_ID)).toBeUndefined();
+    expect(map.ops).toContain(`removeLayer:${CARTO_LABELS_ID}`);
+    expect(map.ops).toContain(`removeSource:${CARTO_LABELS_ID}`);
+    setSatelliteBlend(map, 55);
+    expect(map.getSource(CARTO_LABELS_ID)).toBeDefined();
+    expect(map.layers.get(CARTO_LABELS_ID)).toBeDefined();
+  });
+
+  it("the re-added overlay anchors under the lowest overlay present, above the satellite", () => {
+    const map = satMap();
+    map.layers.set("flight-trail", { id: "flight-trail" });
+    map.layers.set("craft-icons", { id: "craft-icons" });
+    setSatelliteBlend(map, 60);
+    expect(map.ops).toContain(`addLayer:${CARTO_LABELS_ID}<flight-trail`);
   });
 
   it("is a no-op while the satellite layer is absent", () => {
@@ -1208,23 +1261,11 @@ describe("setSatelliteBlend — opacity setter path", () => {
     expect(map.ops).toEqual([]);
   });
 
-  it("crossing below 100 adds carto beneath once; back to 100 removes it", () => {
-    const map = satMap();
-    setSatelliteBlend(map, 80);
-    expect(map.getSource("carto")).toBeDefined();
-    map.ops.length = 0;
-    setSatelliteBlend(map, 70); // still beneath: no second add
-    expect(map.ops.filter((o) => o === "addSource:carto")).toEqual([]);
-    setSatelliteBlend(map, 100);
-    expect(map.getSource("carto")).toBeUndefined();
-    expect(map.layers.get("carto")).toBeUndefined();
-  });
-
-  it("never adds the carto base when carto is unavailable", () => {
+  it("never adds the label overlay when carto is unavailable", () => {
     const map = satMap();
     setSatelliteBlend(map, 30, false);
-    expect(map.getSource("carto")).toBeUndefined();
-    expect(map.ops).toContain(`paint:${SAT_LAYER_ID}:raster-opacity=0.3`);
+    expect(map.getSource(CARTO_LABELS_ID)).toBeUndefined();
+    expect(map.ops.filter((o) => o.startsWith(`paint:${SAT_LAYER_ID}`))).toEqual([]);
   });
 });
 

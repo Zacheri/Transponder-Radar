@@ -82,6 +82,7 @@ export async function resolveBasemap(
   fetchImpl: typeof fetch = fetch,
   storage: StorageLike = localStorage,
   satProbe?: SatProbeFn,
+  now?: Date,
 ): Promise<BasemapChoice> {
   const stored = loadBasemap(storage);
   if (stored === "gibs" || stored === "cloudless") {
@@ -92,7 +93,7 @@ export async function resolveBasemap(
     // users into a black globe ("satellite feed still seems borked"). Seed the
     // newest non-uniform day — only when none was explicitly chosen, so this
     // never overrides a deliberate pick, and never touches the basemap choice.
-    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage, undefined, undefined, satProbe);
+    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage, now, undefined, satProbe);
     return stored;
   }
   const outcome = await probeCarto(fetchImpl);
@@ -581,12 +582,39 @@ export function satelliteSource(
 // snap instead of a 300 ms cross-fade.
 const NO_FADE_PAINT = { "raster-fade-duration": 0 } as const;
 
-const satelliteLayer = (opacity?: number): maplibregl.LayerSpecification => ({
+const satelliteLayer = (): maplibregl.LayerSpecification => ({
   id: SAT_LAYER_ID,
   type: "raster",
   source: SAT_SOURCE_ID,
-  paint: { ...NO_FADE_PAINT, ...(opacity === undefined ? {} : { "raster-opacity": opacity }) },
+  paint: { ...NO_FADE_PAINT },
 });
+
+// Transparent CARTO label overlay (fix wave 22): alpha-blending a satellite
+// raster over a dark carto base DARKENED the imagery, and 5.24.1 has no layer
+// blend modes (they land in v6.18 as raster-layer-blend). So the blend draws
+// the imagery at FULL opacity and stacks the server-proxied
+// `dark_only_labels` tiles (white text on transparency, same key, same route
+// family) ABOVE it at (100 − blend) % — a label overlay cannot darken.
+export const CARTO_LABELS_ID = "carto-labels";
+export const CARTO_LABELS_ATTRIBUTION = "© OpenStreetMap contributors © CARTO";
+
+function labelsSource(): maplibregl.RasterSourceSpecification {
+  return {
+    type: "raster",
+    tiles: [`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`],
+    tileSize: 256, // @2x upstream images, same retina spelling as carto
+    attribution: CARTO_LABELS_ATTRIBUTION,
+  };
+}
+
+function labelsLayer(opacity: number): maplibregl.LayerSpecification {
+  return {
+    id: CARTO_LABELS_ID,
+    type: "raster",
+    source: CARTO_LABELS_ID,
+    paint: { ...NO_FADE_PAINT, "raster-opacity": opacity },
+  };
+}
 
 export function gibsStyle(date: string, product: SatProduct = "gibs"): maplibregl.StyleSpecification {
   return {
@@ -608,37 +636,31 @@ export function cloudlessStyle(): maplibregl.StyleSpecification {
 
 export interface SatelliteStackOpts {
   date: string;
-  blend: number; // 0–100 % satellite over the carto base
-  cartoAvailable?: boolean; // false → never stack (spec §F4)
+  blend: number; // 100 = pure satellite; < 100 overlays labels at (100 − blend) %
+  cartoAvailable?: boolean; // false → no label overlay (spec §F4)
   /** GIBS true-color product; ignored by cloudless. Defaults to "gibs". */
   product?: SatProduct;
 }
 
 /**
- * Full inline style for a satellite view. Blend < 100 stacks the satellite
- * raster over a carto base at that raster-opacity (spec §C): the dark map
- * underneath keeps label/contrast context and hides night-side black;
- * blend 100 is pure satellite.
+ * Full inline style for a satellite view. The satellite raster always draws at
+ * FULL opacity (it can never be darkened by the base again); blend < 100
+ * stacks the transparent CARTO label tiles over it at (100 − blend) % so
+ * roads/place names mix in without graying the imagery. blend 100 is pure
+ * satellite, and without a working carto key there is nothing to overlay.
  */
 export function satelliteStyle(choice: SatelliteChoice, opts: SatelliteStackOpts): maplibregl.StyleSpecification {
-  const base = cartoStyle();
-  const beneath = opts.blend < 100 && opts.cartoAvailable !== false;
+  const overlay = opts.blend < 100 && opts.cartoAvailable !== false;
   return {
     version: 8,
     glyphs: GLYPHS_URL,
     sources: {
-      ...(beneath ? base.sources : {}),
       [SAT_SOURCE_ID]: satelliteSource(choice, opts.date, opts.product),
+      ...(overlay ? { [CARTO_LABELS_ID]: labelsSource() } : {}),
     },
     layers: [
-      ...(beneath
-        ? (base.layers ?? []).map((l) =>
-            l.type === "raster"
-              ? { ...l, paint: { ...(l.paint ?? {}), ...NO_FADE_PAINT } }
-              : l,
-          )
-        : []),
-      satelliteLayer(opts.blend / 100),
+      satelliteLayer(),
+      ...(overlay ? [labelsLayer((100 - opts.blend) / 100)] : []),
     ],
   };
 }
@@ -675,11 +697,10 @@ function basemapAnchor(map: BasemapOps): string | undefined {
 }
 
 /**
- * Effective satellite opacity for the apply path (spec §F4): without carto
- * there is no base to blend against, so a stored blend < 100 must never
- * ghost a satellite raster over whatever else is on the map — the drawer
- * locks its slider at 100 in that state and main.ts clamps identically at
- * every applyBasemap call site.
+ * Effective satellite blend for the apply path (spec §F4): without carto
+ * there are no label tiles to overlay, so a stored blend < 100 must never
+ * pretend otherwise — the settings row locks its slider at 100 in that state
+ * and main.ts clamps identically at every applyBasemap call site.
  */
 export function effectiveSatelliteBlend(blend: number, cartoAvailable: boolean): number {
   return cartoAvailable ? blend : 100;
@@ -701,10 +722,12 @@ export function applyBasemap(
   choice: Exclude<BasemapChoice, "openfreemap">,
   opts: SatelliteStackOpts,
 ): void {
-  for (const id of [SAT_LAYER_ID, CARTO_SOURCE_ID]) if (map.getLayer(id)) map.removeLayer(id);
-  for (const id of [SAT_SOURCE_ID, CARTO_SOURCE_ID]) if (map.getSource(id)) map.removeSource(id);
-  // Same bottom anchor for every layer the swap adds: the carto blend base
-  // lands directly below the satellite layer, both below the overlays.
+  const ids = [SAT_LAYER_ID, CARTO_LABELS_ID, CARTO_SOURCE_ID];
+  for (const id of ids) if (map.getLayer(id)) map.removeLayer(id);
+  for (const id of ids) if (map.getSource(id)) map.removeSource(id);
+  // Same bottom anchor for every layer the swap adds: the satellite draws at
+  // full opacity and the label overlay stacks on top of it (both below the
+  // overlays), so the imagery is never darkened by a base.
   const before = basemapAnchor(map);
   const stack =
     choice === "carto"
@@ -718,21 +741,26 @@ export function applyBasemap(
 }
 
 /**
- * Live blend change on a satellite view: paint opacity on the stable
- * satellite layer id, adding/removing the carto base when the 100 % mark
- * is crossed. Inert on non-satellite views (no satellite layer).
+ * Live blend change on a satellite view: the satellite layer always keeps
+ * full opacity, and the transparent label overlay's raster-opacity rides at
+ * (100 − blend) % — adding/removing the overlay when the 100 % mark is
+ * crossed. Inert on non-satellite views (no satellite layer).
  */
 export function setSatelliteBlend(map: BasemapOps, blend: number, cartoAvailable = true): void {
   if (!map.getLayer(SAT_LAYER_ID)) return;
-  map.setPaintProperty(SAT_LAYER_ID, "raster-opacity", blend / 100);
-  const wantBase = blend < 100 && cartoAvailable;
-  const hasBase = map.getSource(CARTO_SOURCE_ID) != null;
-  if (wantBase && !hasBase) {
-    const base = cartoStyle();
-    map.addSource(CARTO_SOURCE_ID, base.sources?.[CARTO_SOURCE_ID]);
-    map.addLayer({ id: CARTO_SOURCE_ID, type: "raster", source: CARTO_SOURCE_ID }, SAT_LAYER_ID);
-  } else if (!wantBase && hasBase) {
-    map.removeLayer(CARTO_SOURCE_ID);
-    map.removeSource(CARTO_SOURCE_ID);
+  const wantOverlay = blend < 100 && cartoAvailable;
+  const hasOverlay = map.getSource(CARTO_LABELS_ID) != null;
+  if (wantOverlay && hasOverlay) {
+    map.setPaintProperty(CARTO_LABELS_ID, "raster-opacity", (100 - blend) / 100);
+    return;
+  }
+  if (wantOverlay) {
+    map.addSource(CARTO_LABELS_ID, labelsSource());
+    // Anchor at the bottom of the overlay chain: the re-added overlay lands
+    // above the satellite layer and below every map overlay.
+    map.addLayer(labelsLayer((100 - blend) / 100), basemapAnchor(map));
+  } else if (hasOverlay) {
+    map.removeLayer(CARTO_LABELS_ID);
+    map.removeSource(CARTO_LABELS_ID);
   }
 }

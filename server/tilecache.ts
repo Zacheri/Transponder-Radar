@@ -49,6 +49,25 @@ export function cartoSource(key: string): TileSource {
   };
 }
 
+// Transparent CARTO label tiles (wave 22 satellite blend): white text on
+// transparency from the same key, so the client can stack place/road names
+// over full-brightness satellite imagery instead of alpha-mixing a dark base
+// under it (which grayed the imagery out). The keyless placeholder here is
+// the same constant-image failure mode as dark_all (measured 2026-12-08:
+// opaque 2005 B "API KEY REQUIRED" PNG) — carto's existing probe covers the
+// shared key, and blend is clamped to 100 when carto is unavailable.
+const CARTO_LABELS_ROOT = "https://basemaps.cartocdn.com/dark_only_labels";
+
+export function cartoLabelsSource(key: string): TileSource {
+  return {
+    url: (z, x, y) => `${CARTO_LABELS_ROOT}/${z}/${x}/${y}@2x.png?key=${key}`,
+    ext: "png",
+    maxzoom: 19,
+    key,
+    probeUrls: () => PROBE_COORDS.map((c) => `${CARTO_LABELS_ROOT}/${c}.png?key=${key}`),
+  };
+}
+
 // NASA GIBS WMTS REST (research 2026-11-30): epsg3857 endpoint so MapLibre
 // globe reprojects these exactly like the Carto tiles; MODIS Terra true color,
 // GoogleMapsCompatible_Level9 (256 px, z≤9). The path is row-before-col
@@ -93,6 +112,7 @@ export const cloudlessSource: TileSource = {
 export function defaultSources(cartoKey = ""): Record<string, TileSource> {
   return {
     carto: cartoSource(cartoKey),
+    "carto-labels": cartoLabelsSource(cartoKey),
     gibs: gibsSource,
     "gibs-aqua": gibsAquaSource,
     "gibs-noaa20": gibsNoaa20Source,
