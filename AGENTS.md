@@ -267,6 +267,15 @@ commit it; delete it to reset all cached data.
   rewritten). The watchdog covers what
   the budget couldn't answer. A slow-upstream boot hung the canvas 20+ s
   before this — never block boot on probes.
+  **Young-day dark recheck (wave 22, 2026-12-09)**: GIBS re-publishes young
+  dates and can REGRESS a day to placeholder-dark stragglers while the page
+  is open — HTTP 200s, invisible to the error watchdog (measured: Aqua
+  12-08/09 east-US z4 = 1.67 kB dark while NOAA20 served real imagery).
+  `src/data/sat-recheck.ts` `createSatRecheck` (pure: interval, ≤3-day youth
+  gate vs today, active-gate incl. hidden-tab + rewind, in-flight overlap
+  guard, never-throws) runs `selfHealSatellite` (fresh probe, same swap path)
+  every 10 min for the served (product, date). A day that probed real at
+  boot is NOT trusted forever.
   **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
   `[radar] basemap=gibs product=… date=… provenance=healed|explicit|seeded|fresh` info
   line (word = pure `satelliteBootProvenance` × the pre-resolver seed marker,
