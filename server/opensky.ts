@@ -4,6 +4,7 @@ import { normalizeOpenSky } from "./normalize.js";
 import type { Craft, AirKind } from "../shared/craft.js";
 import type { TokenProvider } from "./opensky-auth.js";
 import type { TrafficCounter } from "./traffic.js";
+import type { RawJournalSink } from "./rawjournal.js";
 import type { HotZone, PolledZone, PollSection, SectionBox, ZoneMember, ZonesState, ZoneBox } from "./hotzones.js";
 import { buildPollPlan, planZones, surplusCredits, zoneIntervalFor } from "./hotzones.js";
 
@@ -41,6 +42,8 @@ export interface OpenSkyPollerOpts {
   tokenProvider?: TokenProvider;
   resolveIcon?: (c: Craft) => string;
   traffic?: TrafficCounter;
+  // Verbatim raw archive of WAN bodies (spec 2026-12-08 §1); fire-and-forget.
+  journal?: RawJournalSink;
 }
 
 export interface PollResult {
@@ -409,6 +412,7 @@ export class OpenSkyPoller {
       // malformed body throws here exactly as res.json() did.
       const text = await res.text();
       this.opts.traffic?.count("in", Buffer.byteLength(text));
+      this.opts.journal?.write("opensky", text);
       body = JSON.parse(text) as { states?: unknown };
     } catch {
       return null;

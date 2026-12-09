@@ -33,6 +33,7 @@ import { resolveAirIcon } from "./icons.js";
 import { IconPack } from "./iconpack.js";
 import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
+import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
@@ -56,6 +57,9 @@ export interface ServerDeps {
   // tests inject stubs (recorders/broadcast under test without spawning
   // netstat/nettop). Always created — feed byte accounting is never off.
   traffic?: TrafficMonitor;
+  // Raw per-source WAN journals (spec 2026-12-08 §1): undefined → default
+  // construction (dataBase/sources); null → disabled (no journaling).
+  rawJournal?: RawJournal | null;
   // Tile cache: undefined → default construction (dataBase/tiles + the
   // server-side Carto key); null → disabled (no /tiles routes, zero status).
   tileCache?: TileCache | null;
@@ -85,6 +89,17 @@ export async function buildApp(deps: ServerDeps = {}) {
   const pinFile = deps.pinFile ?? resolve(process.cwd(), "data/history/pins.json");
   const traffic =
     deps.traffic ?? createTrafficMonitor({ dir: join(dirname(settingsFile), "traffic"), log });
+  // Raw journals: verbatim WAN bodies per source for the future per-source
+  // timeline; fire-and-forget, size-capped, never-throws.
+  const rawJournal =
+    deps.rawJournal === null
+      ? null
+      : deps.rawJournal ??
+        createRawJournal({
+          dir: join(dirname(settingsFile), "sources"),
+          maxBytes: config.RAW_JOURNAL_MAX_BYTES,
+          log,
+        });
   let iconPack: IconPack | null;
   if (deps.iconPack === undefined) {
     iconPack = new IconPack({ dir: resolve(process.cwd(), "data/icons"), sources: loadIconSources(), log, traffic });
@@ -150,8 +165,9 @@ export async function buildApp(deps: ServerDeps = {}) {
       tokenProvider: openskyToken,
       resolveIcon: faa ? resolveCraftIcon : undefined,
       traffic,
+      journal: rawJournal ?? undefined,
     });
-  const ais = deps.ais ?? new AisClient({ apiKey: config.AISSTREAM_API_KEY, store, log, traffic });
+  const ais = deps.ais ?? new AisClient({ apiKey: config.AISSTREAM_API_KEY, store, log, traffic, journal: rawJournal ?? undefined });
   const settingsOpts = {
     file: settingsFile,
     envDefaults: {
@@ -200,6 +216,7 @@ export async function buildApp(deps: ServerDeps = {}) {
       boxesProvider: () => composeTiles(aisAimedHome(), aisFollow).map(boxesFor),
       log,
       traffic,
+      journal: rawJournal ?? undefined,
     });
   // Same idiom as the aisstream start guard: an injected client (tests)
   // enables the feed even without a key.
@@ -340,6 +357,11 @@ export async function buildApp(deps: ServerDeps = {}) {
         // Zero-value when the cache is disabled (legacy-frame rule applies:
         // the field is optional and has no client consumer yet).
         tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0 },
+        sources: (() => {
+          if (!rawJournal) return null;
+          const s = rawJournal.stats();
+          return { journalBytes: s.bytes, journalFiles: s.files, journalRefused: s.refused };
+        })(),
         hotzones: hotzonesWire(),
       }),
     });
@@ -720,6 +742,7 @@ export async function buildApp(deps: ServerDeps = {}) {
     if (trafficTick) clearInterval(trafficTick);
     hub.stop();
     traffic.stop();
+    await rawJournal?.stop();
     recorder?.stop();
     faa?.stop();
     faaLookup?.stop();

@@ -8,6 +8,7 @@ import {
   type AisStatic,
 } from "./normalize.js";
 import type { TrafficCounter } from "./traffic.js";
+import type { RawJournalSink } from "./rawjournal.js";
 
 export const PING_INTERVAL_MS = 20000;
 export const PING_TIMEOUT_MS = 40000;
@@ -39,6 +40,8 @@ export interface AisClientOpts {
   resubscribeMs?: number;
   /** Egress accounting (WAN bytes; see server/traffic.ts). */
   traffic?: TrafficCounter;
+  // Verbatim raw archive of WAN bodies (spec 2026-12-08 §1); fire-and-forget.
+  journal?: RawJournalSink;
 }
 
 export interface AisSecondaryStatus {
@@ -199,6 +202,7 @@ export class AisClient {
       // inflated payload size — an upper bound, accepted for v1 (spec R1).
       const s = data.toString();
       this.opts.traffic?.count("in", Buffer.byteLength(s));
+      this.opts.journal?.write(this.opts.name ?? "aisstream", s);
       this.handleMessage(s);
     });
     ws.on("pong", () => {

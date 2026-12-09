@@ -25,6 +25,7 @@ export const config = {
   // `CARTO_API_KEY=` line gives dotenv "" and must fall through too.
   CARTO_API_KEY: process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || "",
   TILE_CACHE_MAX_BYTES: int("TILE_CACHE_MAX_BYTES", TILE_CACHE_MAX_BYTES_DEFAULT),
+  RAW_JOURNAL_MAX_BYTES: int("RAW_JOURNAL_MAX_BYTES", 2_147_483_648),
   FAA_REFRESH_MS: int("FAA_REFRESH_MS", 14400000),
   AISSTREAM_API_KEY: process.env.AISSTREAM_API_KEY ?? "",
   AISCAST_API_KEY: process.env.AISCAST_API_KEY ?? "",

@@ -289,6 +289,8 @@ export interface StatusPayload {
   staleMs: number;
   faa: FaaStatus;
   icons: IconStatus;
+  // Raw per-source journal census (spec 2026-12-08 §1); null when disabled.
+  sources?: { journalBytes: number; journalFiles: number; journalRefused: number } | null;
   // Broadcast-geometry copies of the zones being polled right now (design §D,
   // section boost): auto zones (slot-stable order, densest at formation,
   // <= MAX_ZONES, dominantKind renamed `kind`, id "auto:<n>") plus MANUAL
