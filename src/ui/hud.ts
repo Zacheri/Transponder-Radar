@@ -26,6 +26,8 @@ export function createHud(root: HTMLElement): {
   feedsEl.className = "hud-feeds";
   const fillEl = document.createElement("div");
   fillEl.className = "hud-fill";
+  const adsbEl = document.createElement("div");
+  adsbEl.className = "hud-fill";
   const iconsEl = document.createElement("span");
   iconsEl.className = "hud-icons";
   const clock = document.createElement("span");
@@ -33,7 +35,7 @@ export function createHud(root: HTMLElement): {
   const replayBadge = document.createElement("span");
   replayBadge.className = "hud-replay";
   replayBadge.textContent = "REPLAY";
-  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, iconsEl, clock);
+  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, adsbEl, iconsEl, clock);
   root.appendChild(el);
 
   let replayT: number | null = null;
@@ -121,6 +123,20 @@ export function createHud(root: HTMLElement): {
       fillEl.textContent = shown.length ? `AIS fill: ${shown.join(" · ")}${more}` : "AIS fill: waiting";
     } else {
       fillEl.textContent = "";
+    }
+    // ADS-B fill attribution (ODbL / adsb.fi terms): provider names are real
+    // links — both terms require a cite with a link. Own row, fill-row style.
+    adsbEl.textContent = "";
+    const live = [feeds.adsblol, feeds.adsbfi].filter((f) => f?.enabled);
+    if (live.length > 0) {
+      adsbEl.append(document.createTextNode("ADSB: "));
+      live.forEach((f, i) => {
+        if (i > 0) adsbEl.append(document.createTextNode(" · "));
+        const a = document.createElement("a");
+        a.href = f!.provider === "adsblol" ? "https://adsb.lol" : "https://adsb.fi";
+        a.textContent = f!.paused ? `${f!.provider === "adsblol" ? "adsb.lol" : "adsb.fi"} paused` : f!.provider === "adsblol" ? "adsb.lol" : "adsb.fi";
+        adsbEl.append(a);
+      });
     }
   }
 

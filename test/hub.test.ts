@@ -418,6 +418,20 @@ describe("parseClientMessage (flight context)", () => {
   });
 });
 
+describe("parseClientMessage (adsb.tile, spec 2026-12-08 §3)", () => {
+  it("accepts finite viewport centers (same contract as ais.tile)", () => {
+    expect(parseClientMessage(JSON.stringify({ type: "adsb.tile", lat: 34.1, lon: -118.2 }))).toEqual({ type: "adsb.tile", lat: 34.1, lon: -118.2 });
+    expect(parseClientMessage(JSON.stringify({ type: "adsb.tile", lat: NaN, lon: 5 }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ type: "adsb.tile", lat: 5 }))).toBeNull();
+  });
+
+  it("feed.rate accepts the ADS-B fill ids", () => {
+    for (const feed of ["adsblol", "adsbfi"]) {
+      expect(parseClientMessage(JSON.stringify({ type: "feed.rate", feed, ms: 15000 }))).toEqual({ type: "feed.rate", feed, ms: 15000 });
+    }
+  });
+});
+
 describe("parseClientMessage (ais.tile)", () => {
   it("accepts finite viewport centers", () => {
     expect(parseClientMessage(JSON.stringify({ type: "ais.tile", lat: 40.5, lon: -73.9 }))).toEqual({ type: "ais.tile", lat: 40.5, lon: -73.9 });

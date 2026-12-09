@@ -16,7 +16,7 @@ export interface FeedRateOpts {
 export function createFeedRate(
   root: HTMLElement,
   opts: FeedRateOpts,
-): { setMs: (ms: number) => void } {
+): { setMs: (ms: number) => void; setEnabled: (on: boolean) => void } {
   const { minMs, maxMs, stepMs, defaultMs, creditsPerPoll } = opts;
   const el = document.createElement("div");
   el.className = "settings-row";
@@ -68,6 +68,13 @@ export function createFeedRate(
     render(clamped);
   }
 
+  // Unconfigured feeds hide their row entirely (a slider that can only
+  // no-op is noise; the settings surfaces own the "why" elsewhere).
+  function setEnabled(on: boolean): void {
+    el.hidden = !on;
+    slider.disabled = !on;
+  }
+
   setMs(defaultMs);
-  return { setMs };
+  return { setMs, setEnabled };
 }

@@ -29,4 +29,7 @@ export const config = {
   FAA_REFRESH_MS: int("FAA_REFRESH_MS", 14400000),
   AISSTREAM_API_KEY: process.env.AISSTREAM_API_KEY ?? "",
   AISCAST_API_KEY: process.env.AISCAST_API_KEY ?? "",
+  ADSBLOL_API_KEY: process.env.ADSBLOL_API_KEY ?? "",
+  ADSBFI_ENABLED: (process.env.ADSBFI_ENABLED ?? "1") !== "0",
+  ADSBFILL_POLL_MS: int("ADSBFILL_POLL_MS", 10000),
 };

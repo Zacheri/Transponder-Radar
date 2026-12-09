@@ -34,6 +34,7 @@ import { IconPack } from "./iconpack.js";
 import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
 import { createComposer } from "./compose.js";
+import { createAdsbFill, type AdsbPoint } from "./adsb-fill.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
@@ -61,6 +62,9 @@ export interface ServerDeps {
   // Raw per-source WAN journals (spec 2026-12-08 §1): undefined → default
   // construction (dataBase/sources); null → disabled (no journaling).
   rawJournal?: RawJournal | null;
+  // ADS-B fills: injected in tests; undefined → env-gated construction.
+  adsbLol?: ReturnType<typeof createAdsbFill> | null;
+  adsbfi?: ReturnType<typeof createAdsbFill> | null;
   // Tile cache: undefined → default construction (dataBase/tiles + the
   // server-side Carto key); null → disabled (no /tiles routes, zero status).
   tileCache?: TileCache | null;
@@ -239,6 +243,48 @@ export async function buildApp(deps: ServerDeps = {}) {
       aiscast.start();
     }
   };
+  // ADS-B viewport fills (spec 2026-12-08 §3): point query on the viewport
+  // center, aimed by adsb.tile frames (last-writer-wins like ais.tile). Idle
+  // until first aimed (never aimed = zero network). adsb.lol only runs with a
+  // key; adsb.fi (keyless) is on unless opted out.
+  let adsbCenter: AdsbPoint | null = null;
+  const fillCommon = {
+    center: () => adsbCenter,
+    pollMs: config.ADSBFILL_POLL_MS,
+    traffic,
+    journal: rawJournal ?? undefined,
+    log,
+  };
+  const adsbLol =
+    deps.adsbLol ?? (config.ADSBLOL_API_KEY
+      ? createAdsbFill({
+          ...fillCommon,
+          provider: "adsblol",
+          apiKey: config.ADSBLOL_API_KEY,
+          feed: composer.feed("adsblol"),
+          dayBudget: 1000,
+        })
+      : null);
+  const adsbfi =
+    deps.adsbfi ?? (config.ADSBFI_ENABLED
+      ? createAdsbFill({
+          ...fillCommon,
+          provider: "adsbfi",
+          feed: composer.feed("adsbfi"),
+        })
+      : null);
+  const adsbFillStarted = { adsblol: false, adsbfi: false };
+  const aimAdsbFill = (): void => {
+    if (!adsbCenter) return;
+    for (const fill of [adsbLol, adsbfi]) {
+      if (!fill) continue;
+      const id = fill.status().provider as "adsblol" | "adsbfi";
+      if (!adsbFillStarted[id]) {
+        adsbFillStarted[id] = true;
+        fill.start();
+      }
+    }
+  };
   const pinStore = new PinStore({ file: pinFile, log });
   await pinStore.init();
   const snapshotCache = new SnapshotCache({ maxBytes: toRuntime(settingsDoc).ramCacheBytes, log });
@@ -329,6 +375,12 @@ export async function buildApp(deps: ServerDeps = {}) {
       // annotation TS infers hub as any (circular reference).
       statusPayload: (): StatusPayload => ({
         feeds: {
+          adsblol: adsbLol
+            ? adsbLol.status()
+            : { enabled: false, provider: "adsblol", lastOkAt: null, lastError: null, pollMs: 0, dayCount: 0, dayBudget: 0, paused: false },
+          adsbfi: adsbfi
+            ? adsbfi.status()
+            : { enabled: false, provider: "adsbfi", lastOkAt: null, lastError: null, pollMs: 0, dayCount: 0, dayBudget: 0, paused: false },
           opensky: opensky.feedStatus,
           ais: {
             connected: ais.isConnected,
@@ -373,6 +425,8 @@ export async function buildApp(deps: ServerDeps = {}) {
   const feedRate: Record<FeedId, (ms: number) => void> = {
     opensky: (ms) => opensky.setPollInterval(ms),
     ais: (ms) => hub.setAisFlushMs(ms),
+    adsblol: (ms) => adsbLol?.setPollMs(ms),
+    adsbfi: (ms) => adsbfi?.setPollMs(ms),
   };
 
   // traffic.watch bookkeeping: sockets that asked for traffic frames. A
@@ -430,6 +484,14 @@ export async function buildApp(deps: ServerDeps = {}) {
           if (!aiscastEnabled) break;
           aisFollow = { lat: msg.lat, lon: msg.lon };
           pushAisTiles();
+          break;
+        }
+        case "adsb.tile": {
+          // ADS-B fill aim (spec 2026-12-08 §3): last-writer-wins, starts the
+          // fills on first aim (ais.tile deferred-connect posture).
+          if (!adsbLol && !adsbfi) break;
+          adsbCenter = { lat: msg.lat, lon: msg.lon };
+          aimAdsbFill();
           break;
         }
         case "ais.sections":
@@ -755,6 +817,8 @@ export async function buildApp(deps: ServerDeps = {}) {
     opensky.stop();
     ais.stop();
     aiscast.stop();
+    adsbLol?.stop();
+    adsbfi?.stop();
     await app.close();
   };
 

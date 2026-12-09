@@ -521,6 +521,7 @@ let openSkyPollMs = 90000;
 // Latest status mirror: gate the aiscast follow-tile sends on the server's
 // real secondary-enabled field (optional chain guards pre-secondary frames).
 let aiscastEnabled = false;
+let adsbFillEnabled = false;
 // Latches once any status frame carries the T2 id/manual fields: rows then
 // get live active/idle on every frame (empty set = all idle). Frames without
 // either field never flip it — rows degrade silently to idle-unknown.
@@ -656,6 +657,30 @@ const shipRate = createFeedRate(settingsUi.feedRates, {
   defaultMs: 120000,
   send: (ms) => socket?.sendFeedRate("ais", ms),
 });
+// ADS-B fill sliders (spec 2026-12-08 §3): rendered only while the server
+// reports the fill enabled; the server clamps to [10 s, 120 s].
+const adsbLolRate = createFeedRate(settingsUi.feedRates, {
+  label: "ADSB fill (adsb.lol)",
+  ariaLabel: "adsb.lol fill interval",
+  title: "Viewport point-poll that fills ADS-B coverage gaps; OpenSky credits are untouched. Attribution: adsb.lol (ODbL).",
+  minMs: 10000,
+  maxMs: 120000,
+  stepMs: 5000,
+  defaultMs: 10000,
+  send: (ms) => socket?.sendFeedRate("adsblol", ms),
+});
+const adsbFiRate = createFeedRate(settingsUi.feedRates, {
+  label: "ADSB fill (adsb.fi)",
+  ariaLabel: "adsb.fi fill interval",
+  title: "Keyless viewport fill for coverage gaps. Attribution: adsb.fi. Limit: 1 request/s upstream.",
+  minMs: 10000,
+  maxMs: 120000,
+  stepMs: 5000,
+  defaultMs: 10000,
+  send: (ms) => socket?.sendFeedRate("adsbfi", ms),
+});
+adsbLolRate.setEnabled(false);
+adsbFiRate.setEnabled(false);
 const replay = new ReplayGate();
 
 // Traffic panel (spec 2026-11-25 R6): drawer sibling docked beside settings.
@@ -1034,6 +1059,13 @@ socket = new RadarSocket(wsUrl, {
     aiscastEnabled = s.feeds.ais.secondary?.enabled === true;
     pollRate.setMs(s.feeds.opensky.pollMs);
     shipRate.setMs(s.feeds.ais.flushMs ?? 120000); // ?? — legacy frames carry no flushMs
+    // ADS-B fills (spec 2026-12-08 §3): sliders follow server truth; the aim
+    // send joins the moveend debounce while any fill is enabled.
+    adsbLolRate.setEnabled(s.feeds.adsblol?.enabled === true);
+    adsbFiRate.setEnabled(s.feeds.adsbfi?.enabled === true);
+    if (s.feeds.adsblol?.enabled) adsbLolRate.setMs(s.feeds.adsblol.pollMs);
+    if (s.feeds.adsbfi?.enabled) adsbFiRate.setMs(s.feeds.adsbfi.pollMs);
+    adsbFillEnabled = s.feeds.adsblol?.enabled === true || s.feeds.adsbfi?.enabled === true;
     if (s.feeds.opensky.pollMs !== openSkyPollMs) {
       openSkyPollMs = s.feeds.opensky.pollMs;
       stopTrailTimer();
@@ -1392,8 +1424,9 @@ map.on("moveend", () => {
   if (tileTimer != null) window.clearTimeout(tileTimer);
   tileTimer = window.setTimeout(() => {
     tileTimer = null;
-    if (!aiscastEnabled || !socket) return;
+    if (!socket || (!aiscastEnabled && !adsbFillEnabled)) return;
     const c = map.getCenter();
-    socket.sendAisTile(c.lat, c.lng);
+    if (aiscastEnabled) socket.sendAisTile(c.lat, c.lng);
+    if (adsbFillEnabled) socket.sendAdsbTile(c.lat, c.lng);
   }, 1000);
 });

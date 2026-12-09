@@ -17,6 +17,10 @@ export interface WsLike {
 }
 
 export interface FeedStatus {
+  // ADS-B viewport fills (spec 2026-12-08 §3): absent pre-wave-22 legacy
+  // frames; disabled = enabled:false zeroed shape.
+  adsblol?: import("./adsb-fill.js").AdsbFillStatus;
+  adsbfi?: import("./adsb-fill.js").AdsbFillStatus;
   opensky: {
     lastOkAt: number | null;
     lastError: string | null;
@@ -53,7 +57,7 @@ export interface FeedStatus {
   };
 }
 
-export const FEED_IDS = ["opensky", "ais"] as const;
+export const FEED_IDS = ["opensky", "ais", "adsblol", "adsbfi"] as const;
 export type FeedId = (typeof FEED_IDS)[number];
 
 // Server-side slider bounds for the sea flush window (client agrees).
@@ -158,6 +162,7 @@ export type ClientMessage =
   | { type: "aircraft.info"; id: string }
   | { type: "settings.update"; patch: { storageCapGb?: number; ramCacheGb?: number; homeRegion?: TileCenter | null } }
   | { type: "ais.tile"; lat: number; lon: number }
+  | { type: "adsb.tile"; lat: number; lon: number }
   // Drawn AIS sections steering the aiscast home slot (spec 2026-11-28 §C):
   // full replace, stored verbatim by the handler, `b: []` clears. Mirrored
   // in src/data/ws.ts.
@@ -204,6 +209,14 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     // in the index.ts handler.
     if (
       m.type === "ais.tile" &&
+      typeof m.lat === "number" &&
+      Number.isFinite(m.lat) &&
+      typeof m.lon === "number" &&
+      Number.isFinite(m.lon)
+    )
+      return m;
+    if (
+      m.type === "adsb.tile" &&
       typeof m.lat === "number" &&
       Number.isFinite(m.lat) &&
       typeof m.lon === "number" &&

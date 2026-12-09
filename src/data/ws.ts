@@ -34,6 +34,21 @@ export interface FeedStatus {
     // edge pairs; optional-typed legacy idiom (mirror of server FeedStatus).
     secondary: { enabled: boolean; connected: boolean; lastError: string | null; lastMessageAt: number | null; attributions: string[]; boxes?: [[number, number], [number, number]][] };
   };
+  // ADS-B viewport fills (spec 2026-12-08 §3): optional on legacy frames;
+  // disabled = enabled:false zeroed block (mirror of server FeedStatus).
+  adsblol?: AdsbFillStatus;
+  adsbfi?: AdsbFillStatus;
+}
+
+export interface AdsbFillStatus {
+  enabled: boolean;
+  provider: string;
+  lastOkAt: number | null;
+  lastError: string | null;
+  pollMs: number;
+  dayCount: number;
+  dayBudget: number;
+  paused: boolean;
 }
 
 export interface HistoryRange {
@@ -332,6 +347,12 @@ export class RadarSocket {
   // Viewport center for the aiscast follow tile (fire-and-forget).
   sendAisTile(lat: number, lon: number): void {
     this.send({ type: "ais.tile", lat, lon });
+  }
+
+  // Viewport center for the ADS-B fills (fire-and-forget; same lifecycle as
+  // ais.tile but its own gate — spec 2026-12-08 §3).
+  sendAdsbTile(lat: number, lon: number): void {
+    this.send({ type: "adsb.tile", lat, lon });
   }
 
   // ais.sections (spec 2026-11-28 §C): drawn AIS boxes aiming the aiscast
