@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSettings } from "../src/ui/settings.js";
+import { API_KEY_ROWS, createSettings } from "../src/ui/settings.js";
 import type { SettingsStats } from "../src/ui/settings.js";
 import { DEFAULT_ZONES_AUTO, type ZonesCfg } from "../src/ui/zones-cfg.js";
 import type { Region } from "../src/data/regions.js";
@@ -17,6 +17,7 @@ class FakeEl {
   value = "";
   type = "";
   checked = false;
+  disabled = false;
   title = "";
   children: FakeEl[] = [];
   parent: FakeEl | null = null;
@@ -195,6 +196,10 @@ function setup(
     hint?: SatelliteDateHint;
   } = {},
   air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
+  keys: {
+    loadKeys?: () => Promise<Record<string, boolean>>;
+    saveKey?: (name: string, value: string) => Promise<void>;
+  } = {},
 ) {
   const root = new FakeEl("div");
   Object.assign(globalThis as object, { localStorage: storage });
@@ -229,6 +234,8 @@ function setup(
     air3dExag: air3d.exag ?? "auto",
     setAir3dExag: vi.fn(),
     globeInitial: air3d.globe ?? true,
+    loadKeys: vi.fn(keys.loadKeys ?? (async () => ({}) as Record<string, boolean>)),
+    saveKey: vi.fn(keys.saveKey ?? (async () => {})),
   };
   const ui = createSettings(root as unknown as HTMLElement, opts);
   // The modal surface: every behavioral test drives controls through the
@@ -1540,4 +1547,125 @@ describe("settings modal tabs", () => {
     ]);
   });
 
+});
+
+// API keys (Data tab, 2026-12-09): masked write-only rows. Presence GET
+// labels placeholders once at boot; Save PUTs through the main seam and the
+// note tells the restart truth. Values never render — there are none to
+// render — and the inputs start empty by construction.
+describe("settings API keys", () => {
+  const keyInput = (root: FakeEl, name: string): FakeEl =>
+    must(
+      find(root, (el) => el.tag === "input" && attr(el, "aria-label") === name),
+      `${name} key input`,
+    );
+  const keyRow = (root: FakeEl, name: string): FakeEl =>
+    must(keyInput(root, name).parent ?? undefined, `${name} key row`);
+  const keyBtn = (root: FakeEl, label: string): FakeEl =>
+    must(
+      find(root, (el) => el.tag === "button" && attr(el, "aria-label") === label),
+      `${label} button`,
+    );
+  const keyNote = (root: FakeEl, name: string): FakeEl =>
+    must(
+      keyRow(root, name).children.find((c) => c.className.split(" ").includes("settings-key-note")),
+      `${name} key note`,
+    );
+  const placeholder = (root: FakeEl, name: string): string =>
+    (keyInput(root, name) as unknown as { placeholder?: string }).placeholder ?? "";
+
+  it("renders one masked row per managed key with a signup link", () => {
+    const { root } = setup();
+    expect(API_KEY_ROWS.length).toBe(4);
+    for (const row of API_KEY_ROWS) {
+      const input = keyInput(root, row.name);
+      expect(input.type).toBe("password");
+      expect(input.value).toBe("");
+      const link = must(
+        keyRow(root, row.name).children.find((c) => c.tag === "a"),
+        `${row.name} signup link`,
+      );
+      const a = link as unknown as { href?: string; target?: string; rel?: string };
+      expect(a.href).toBe(row.url);
+      expect(a.target).toBe("_blank");
+      expect(a.rel).toBe("noopener noreferrer");
+    }
+  });
+
+  it("presence labels the placeholders at boot and echoes no value", async () => {
+    const { root } = setup(true, makeStorage(), DEFAULT_CFG, {}, {}, {
+      loadKeys: async () => ({ AISSTREAM_API_KEY: true, CARTO_API_KEY: true }),
+    });
+    await vi.waitFor(() => expect(placeholder(root, "AISSTREAM_API_KEY")).toBe("saved"));
+    expect(placeholder(root, "CARTO_API_KEY")).toBe("saved");
+    expect(placeholder(root, "AISCAST_API_KEY")).toBe("not set");
+    expect(placeholder(root, "ADSBLOL_API_KEY")).toBe("not set");
+    expect(keyInput(root, "AISSTREAM_API_KEY").value).toBe("");
+  });
+
+  it("a failed presence load says so honestly", async () => {
+    const { root } = setup(true, makeStorage(), DEFAULT_CFG, {}, {}, {
+      loadKeys: async () => {
+        throw new Error("offline");
+      },
+    });
+    await vi.waitFor(() => expect(placeholder(root, "AISSTREAM_API_KEY")).toBe("unknown"));
+  });
+
+  it("typing arms Save; saving PUTs, empties the input, and shows the restart note", async () => {
+    const { root, opts } = setup();
+    const input = keyInput(root, "ADSBLOL_API_KEY");
+    const save = keyBtn(root, "Save ADSBLOL_API_KEY");
+    expect(save.disabled).toBe(true);
+    input.value = "mmb-key-123";
+    input.fire("input");
+    expect(save.disabled).toBe(false);
+    save.fire("click");
+    expect(opts.saveKey).toHaveBeenCalledWith("ADSBLOL_API_KEY", "mmb-key-123");
+    await vi.waitFor(() =>
+      expect(keyNote(root, "ADSBLOL_API_KEY").textContent).toContain("restart npm run dev to take effect"),
+    );
+    expect(keyNote(root, "ADSBLOL_API_KEY").textContent).toContain("saved");
+    expect(input.value).toBe("");
+    expect(save.disabled).toBe(true);
+  });
+
+  it("an empty save clears: the note says cleared (still a restart)", async () => {
+    const { root, opts } = setup();
+    const input = keyInput(root, "AISCAST_API_KEY");
+    const save = keyBtn(root, "Save AISCAST_API_KEY");
+    input.fire("input"); // touched, value empty
+    save.fire("click");
+    expect(opts.saveKey).toHaveBeenCalledWith("AISCAST_API_KEY", "");
+    await vi.waitFor(() =>
+      expect(keyNote(root, "AISCAST_API_KEY").textContent).toMatch(/^cleared — restart npm run dev/),
+    );
+  });
+
+  it("a failed save keeps the row retryable", async () => {
+    const { root } = setup(true, makeStorage(), DEFAULT_CFG, {}, {}, {
+      saveKey: async () => {
+        throw new Error("500");
+      },
+    });
+    const input = keyInput(root, "CARTO_API_KEY");
+    const save = keyBtn(root, "Save CARTO_API_KEY");
+    input.value = "k";
+    input.fire("input");
+    save.fire("click");
+    await vi.waitFor(() => expect(keyNote(root, "CARTO_API_KEY").textContent).toBe("save failed"));
+    expect(save.disabled).toBe(false);
+  });
+
+  it("reveal toggles the mask, then masks again", () => {
+    const { root } = setup();
+    const input = keyInput(root, "AISSTREAM_API_KEY");
+    const reveal = keyBtn(root, "Reveal AISSTREAM_API_KEY");
+    reveal.fire("click");
+    expect(input.type).toBe("text");
+    expect(reveal.textContent).toBe("Hide");
+    reveal.fire("click");
+    expect(input.type).toBe("password");
+    expect(reveal.textContent).toBe("Show");
+  });
 });

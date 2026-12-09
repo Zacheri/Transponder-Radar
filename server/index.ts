@@ -37,6 +37,7 @@ import { createComposer } from "./compose.js";
 import { createAdsbFill, type AdsbPoint } from "./adsb-fill.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
+import { createKeysStore, registerKeyRoutes } from "./keys.js";
 import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
 
@@ -68,6 +69,9 @@ export interface ServerDeps {
   // Tile cache: undefined → default construction (dataBase/tiles + the
   // server-side Carto key); null → disabled (no /tiles routes, zero status).
   tileCache?: TileCache | null;
+  // .env file the /settings/keys routes edit in place; defaults to CWD/.env
+  // (tests pass a tmp path — the real .env is never touched by a test run).
+  envFile?: string;
   // Test seam for the airports/routes/tracks services' downloads (they
   // otherwise reach GitHub/adsbdb/OpenSky); default is the global fetch.
   fetchImpl?: typeof fetch;
@@ -749,6 +753,15 @@ export async function buildApp(deps: ServerDeps = {}) {
     if (inm !== undefined && inm.split(",").some((t) => t.trim() === etag)) return reply.code(304).send();
     return reply.type(f.contentType).send(f.bytes);
   });
+
+  // API keys (Settings Data tab, 2026-12-09): presence + in-place .env edits.
+  // Answers are booleans only — never values, never lengths; the log names
+  // keys, never their contents.
+  registerKeyRoutes(
+    app,
+    createKeysStore({ envFile: deps.envFile ?? resolve(process.cwd(), ".env") }),
+    log,
+  );
 
   // Offline basemap tiles — registered before the fastifyStatic fallback
   // below, same order rule as /icons/*.

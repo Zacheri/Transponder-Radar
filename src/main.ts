@@ -302,6 +302,22 @@ const updateImagery = async (): Promise<void> => {
   applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
   applySatelliteDateHint(satelliteDateHint); // refresh re-applies the row state
 };
+// API keys (Data tab, 2026-12-09): the presence GET carries booleans only —
+// no value ever passes through this seam either — and a save is one PUT that
+// rewrites .env in place; the row's restart note honors restartRequired.
+const loadKeys = async (): Promise<Record<string, boolean>> => {
+  const res = await fetch("/settings/keys");
+  if (!res.ok) throw new Error(`keys presence ${res.status}`);
+  return (await res.json()) as Record<string, boolean>;
+};
+const saveKey = async (name: string, value: string): Promise<void> => {
+  const res = await fetch("/settings/keys", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, value }),
+  });
+  if (!res.ok) throw new Error(`keys save ${res.status}`);
+};
 const settingsUi = createSettings(document.getElementById("app") as HTMLElement, {
   update: (p) => socket?.sendSettingsUpdate(p),
   removePin: (id) => socket?.sendPinRemove(id),
@@ -347,6 +363,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   satelliteDateInitial: satelliteDate,
   onSatelliteDate: commitSatelliteDate,
   updateImagery,
+  loadKeys,
+  saveKey,
   blendInitial: satelliteBlend,
   satelliteDateHint: boot.satelliteDateHint,
   onBlend: changeBlend,

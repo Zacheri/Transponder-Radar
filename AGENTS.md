@@ -44,6 +44,16 @@ in the repo root and gitignored. Values: `AISSTREAM_API_KEY`,
 (`VITE_CARTO_API_KEY` is the retired browser-side spelling — still accepted as a
 fallback since wave 13, when the key moved fully server-side),
 `ADSBLOL_API_KEY` (optional; the adsb.lol fill runs only with this free key).
+Since 2026-12-09 four of them (`AISSTREAM_API_KEY`, `AISCAST_API_KEY`,
+`CARTO_API_KEY`, `ADSBLOL_API_KEY`) are editable from the Settings Data tab:
+`GET /settings/keys` answers presence booleans ONLY — never values, never
+lengths (`server/keys.ts`) — and `PUT /settings/keys` rewrites `.env` in
+place (unique-tmp + rename, mode 0600, every other line byte-preserved, `""`
+clears, unknown names/non-string values/newline-forged values 400, logs the
+name only) answering `{saved:true, restartRequired:true}` — dotenv's loaded
+config is never rewritten, so the row's note honestly reads "restart
+npm run dev to take effect". The OpenSky pair stays with .env/
+credentials.json (the Data tab only hints at that).
 `.env.example` holds empty secrets plus non-secret defaults (`PORT`,
 `OPENSKY_POLL_MS`, `BATCH_MS`, `STALE_MS`, `REMOVE_MS`, `HISTORY_SNAPSHOT_MS`,
 `HISTORY_MAX_BYTES`, `FAA_REFRESH_MS`, `TILE_CACHE_MAX_BYTES` — tile cache cap,
@@ -839,6 +849,9 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   `tilecache.ts` (createTileCache: /tiles proxy + atime-LRU evict-to-cap
   (HistoryRecorder.evict pattern), validation shape→key→cache→upstream,
   unique-tmp store, never-throw status, server-side placeholder probe),
+  `keys.ts` (createKeysStore/registerKeyRoutes: GET/PUT /settings/keys —
+  presence-only reads + in-place atomic .env edits; never-echo rule under
+  Secrets; `envFile` dep defaults to CWD/.env, tests inject tmp),
   `icon-tables.ts` (MILITARY_RULES/CIVIL_RULES — the resolver's
   callsign/model tables; a rule may carry a `pack` name),
   `icons.ts` (resolveAirIcon: military callsign table → FAA model table →
@@ -964,7 +977,13 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
   `opts.setAir3d`/`setAir3dExag` — all disabled with the hint on mercator,
   the exaggeration pair also while 3D is off); the Data tab owns storage/
-  RAM caps, pins and the usage lines; the park
+  RAM caps, pins and the usage lines, plus the API keys group (masked
+  write-only rows — presence GET at boot labels the placeholders
+  saved/not-set, reveal toggle, Save armed by typing, `API_KEY_ROWS`
+  signup links (exported; names mirror `server/keys.ts`), per-row
+  saved/cleared/save-failed notes carrying the restart truth —
+  `loadKeys`/`saveKey` are main-owned fetch seams, the component stores
+  nothing); the park
   button renders disabled as "Needs AISCAST_API_KEY" while status
   `secondary.enabled === false` — server-sourced truth re-applied on every
   `setStats`, legacy frames without the field treated as enabled; the
@@ -986,8 +1005,11 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   control re-click / outside click / Escape (focus returns); rows mirror the
   Settings Map tab (basemap, satellite date + Update imagery, blend, the 3D
   rows with mercator gating, smooth motion), labels imported from settings.ts
-  so they can't drift — writes go through main-owned shared setters and both
-  surfaces re-sync from the same patch; the component owns no state and never
+  so they can't drift — in the 280px panel the satellite-date row stacks its
+  label over the controls (`settings-date-row`, style.css panel-scoped; the
+  shrinkable label used to ride squished beside the date input) — writes go
+  through main-owned shared setters and both surfaces re-sync from the same
+  patch; the component owns no state and never
   touches localStorage.
 - WS protocol (both ends mirror it, no shared file):
   client → server: `{type:"feed.rate",feed,ms}` (`feed` ∈ hub `FEED_IDS` =

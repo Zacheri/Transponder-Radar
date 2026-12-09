@@ -66,6 +66,16 @@ export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
   ["usgs", "Satellite — USGS (US, street level)"],
 ];
 
+// API keys (Data tab, 2026-12-09): one row per key the server's
+// /settings/keys routes manage (names must match server/keys.ts). The link
+// is the page where the key is signed up for and acquired.
+export const API_KEY_ROWS: { name: string; label: string; url: string }[] = [
+  { name: "AISSTREAM_API_KEY", label: "aisstream.io (primary ships feed)", url: "https://aisstream.io" },
+  { name: "AISCAST_API_KEY", label: "ais.openwaters.io (ships fill feed)", url: "https://ais.openwaters.io" },
+  { name: "CARTO_API_KEY", label: "Carto basemaps (label overlay)", url: "https://carto.com/basemaps/apikey" },
+  { name: "ADSBLOL_API_KEY", label: "adsb.lol (aircraft fill feed)", url: "https://adsb.lol/mmb" },
+];
+
 // Tabbed dialog: every control lives in exactly one pane (panes are
 // display:none, never lazy-created, so refs — and setStats pushes — stay
 // live while a tab or the whole modal is closed).
@@ -240,6 +250,12 @@ export function createSettings(
     // Fires on every open/close (including Escape/scrim), so the gear can
     // keep aria-pressed honest without owning the dialog.
     onVisibility?: (open: boolean) => void;
+    // API keys (Data tab, 2026-12-09): presence + write seams — main owns
+    // the /settings/keys fetches; values never ride the GET (booleans only)
+    // and the component stores nothing. loadKeys runs once at boot, not
+    // every open.
+    loadKeys: () => Promise<Record<string, boolean>>;
+    saveKey: (name: string, value: string) => Promise<void>;
     // Quick settings menu: called once at build with this modal's mirror
     // callback — main invokes it when a quick-menu row changes; the fields
     // apply here WITHOUT emitting (no echo loop; main owns the single source).
@@ -398,6 +414,85 @@ export function createSettings(
   pins.className = "settings-pins";
   pins.textContent = "(none)";
   group.appendChild(pins);
+
+  // API keys (Data tab, 2026-12-09): masked write-only rows — the inputs
+  // never hold a fetched value (the GET returns presence booleans only),
+  // Save is armed by typing, and the note tells the restart truth the server
+  // answers with ({saved, restartRequired}). The component stores nothing.
+  const keysGroup = document.createElement("div");
+  keysGroup.className = "settings-group";
+  const keysTitle = document.createElement("div");
+  keysTitle.className = "settings-group-title";
+  keysTitle.textContent = "API keys";
+  keysGroup.appendChild(keysTitle);
+  const keyInputs = new Map<string, HTMLInputElement>();
+  for (const row of API_KEY_ROWS) {
+    const r = document.createElement("div");
+    r.className = "settings-row settings-key-row";
+    const label = document.createElement("label");
+    label.textContent = row.label;
+    const input = document.createElement("input");
+    input.type = "password";
+    input.setAttribute("aria-label", row.name);
+    input.setAttribute("autocomplete", "off");
+    input.placeholder = "not set";
+    const reveal = document.createElement("button");
+    reveal.type = "button";
+    reveal.className = "settings-btn settings-key-reveal";
+    reveal.textContent = "Show";
+    reveal.setAttribute("aria-label", `Reveal ${row.name}`);
+    reveal.addEventListener("click", () => {
+      const shown = input.type === "text";
+      input.type = shown ? "password" : "text";
+      reveal.textContent = shown ? "Show" : "Hide";
+    });
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "settings-btn";
+    save.textContent = "Save";
+    save.setAttribute("aria-label", `Save ${row.name}`);
+    save.disabled = true;
+    const link = document.createElement("a");
+    link.href = row.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "get a key";
+    const note = document.createElement("div");
+    note.className = "settings-line settings-key-note";
+    input.addEventListener("input", () => {
+      save.disabled = false;
+    });
+    save.addEventListener("click", () => {
+      save.disabled = true;
+      const value = input.value.trim();
+      void opts.saveKey(row.name, value).then(
+        () => {
+          input.value = "";
+          note.textContent = `${value === "" ? "cleared" : "saved"} — restart npm run dev to take effect`;
+        },
+        () => {
+          save.disabled = false;
+          note.textContent = "save failed";
+        },
+      );
+    });
+    r.append(label, input, reveal, save, link, note);
+    keysGroup.appendChild(r);
+    keyInputs.set(row.name, input);
+  }
+  const keysHint = document.createElement("div");
+  keysHint.className = "settings-line";
+  keysHint.textContent = "OpenSky credentials live in .env / credentials.json and are not editable here.";
+  keysGroup.appendChild(keysHint);
+  // Presence once at boot (static until a save): it only labels placeholders.
+  void opts.loadKeys().then(
+    (presence) => {
+      for (const [name, input] of keyInputs) input.placeholder = presence[name] ? "saved" : "not set";
+    },
+    () => {
+      for (const input of keyInputs.values()) input.placeholder = "unknown";
+    },
+  );
 
   // Filters pane IS the host: createFilters renders chromeless into it
   // (main mounts at boot; panes are eager, never lazy).
@@ -1085,7 +1180,7 @@ export function createSettings(
   (panes.get("feeds") as HTMLElement).appendChild(feedGroup);
   (panes.get("boost") as HTMLElement).appendChild(boostGroup);
   (panes.get("sections") as HTMLElement).append(regionGroup, fillGroup);
-  (panes.get("data") as HTMLElement).appendChild(group);
+  (panes.get("data") as HTMLElement).append(group, keysGroup);
   dialog.append(head, tabs, body);
   scrim.appendChild(dialog);
   root.appendChild(scrim);
