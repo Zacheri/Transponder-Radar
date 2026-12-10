@@ -66,6 +66,20 @@ export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
   ["usgs", "Satellite — USGS (US, street level)"],
 ];
 
+// GIBS true-color products (wave 21 routes, picker UI wave 22 2026-12-09:
+// product gaps are routine — pick the healthy sensor without leaving the
+// map). Literal union mirrors map/basemap.ts SatProduct (kept structural so
+// this UI module never imports maplibre).
+export type SatProductChoice = "gibs" | "gibs-aqua" | "gibs-noaa20";
+export const SATELLITE_PRODUCT_OPTIONS: Array<[SatProductChoice, string]> = [
+  ["gibs-aqua", "Aqua MODIS (250 m)"],
+  ["gibs-noaa20", "NOAA20 VIIRS (750 m)"],
+  ["gibs", "Terra MODIS (250 m, legacy)"],
+];
+export function isSatProductChoice(v: string): v is SatProductChoice {
+  return SATELLITE_PRODUCT_OPTIONS.some(([p]) => p === v);
+}
+
 // API keys (Data tab, 2026-12-09): one row per key the server's
 // /settings/keys routes manage (names must match server/keys.ts). The link
 // is the page where the key is signed up for and acquired.
@@ -121,6 +135,9 @@ export interface SettingsApi {
   // Re-arm the satellite-date input's committed baseline from outside
   // (main's corrupt→today heal); never emits.
   setSatelliteDate: (iso: string) => void;
+  // Mirror the effective GIBS product after an external change (boot heal /
+  // watchdog product swap); never emits.
+  setSatelliteProduct: (p: SatProductChoice) => void;
   // Boot-probe verdict on the effective satellite date (fix wave 2026-12-05):
   // drives the date row's label and the placeholder hint's Use button; never
   // emits.
@@ -230,6 +247,9 @@ export function createSettings(
     onBasemapChange: (choice: BasemapChoice) => void;
     satelliteDateInitial: string; // ISO YYYY-MM-DD (already normalized)
     onSatelliteDate: (iso: string) => void;
+    // GIBS product picker (wave 22): the sensor behind the true-color tiles.
+    satelliteProductInitial?: SatProductChoice;
+    onSatelliteProduct?: (p: SatProductChoice) => void;
     // "Update imagery" on the date row (intra-day slices, 2026-12-08): main
     // fetches GET /tiles/refresh/<product>/<date>, clears that pair's probe
     // cache and rebuilds the satellite source through the sanctioned path.
@@ -766,6 +786,33 @@ export function createSettings(
   syncDateLabel();
   dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn);
 
+  // Product row (wave 22): which sensor's true-color tiles render. Gaps are
+  // product-specific (Aqua dark ≠ no imagery — NOAA20 often has the day);
+  // changing it rebuilds the source on the same date.
+  const productRow = document.createElement("div");
+  productRow.className = "settings-row settings-product-row";
+  const productLabel = document.createElement("label");
+  productLabel.textContent = "Satellite product";
+  productLabel.title = "Which satellite's imagery to show. When one sensor has a gap (a dark region), try another.";
+  const productSel = document.createElement("select");
+  productSel.className = "settings-product-select";
+  productSel.setAttribute("aria-label", "Satellite product");
+  for (const [v, label] of SATELLITE_PRODUCT_OPTIONS) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = label;
+    productSel.appendChild(o);
+  }
+  productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
+  productSel.addEventListener("change", () => {
+    if (!isSatProductChoice(productSel.value)) {
+      productSel.value = opts.satelliteProductInitial ?? "gibs-aqua"; // garbage never reaches main
+      return;
+    }
+    opts.onSatelliteProduct?.(productSel.value);
+  });
+  productRow.append(productLabel, productSel);
+
   const blendRow = document.createElement("div");
   blendRow.className = "settings-row";
   const blendLabel = document.createElement("label");
@@ -797,11 +844,12 @@ export function createSettings(
   // Date is GIBS-only: cloudless/esri/usgs are undated sources, carto has no date.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
-    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn]) {
+    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, productSel]) {
       ctl.disabled = off;
       ctl.setAttribute("aria-disabled", String(off));
     }
     dateRow.classList.toggle("settings-row-disabled", off);
+    productRow.classList.toggle("settings-row-disabled", off);
   }
   // A transparent label overlay only exists over satellite imagery: outside
   // a satellite view there is nothing to blend (drawer honesty, like the date
@@ -831,7 +879,7 @@ export function createSettings(
   syncSatelliteRows();
   syncBlendRow();
 
-  mapGroup.append(mapTitle, bmRow, dateRow, blendRow);
+  mapGroup.append(mapTitle, bmRow, dateRow, productRow, blendRow);
 
   // Map sections (spec 2026-11-26 §B): rows render from caller data; armed
   // state is main's (the drawer can end via Escape/blur/commit on the map),
@@ -1299,6 +1347,10 @@ export function createSettings(
     syncDateLabel(); // the today note tracks the date from every seam
   }
 
+  function setSatelliteProduct(p: SatProductChoice): void {
+    productSel.value = p;
+  }
+
   // A fresh commit changes the date the boot verdict was about — main turns
   // the hint off at the commit seam; this setter is the idempotent mirror.
   function setSatelliteDateHint(hint: SatelliteDateHint): void {
@@ -1351,6 +1403,7 @@ export function createSettings(
     setRegionArmed,
     setRegionActivity,
     setSatelliteDate,
+    setSatelliteProduct,
     setSatelliteDateHint,
     setGlobe,
     setAir3dChecked,

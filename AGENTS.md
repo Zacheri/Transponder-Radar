@@ -277,6 +277,23 @@ commit it; delete it to reset all cached data.
   rewritten). The watchdog covers what
   the budget couldn't answer. A slow-upstream boot hung the canvas 20+ s
   before this — never block boot on probes.
+  **Viewport-softened probe + product picker (wave 22, 2026-12-09)**: the
+  strict 5-tile probe vetoed a whole day when ANY sample was placeholder-
+  dark — and NOAA20 12-09 was REAL over the east coast while dark over the
+  Pacific (live-measured), so the resolver walked past a perfectly good day.
+  Dark strict samples now veto only when a sixth **viewport tile** (z5,
+  `viewTileSpec(lat,lon)` — boot uses the fixed opening view 40/-98, heal/
+  recheck use `map.getCenter()`) is dark/502 too; 502s on strict tiles are
+  still "missing" and a dark viewport always vetoes (wave-21 half-published
+  guards intact). Softened cache keys carry the tile (`satProbe.<p>:<d>@z/x/
+  y`) and NEVER ping /tiles/confirm (only strict full-day real certifies);
+  `newestCachedRealDate` ignores suffixed keys. Heal gained **same-day
+  product fallback**: an explicit uniform pick first walks the other
+  products for the same date (date wish untouched — an Aqua gap is a
+  product gap, not a day gap). And the **Satellite product** select (Map
+  tab + quick settings, `SATELLITE_PRODUCT_OPTIONS` shared) finally exposes
+  the wave-21 routes — choosing a product saves the pair, marks explicit,
+  and rebuilds through applyBasemap.
   **Young-day dark recheck (wave 22, 2026-12-09)**: GIBS re-publishes young
   dates and can REGRESS a day to placeholder-dark stragglers while the page
   is open — HTTP 200s, invisible to the error watchdog (measured: Aqua

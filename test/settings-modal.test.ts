@@ -207,6 +207,8 @@ function setup(
   // every emit merges onto the CURRENT config (the auto-clobber guard).
   let live: ZonesCfg = zonesInitial;
   const opts = {
+    satelliteProductInitial: "gibs-aqua" as const,
+    onSatelliteProduct: vi.fn(),
     update: vi.fn(),
     removePin: vi.fn(),
     parkHome: vi.fn(),
@@ -270,6 +272,7 @@ function setup(
     root,
     storage,
     setLive,
+    productSel: () => byAria("Satellite product", "select"),
     scrim: must(byClass(root, "settings-scrim"), "modal scrim"),
     dialog: must(byClass(root, "settings-modal"), "modal dialog"),
     closeBtn: must(byClass(root, "settings-modal-close"), "close button"),
@@ -1512,6 +1515,30 @@ describe("settings modal tabs", () => {
     // Legacy/absent census: the line hides rather than lie.
     ui.setStats({ ...STATS });
     expect(line()).toBeUndefined();
+  });
+
+  it("product row: commit emits, garbage never reaches main, mirror never emits", () => {
+    const { ui, opts, productSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "gibs" });
+    const sel = productSel();
+    expect(sel.value).toBe("gibs-aqua");
+    sel.value = "gibs-noaa20";
+    sel.fire("change");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1);
+    expect(opts.onSatelliteProduct).toHaveBeenCalledWith("gibs-noaa20");
+    sel.value = "banana";
+    sel.fire("change");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1);
+    expect(sel.value).toBe("gibs-aqua");
+    ui.setSatelliteProduct("gibs");
+    expect(sel.value).toBe("gibs");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1); // mirror, no echo
+  });
+
+  it("product row disables off GIBS (like the date row)", () => {
+    const { productSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "carto" });
+    const sel = productSel();
+    expect((sel as unknown as { disabled?: boolean }).disabled).toBe(true);
+    expect(attr(sel, "aria-disabled")).toBe("true");
   });
 
   it("setStats/setRegions keep updating while the modal is CLOSED", () => {    const { ui, park, rows, isOpen } = setup();

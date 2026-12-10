@@ -10,6 +10,9 @@ import {
 } from "../data/basemap-cfg.js";
 import {
   BASEMAP_OPTIONS,
+  SATELLITE_PRODUCT_OPTIONS,
+  isSatProductChoice,
+  type SatProductChoice,
   DATE_LABEL,
   DATE_LABEL_HINT_DEFAULT,
   DATE_LABEL_NO_DATA,
@@ -31,6 +34,7 @@ import {
 export interface QuickSettingsPatch {
   basemap?: BasemapChoice;
   satelliteDate?: string;
+  satelliteProduct?: SatProductChoice;
   blend?: number;
   air3d?: boolean;
   air3dExag?: "auto" | number;
@@ -61,6 +65,8 @@ export interface QuickSettingsOpts {
   updateImagery: () => Promise<void>;
   onBasemapChange: (choice: BasemapChoice) => void;
   onSatelliteDate: (iso: string) => void;
+  satelliteProductInitial?: SatProductChoice;
+  onSatelliteProduct?: (p: SatProductChoice) => void;
   onBlend: (blend: number) => void;
   onMotion: (on: boolean) => void;
   onAir3d: (on: boolean) => void;
@@ -260,6 +266,31 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   syncDateLabel();
   dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn);
 
+  // Product row (wave 22 mirror of the Map tab): same rows, same seams.
+  const productRow = document.createElement("div");
+  productRow.className = "settings-row settings-product-row";
+  const productLabel = document.createElement("label");
+  productLabel.textContent = "Satellite product";
+  productLabel.title = "Which satellite's imagery to show. When one sensor has a gap (a dark region), try another.";
+  const productSel = document.createElement("select");
+  productSel.className = "settings-product-select";
+  productSel.setAttribute("aria-label", "Satellite product");
+  for (const [v, label] of SATELLITE_PRODUCT_OPTIONS) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = label;
+    productSel.appendChild(o);
+  }
+  productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
+  productSel.addEventListener("change", () => {
+    if (!isSatProductChoice(productSel.value)) {
+      productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
+      return;
+    }
+    opts.onSatelliteProduct?.(productSel.value);
+  });
+  productRow.append(productLabel, productSel);
+
   // -- Blend slider (label overlay mix; locked to 100 without carto).
   const blendRow = document.createElement("div");
   blendRow.className = "settings-row";
@@ -293,11 +324,12 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   // the blend only exists over satellite, and never without label tiles.
   function syncSatelliteRows(): void {
     const off = basemap !== "gibs";
-    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn]) {
+    for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, productSel]) {
       ctl.disabled = off;
       ctl.setAttribute("aria-disabled", String(off));
     }
     dateRow.classList.toggle("settings-row-disabled", off);
+    productRow.classList.toggle("settings-row-disabled", off);
   }
   const cartoOk = opts.cartoAvailable !== false;
   if (!cartoOk) {
@@ -418,7 +450,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   motionLabel.append(motionInput, motionText);
   motionRow.appendChild(motionLabel);
 
-  panel.append(bmRow, dateRow, blendRow, air3dRow, exagAutoRow, exagRow, motionRow);
+  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, motionRow);
 
   // Mirror main-owned state into the rows without emitting: the change
   // already ran through main's setters, so this is display-only posture.
@@ -433,6 +465,9 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       committedDate = patch.satelliteDate;
       dateInput.value = committedDate;
       syncDateLabel();
+    }
+    if (patch.satelliteProduct !== undefined && isSatProductChoice(patch.satelliteProduct)) {
+      productSel.value = patch.satelliteProduct;
     }
     if (patch.blend !== undefined && !blendLocked) {
       blendInput.value = String(patch.blend);

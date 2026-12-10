@@ -30,6 +30,7 @@ import {
   resolveSatelliteDate,
   healStaleSatelliteDate,
   satelliteBootProvenance,
+  viewTileSpec,
 } from "../src/map/basemap.js";
 import type { SatProduct } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
@@ -1498,5 +1499,83 @@ describe("makeCachedSatProbe — a real verdict for today certifies nothing", ()
     const present = makeCachedSatProbe(recordingStorage(), () => Date.parse("2026-03-04T12:00:00Z"));
     expect(await present("gibs", "2026-03-04", b.fetchImpl)).toBe("real");
     expect(b.confirms).toEqual([]);
+  });
+});
+
+// --- Wave 22 (2026-12-09): dark-straggler viewport softening -------------
+// Live-measured the day NOAA20 was REAL over the east coast but placeholder-
+// dark over the Pacific: the strict 5-tile probe vetoed the whole day for an
+// east-coast user. A dark strict sample now vetoes only when the VIEWPORT
+// sample is dark too; 502s and viewport-dark days stay rejected exactly as
+// before (wave 21's half-published-day guards are untouched).
+describe("viewport-softened probe (wave 22)", () => {
+  const bytes = (...v: number[]): ArrayBuffer => new Uint8Array(v).buffer;
+  const tileRes = (status: number, body?: ArrayBuffer): Response =>
+    ({ status, ok: status === 200, arrayBuffer: async () => body ?? bytes(0x00) }) as unknown as Response;
+
+  it("viewTileSpec is the z5 Web-Mercator tile for a center (and clamps)", () => {
+    expect(viewTileSpec(40, -98, 5)).toBe("5/7/12"); // the app's fixed opening view
+    expect(viewTileSpec(0, 0, 5)).toBe("5/16/16");
+    expect(viewTileSpec(89, 200, 5)).toBe("5/31/0"); // lat/lon clamp, never OOB
+  });
+
+  const coordFetch = (opts: { viewStatus?: number } = {}): typeof fetch =>
+    ((async (input: unknown) => {
+      const m = /\/tiles\/[a-z0-9-]+\/[0-9-]+\/(.+)\.jpg/.exec(String(input));
+      const coord = m?.[1] ?? "?";
+      if (coord.startsWith("5/") && opts.viewStatus !== undefined) return tileRes(opts.viewStatus);
+      return tileRes(200, bytes(...Array.from(`${coord}`, (c) => c.charCodeAt(0))));
+    }) as unknown) as typeof fetch;
+
+  const darknessFor = (viewCoord: string, viewDark = false) => async (buf: ArrayBuffer) => {
+    const coord = new TextDecoder().decode(buf);
+    if (coord === viewCoord) return viewDark ? { blackFrac: 0.99, distinct: 10 } : null;
+    return { blackFrac: 0.99, distinct: 10 }; // strict samples: always dark here
+  };
+
+  it("strict set dark but the viewport tile real → real (stragglers don't veto)", async () => {
+    const darkness = darknessFor("5/7/12");
+    expect(await probeSatelliteDate("gibs-noaa20", "2026-12-09", coordFetch(), darkness, "5/7/12")).toBe("real");
+  });
+
+  it("the viewport tile dark too → uniform (dark WHERE THE USER IS still vetoes)", async () => {
+    const darkness = darknessFor("5/7/12", true);
+    expect(await probeSatelliteDate("gibs-aqua", "2026-12-09", coordFetch(), darkness, "5/7/12")).toBe("uniform");
+  });
+
+  it("a 502 on the viewport tile → uniform, never real", async () => {
+    const darkness = darknessFor("5/7/12");
+    expect(await probeSatelliteDate("gibs-noaa20", "2026-12-09", coordFetch({ viewStatus: 502 }), darkness, "5/7/12")).toBe("uniform");
+  });
+
+  it("no viewport tile keeps the strict wave-21 rule (dark sample = veto)", async () => {
+    const darkness = darknessFor("5/7/12");
+    expect(await probeSatelliteDate("gibs-noaa20", "2026-12-09", coordFetch(), darkness)).toBe("uniform");
+  });
+
+  it("502 on a strict tile is still 'missing', viewport cannot soften that", async () => {
+    const fetchImpl = ((async (input: unknown) =>
+      /\/4\/6\/4\.jpg/.test(String(input)) ? tileRes(502) : tileRes(200, bytes(1, 2, 3))) as unknown) as typeof fetch;
+    expect(await probeSatelliteDate("gibs-noaa20", "2026-12-09", fetchImpl, async () => null, "5/7/12")).toBe("missing");
+  });
+
+  it("explicit uniform day, another product real the same day → product swap, date kept", async () => {
+    const writes: string[] = [];
+    const storage = {
+      getItem: (k: string) =>
+        k === "radar.satelliteDate" ? "2026-12-03" : k === "radar.satelliteDateSeeded" ? "" : k === "radar.satelliteProduct" ? "gibs-aqua" : null,
+      setItem: (k: string, v: string) => void writes.push(`${k}=${v}`),
+    } as unknown as StorageLike;
+    const now = new Date("2026-12-09T12:00:00Z");
+    const fetchImpl = ((async (input: unknown) => {
+      const m = /\/tiles\/(gibs|gibs-aqua|gibs-noaa20)\/([0-9-]+)\/(.+)\.jpg/.exec(String(input));
+      const [, product, , coord] = m as unknown as [string, string, string, string];
+      if (product === "gibs-aqua") return tileRes(200, bytes(0xff, 0x00, 0x11)); // uniform everywhere
+      return tileRes(200, bytes(...Array.from(`${coord}`, (c) => c.charCodeAt(0))));
+    }) as unknown) as typeof fetch;
+    const heal = await healStaleSatelliteDate(fetchImpl, storage, now);
+    expect(heal).toMatchObject({ product: "gibs-noaa20", date: "2026-12-03", healed: true, hint: { kind: "none" } });
+    expect(writes).toContain("radar.satelliteProduct=gibs-noaa20");
+    expect(writes.some((w) => w.startsWith("radar.satelliteDate="))).toBe(false); // the day wish is untouched
   });
 });

@@ -9,6 +9,7 @@ import {
   resolveBasemap,
   satelliteBootProvenance,
   satelliteStyle,
+  viewTileSpec,
   type SatProduct,
 } from "./basemap.js";
 import { applyStoredProjection, createMapControls, type MapControlRow } from "./controls.js";
@@ -92,6 +93,10 @@ export async function createMap(
         undefined,
         browserSatProbe(),
         browserSessionStorage(),
+        // Boot viewport = the app's fixed opening view (center below): a day
+        // that is real WHERE THE USER STARTS is renderable even if remote
+        // probe samples are dark stragglers (wave 22 dark-straggler fix).
+        viewTileSpec(40, -98, 5),
       );
       satelliteDateHint = heal.hint;
       satelliteDate = heal.date;

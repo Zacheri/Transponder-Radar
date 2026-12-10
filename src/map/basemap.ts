@@ -208,17 +208,36 @@ export const BOOT_PROBE_BUDGET_MS = 6000;
 const PROBE_CACHE_PREFIX = "radar.satProbe.";
 const SAT_PROBE_STATES = new Set<SatDateProbe>(["real", "uniform", "missing"]);
 
-export type SatProbeFn = (product: SatProduct, date: string, fetchImpl: typeof fetch) => Promise<SatDateProbe>;
+export type SatProbeFn = (
+  product: SatProduct,
+  date: string,
+  fetchImpl: typeof fetch,
+  viewTile?: string,
+) => Promise<SatDateProbe>;
+
+// Web-Mercator tile spec for a viewport center (probe softening, wave 22):
+// a (product, date) that is dark ONLY where nobody is looking should not
+// veto the day for everyone. z5 keeps the sample at the detail level where
+// partial publication is visible (coarse zooms publish first — wave 21).
+export function viewTileSpec(lat: number, lon: number, z = 5): string {
+  const n = 2 ** z;
+  const x = Math.min(n - 1, Math.max(0, Math.floor(((lon + 180) / 360) * n)));
+  const rad = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
+  const y = Math.min(n - 1, Math.max(0, Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n)));
+  return `${z}/${x}/${y}`;
+}
 
 export function makeCachedSatProbe(
   session: StorageLike | undefined,
   now: () => number = Date.now,
   darkness: TileDarkness = browserTileDarkness,
 ): SatProbeFn {
-  return async (product, date, fetchImpl) => {
+  return async (product, date, fetchImpl, viewTile) => {
     // Per-product keys (wave 21): a Terra "missing" must never veto an Aqua
-    // "real" for the same date.
-    const key = PROBE_CACHE_PREFIX + `${product}:${date}`;
+    // "real" for the same date. Viewport-softened verdicts (wave 22) cache
+    // per viewport tile — the east coast's "real" must not certify a day
+    // the Pacific vetoed, nor vice versa.
+    const key = PROBE_CACHE_PREFIX + `${product}:${date}` + (viewTile ? `@${viewTile}` : "");
     if (session) {
       try {
         const hit = JSON.parse(session.getItem(key) ?? "null") as { state: SatDateProbe; at: number } | null;
@@ -227,8 +246,8 @@ export function makeCachedSatProbe(
         /* corrupt entry: probe fresh */
       }
     }
-    const state = await probeSatelliteDate(product, date, fetchImpl, darkness);
-    if (state === "real" && date < todayIso(new Date(now()))) {
+    const state = await probeSatelliteDate(product, date, fetchImpl, darkness, viewTile);
+    if (state === "real" && !viewTile && date < todayIso(new Date(now()))) {
       // Confirmed pair (2026-12-07, data savings): certify this (product,
       // date) to the server so tiles stop revalidating a day the strict
       // probe just proved fully published (GET /tiles/confirm — see
@@ -254,8 +273,8 @@ export function makeCachedSatProbe(
   };
 }
 
-export const plainSatProbe: SatProbeFn = (product, date, fetchImpl) =>
-  probeSatelliteDate(product, date, fetchImpl);
+export const plainSatProbe: SatProbeFn = (product, date, fetchImpl, viewTile) =>
+  probeSatelliteDate(product, date, fetchImpl, browserTileDarkness, viewTile);
 
 // Explicit sessionStorage accessor for call sites that need the probe cache —
 // never an implicit default (Node's global sessionStorage leaked verdicts
@@ -332,6 +351,7 @@ export async function probeSatelliteDate(
   date: string,
   fetchImpl: typeof fetch = fetch,
   darkness: TileDarkness = browserTileDarkness,
+  viewTile?: string,
 ): Promise<SatDateProbe> {
   const get = async (tile: string): Promise<{ status: number; buf: ArrayBuffer | null } | null> => {
     try {
@@ -352,11 +372,28 @@ export async function probeSatelliteDate(
     return true;
   };
   if (bytes.every((b) => same(b, bytes[0]))) return "uniform";
+  const isDark = async (buf: ArrayBuffer): Promise<boolean> => {
+    const d = await darkness(buf);
+    return d !== null && d.blackFrac >= DARK_TILE_BLACK_FRAC && d.distinct <= DARK_TILE_DISTINCT;
+  };
+  // Viewport softening (wave 22, 2026-12-09: NOAA20 12-09 was REAL over the
+  // east coast but dark over the Pacific, and the strict rule vetoed it for
+  // a east-coast user). A dark strict-tile sample vetoes only when the
+  // viewport tile is dark/missing too; 502s on strict tiles above are still
+  // "missing" and a missing viewport tile is a veto (never "real").
+  let strictDark = false;
   for (const t of got) {
-    const d = await darkness(t.buf!);
-    if (d !== null && d.blackFrac >= DARK_TILE_BLACK_FRAC && d.distinct <= DARK_TILE_DISTINCT)
-      return "uniform";
+    if (await isDark(t.buf!)) {
+      strictDark = true;
+      break;
+    }
   }
+  if (!strictDark) return "real";
+  if (!viewTile) return "uniform";
+  const view = await get(viewTile);
+  if (!view) return "network";
+  if (view.status !== 200 || !view.buf) return "uniform"; // cannot see that region
+  if (await isDark(view.buf)) return "uniform"; // dark WHERE THE USER IS
   return "real";
 }
 
@@ -468,6 +505,7 @@ export async function healStaleSatelliteDate(
   deadlineMs = BOOT_PROBE_BUDGET_MS,
   probe?: SatProbeFn,
   session?: StorageLike,
+  viewTile?: string,
 ): Promise<SatelliteDateHeal> {
   const date = loadSatelliteDate(storage, now);
   const storedProduct = loadSatelliteProduct(storage);
@@ -478,7 +516,7 @@ export async function healStaleSatelliteDate(
   // time preference only (no storage write); a stored explicit pick still
   // beats the default, and the watchdog stays the backstop.
   const fallback = newestCachedRealDate(session, now.getTime()) ?? { product: storedProduct, date };
-  return withinBudget(deadlineMs, healStaleSatelliteInner(fetchImpl, storage, now, darkness, probe), {
+  return withinBudget(deadlineMs, healStaleSatelliteInner(fetchImpl, storage, now, darkness, probe, viewTile), {
     product: fallback.product,
     date: fallback.date,
     state: "network", // budget overrun is inconclusive: act on nothing
@@ -493,25 +531,38 @@ async function healStaleSatelliteInner(
   now: Date,
   darkness: TileDarkness,
   probeOpt?: SatProbeFn,
+  viewTile?: string,
 ): Promise<SatelliteDateHeal> {
-  const probe: SatProbeFn = probeOpt ?? ((p, d, f) => probeSatelliteDate(p, d, f, darkness));
+  const probe: SatProbeFn =
+    probeOpt ?? ((p, d, f, vt) => probeSatelliteDate(p, d, f, darkness, vt ?? viewTile));
   const walkReal = async (): Promise<SatDay | null> => {
     for (let back = 0; back <= 7; back++) {
       const d = shiftIsoDate(todayIso(now), -back, now);
       for (const product of SAT_PRODUCT_ORDER) {
-        if ((await probe(product, d, fetchImpl)) === "real") return { product, date: d };
+        if ((await probe(product, d, fetchImpl, viewTile)) === "real") return { product, date: d };
       }
     }
     return null;
   };
   const date = loadSatelliteDate(storage, now);
   const product = loadSatelliteProduct(storage);
-  const state = await probe(product, date, fetchImpl);
+  const state = await probe(product, date, fetchImpl, viewTile);
   if (state === "real" || state === "network") return { product, date, state, healed: false, hint: { kind: "none" } };
   const explicit = satelliteDateProvenance(storage) === "explicit";
-  // Uniform imagery renders (a black globe), so an explicit pick stands; the
-  // actionable hint offers the newest real pair when one exists.
+  // Uniform imagery renders (a black globe), so an explicit pick stands —
+  // UNLESS the very same day is real under a different product (wave 22,
+  // 2026-12-09: an explicit Aqua day dark over the east coast while NOAA20
+  // served it fine is a PRODUCT gap, not a day gap; the date wish survives
+  // untouched, only the route changes). No real product for the day → the
+  // actionable hint offers the newest real pair, as before.
   if (explicit && state === "uniform") {
+    for (const p of SAT_PRODUCT_ORDER) {
+      if (p === product) continue;
+      if ((await probe(p, date, fetchImpl, viewTile)) === "real") {
+        saveSatelliteProduct(p, storage);
+        return { product: p, date, state, healed: true, hint: { kind: "none" } };
+      }
+    }
     const real = await walkReal();
     const hint: SatelliteDateHint = real ? { kind: "placeholder", useDate: real.date } : { kind: "no-data" };
     return { product, date, state, healed: false, hint };

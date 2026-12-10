@@ -41,6 +41,8 @@ import {
   saveBasemap,
   saveSatelliteBlend,
   saveSatelliteDate,
+  saveSatelliteProduct,
+  type SatelliteProductKey,
   type BasemapChoice,
   type SatelliteDateHint,
 } from "./data/basemap-cfg.js";
@@ -51,6 +53,7 @@ import {
   effectiveSatelliteBlend,
   browserSessionStorage,
   healStaleSatelliteDate,
+  viewTileSpec,
   needsBasemapReload,
   plainSatProbe,
   setSatelliteBlend,
@@ -247,6 +250,19 @@ const commitSatelliteDate = (iso: string): void => {
     applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
   }
 };
+const changeSatelliteProduct = (p: SatelliteProductKey): void => {
+  satelliteProduct = p;
+  saveSatelliteProduct(p, localStorage);
+  // A product commit is an explicit wish for the current (product, date)
+  // pair — same marker as the date commit (wave 22 picker).
+  markSatelliteDateExplicit(localStorage);
+  mirrorMapRows({ satelliteProduct: p });
+  applySatelliteDateHint({ kind: "none" });
+  if (basemapChoice === "gibs") {
+    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  }
+};
 const changeBlend = (v: number): void => {
   satelliteBlend = v;
   saveSatelliteBlend(v, localStorage);
@@ -362,6 +378,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   onBasemapChange: changeBasemap,
   satelliteDateInitial: satelliteDate,
   onSatelliteDate: commitSatelliteDate,
+  satelliteProductInitial: satelliteProduct,
+  onSatelliteProduct: changeSatelliteProduct,
   updateImagery,
   loadKeys,
   saveKey,
@@ -395,6 +413,8 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   updateImagery,
   onBasemapChange: changeBasemap,
   onSatelliteDate: commitSatelliteDate,
+  satelliteProductInitial: satelliteProduct,
+  onSatelliteProduct: changeSatelliteProduct,
   onBlend: changeBlend,
   onMotion: changeMotion,
   onAir3d: changeAir3d,
@@ -1355,6 +1375,9 @@ async function selfHealSatellite(): Promise<void> {
       45_000,
       plainSatProbe,
       browserSessionStorage(),
+      // Live viewport: the region the user is actually looking at decides
+      // whether a dark-straggler day is usable (wave 22).
+      viewTileSpec(map.getCenter().lat, map.getCenter().lng, 5),
     );
     // Tile errors + template ≠ effective pair = the source itself is broken,
     // act even on an inconclusive verdict (harness 2026-12-07: the fresh
@@ -1374,6 +1397,8 @@ async function selfHealSatellite(): Promise<void> {
       satelliteProduct = heal.product;
       settingsUi.setSatelliteDate(satelliteDate);
       quickUi.setSatelliteDate(satelliteDate);
+      settingsUi.setSatelliteProduct(satelliteProduct);
+      quickUi.sync({ satelliteProduct });
       applySatelliteDateHint(heal.hint);
       if (served !== heal.date || servedProduct !== heal.product) {
         // Rebuild, do not re-serve: fresh source, fresh tile cache (see the

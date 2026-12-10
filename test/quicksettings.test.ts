@@ -162,6 +162,8 @@ function setup(
     updateImagery: vi.fn().mockResolvedValue(undefined),
     onBasemapChange: vi.fn(),
     onSatelliteDate: vi.fn(),
+    satelliteProductInitial: "gibs-aqua" as const,
+    onSatelliteProduct: vi.fn(),
     onBlend: vi.fn(),
     onMotion: vi.fn(),
     onAir3d: vi.fn(),
@@ -194,6 +196,7 @@ function setup(
     fireDoc,
     isOpen: () => ui.isOpen(),
     basemapSel: () => byAria("Basemap", "select"),
+    productSel: () => byAria("Satellite product", "select"),
     satDate: () => byAria("Satellite date", "input"),
     dateLabel: () =>
       must(
@@ -344,6 +347,21 @@ describe("quick settings rows emit", () => {
     sel.fire("change");
     expect(opts.onBasemapChange).toHaveBeenCalledTimes(1);
     expect(sel.value).toBe("gibs");
+  });
+
+  it("product row commits, garbage never reaches main, sync mirrors without echo", () => {
+    const { ui, opts, productSel } = setup({ basemap: "gibs" });
+    const sel = productSel();
+    sel.value = "gibs-noaa20";
+    sel.fire("change");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1);
+    expect(opts.onSatelliteProduct).toHaveBeenCalledWith("gibs-noaa20");
+    sel.value = "nope";
+    sel.fire("change");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1);
+    ui.sync({ satelliteProduct: "gibs" });
+    expect(sel.value).toBe("gibs");
+    expect(opts.onSatelliteProduct).toHaveBeenCalledTimes(1);
   });
 
   it("date commits on Enter and via the calendar change path; arrows shift", () => {
