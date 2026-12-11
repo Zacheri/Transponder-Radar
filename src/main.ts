@@ -23,11 +23,11 @@ import { startMotionTick } from "./map/motion.js";
 import { ClientStore } from "./data/store.js";
 import { RadarSocket } from "./data/ws.js";
 import type { AircraftInfo, FlightRoute, TrackPoint } from "./data/ws.js";
-import { buildFeatureCollection, type FeatureBuildOpts } from "./data/features.js";
+import { buildFeatureCollection, cullingBox, type FeatureBuildOpts } from "./data/features.js";
 import { buildIconFilter } from "./data/filter.js";
 import { createCoalescedRun } from "./data/coalesce.js";
 import { decodeSupported, createDecodePool } from "./data/decode.js";
-import { createPlaybackEngine, type PlaybackApi } from "./data/playback.js";
+import { createPlaybackEngine, playbackRenderCap, type PlaybackApi } from "./data/playback.js";
 import { AIR_KINDS, SEA_KINDS, KIND_FALLBACK_ICON, colorKey } from "../shared/craft.js";
 import type { AirKind, Craft, CraftKind } from "../shared/craft.js";
 import { greatCircle, destinationPoint } from "../shared/geo.js";
@@ -456,6 +456,26 @@ const iconColorFor = (kind: CraftKind): string => effectiveColor(kind, iconColor
 function isGlobeProjection(): boolean {
   return (map.getProjection()?.type ?? loadProjection(localStorage)) === "globe";
 }
+
+// Viewport culling (wave 23): the globe worker indexes every baked point,
+// so zoomed-in views bake only the padded, quantized culling box. The
+// quantization gives pan hysteresis — the key changes only when the view
+// meaningfully moves — and whole-globe views cull nothing.
+let lastCullKey = "";
+function viewCull(): FeatureBuildOpts["viewport"] | undefined {
+  try {
+    const b = map.getBounds();
+    const cb = cullingBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth());
+    if (cb === null) {
+      lastCullKey = "full";
+      return undefined;
+    }
+    lastCullKey = cb.key;
+    return cb.box;
+  } catch {
+    return undefined; // mid-morph/no style: bake everything
+  }
+}
 const air3d = createAir3dWiring({
   map,
   isGlobe: isGlobeProjection,
@@ -469,10 +489,10 @@ const air3d = createAir3dWiring({
   seedReplay: () => {
     if (!lastPlayFrame) return;
     air3d.feed(
-      buildFeatureCollection(
-        [...lastPlayFrame.values()],
-        lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : undefined,
-      ),
+      buildFeatureCollection([...lastPlayFrame.values()], {
+        ...(lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : {}),
+        viewport: currentCull(),
+      }),
     );
   },
   // The fresh layer starts with no trail; replay whatever selection is live
@@ -598,6 +618,7 @@ async function refresh(): Promise<void> {
   const opts: FeatureBuildOpts = { iconRegistered: registered, colorFor: iconColorFor };
   // Motion on live frames only (gated in rewind); one shared nowMs per pass.
   if (motionOn && !replay.rewound) opts.motion = { nowMs: Date.now() };
+  opts.viewport = viewCull();
   const fc = buildFeatureCollection(crafts, opts);
   setCraftData(map, fc);
   // The 3D layer consumes the SAME effective positions (a no-op when the
@@ -637,7 +658,8 @@ let lastCountFrame = 0;
 
 function onFrame(crafts: Craft[], t: number): void {
   lastPlayFrame = new Map(crafts.map((c) => [c.id, c]));
-  const fc = buildFeatureCollection(crafts, lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : undefined);
+  const base = lastRegistered !== undefined ? { iconRegistered: lastRegistered, colorFor: iconColorFor } : {};
+  const fc = buildFeatureCollection(crafts, { ...base, viewport: currentCull() });
   setCraftData(map, fc);
   air3d.feed(fc); // rewind paints replayed altitudes (spec §C)
   // Thumb tracks every frame; HUD and counts are throttled.
@@ -763,16 +785,38 @@ function syncTrailTimer(): void {
   else if (!run) stopTrailTimer();
 }
 
-// Live + motion on ⇒ repaint every MOTION_TICK_MS so dead-reckoned craft
-// glide between polls; anything else disposes the loop (spec §B). Call it
-// wherever the toggle or the rewind gate flips.
-const MOTION_TICK_MS = 200;
+// Observer-only: must not touch lastCullKey (refresh() owns it), and NEVER
+// bakes from here — under REPLAY the refresh gate holds live frames back;
+// replay frames get their viewport inside onFrame.
+function currentCull(): FeatureBuildOpts["viewport"] | undefined {
+  try {
+    const b = map.getBounds();
+    return cullingBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth())?.box;
+  } catch {
+    return undefined;
+  }
+}
+
+// Live + motion on ⇒ repaint every motion tick so dead-reckoned craft glide
+// between polls; anything else disposes the loop (spec §B). Call it wherever
+// the toggle or the rewind gate flips. Wave 23: the globe pays a full point
+// reindex per repaint, so its tick is slower (the glide is still smoother
+// than raw 1 Hz polls).
+function motionTickMs(): number {
+  return isGlobeProjection() ? 330 : 200;
+}
+let motionTickActiveMs = 0;
 function syncMotionTick(): void {
   const run = motionOn && !replay.rewound;
-  if (run && stopMotion == null) stopMotion = startMotionTick(MOTION_TICK_MS, () => refreshRun.request());
-  else if (!run && stopMotion != null) {
+  const wantMs = motionTickMs();
+  if (run && (stopMotion == null || motionTickActiveMs !== wantMs)) {
+    if (stopMotion != null) stopMotion();
+    motionTickActiveMs = wantMs;
+    stopMotion = startMotionTick(wantMs, () => refreshRun.request());
+  } else if (!run && stopMotion != null) {
     stopMotion();
     stopMotion = null;
+    motionTickActiveMs = 0;
   }
 }
 
@@ -1245,6 +1289,7 @@ engine = createPlaybackEngine({
   },
   now: () => performance.now(),
 });
+engine.setRenderCap(playbackRenderCap(isGlobeProjection()));
 
 store.subscribe(() => refreshRun.request());
 
@@ -1347,6 +1392,24 @@ map.on("projectiontransition", () => {
   applyAir3d(air3dOn);
   settingsUi.setGlobe(isGlobeProjection());
   quickUi.setGlobe(isGlobeProjection());
+  // Wave 23 caps differ per projection (globe reindexes on every playback
+  // setData), and the motion tick period is baked when the loop is armed.
+  engine?.setRenderCap(playbackRenderCap(isGlobeProjection()));
+  syncMotionTick();
+});
+
+// Panning across a culling-cell edge re-bakes before craft pop in (wave 23).
+// Cheap: the key compare happens per move frame; the re-bake is rAF-coalesced
+// and only the culled neighborhood is rebuilt.
+map.on("move", () => {
+  if (replay.rewound) return;
+  try {
+    const b = map.getBounds();
+    const cb = cullingBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth());
+    if ((cb?.key ?? "full") !== lastCullKey) refreshRun.request();
+  } catch {
+    // mid-morph: nothing stable to compare against
+  }
 });
 
 // Runtime satellite self-heal (fix wave 2026-12-05): GIBS re-publishes dated

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildFeatureCollection } from "../src/data/features.js";
+import { buildFeatureCollection, cullingBox } from "../src/data/features.js";
 import { buildIconFilter } from "../src/data/filter.js";
 import type { Craft, CraftKind } from "../shared/craft.js";
 import { KINDS, KIND_FALLBACK_ICON, colorKey } from "../shared/craft.js";
@@ -170,5 +170,69 @@ describe("motion option (live-frame dead reckoning)", () => {
       const moved = JSON.stringify(on.features[i].geometry) !== JSON.stringify(off.features[i].geometry);
       expect(moved).toBe(i === 0); // only the air craft's coordinates differ
     }
+  });
+});
+
+describe("viewport culling (wave 23)", () => {
+  const at = (id: string, lat: number, lon: number): Craft =>
+    air({ id, lat, lon, callsign: id });
+
+  it("bake keeps only in-box craft when a viewport is given", () => {
+    const crafts = [at("in", 40, -100), at("out-lat", 80, -100), at("out-lon", 40, 20)];
+    const fc = buildFeatureCollection(crafts, { viewport: { west: -110, south: 30, east: -90, north: 50 } });
+    expect(fc.features.map((f) => f.id)).toEqual(["in"]);
+    const all = buildFeatureCollection(crafts);
+    expect(all.features).toHaveLength(3);
+  });
+
+  it("antimeridian boxes keep both hemispheric wings", () => {
+    const crafts = [at("west", 0, 175), at("east", 0, -175), at("mid", 0, 0)];
+    const fc = buildFeatureCollection(crafts, { viewport: { west: 170, south: -10, east: -170, north: 10 } });
+    expect(fc.features.map((f) => f.id)).toEqual(["west", "east"]);
+  });
+
+  it("cullingBox: whole-globe views cull nothing", () => {
+    expect(cullingBox(-180, -85, 180, 85)).toBeNull();
+  });
+
+  it("cullingBox: globe-overview bounds (full lon, partial lat) never collapse (boot trap)", () => {
+    const box = cullingBox(-180, -37.1, 180, 90);
+    expect(box).not.toBeNull();
+    expect(box!.box.west).toBe(-180);
+    expect(box!.box.east).toBe(180);
+    // And the bake keeps everything through the full-lon path.
+    const crafts = [at("a", 0, 0), at("b", -30, 120), at("c", 45, -120)];
+    const fc = buildFeatureCollection(crafts, { viewport: box!.box });
+    expect(fc.features).toHaveLength(3);
+  });
+
+  it("cullingBox: wide-but-local views stay local", () => {
+    const near = cullingBox(-100, 30, -80, 45);
+    expect(near!.box.west).toBeGreaterThan(-180);
+    const wide = cullingBox(-170, 30, 80, 45); // 250° span + pad > 360
+    expect(wide!.box.west).toBe(-180);
+    expect(wide!.box.east).toBe(180);
+  });
+
+  it("cullingBox: quantizes for pan hysteresis — small pans keep the key", () => {
+    const a = cullingBox(-100, 39, -98, 41);
+    const b = cullingBox(-99.5, 39.4, -97.5, 41.4);
+    const far = cullingBox(-80, 39, -78, 41);
+    expect(a && b && a.key === b.key).toBe(true);
+    expect(a && far && a.key !== far.key).toBe(true);
+  });
+
+  it("cullingBox: pads beyond the view and clamps latitude", () => {
+    const box = cullingBox(-100, 39, -98, 41);
+    expect(box).not.toBeNull();
+    expect(box!.box.west).toBeLessThan(-100);
+    expect(box!.box.east).toBeGreaterThan(-98);
+    expect(box!.box.south).toBeGreaterThanOrEqual(-90);
+    const nearPole = cullingBox(0, 80, 2, 89);
+    expect(nearPole!.box.north).toBeLessThanOrEqual(90);
+  });
+
+  it("cullingBox: non-finite bounds cull nothing", () => {
+    expect(cullingBox(Number.NaN, 0, 1, 1)).toBeNull();
   });
 });

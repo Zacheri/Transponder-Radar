@@ -44,6 +44,19 @@ export interface PlaybackApi {
   setSpeed(s: number): void;
   feed(chunk: WindowChunk): void;
   tick(nowMs: number): void;
+  /**
+   * Hard ceiling on render frames/sec (the cost the in-tick governor can't
+   * see: the worker's reindex + symbol placement that follows each setData,
+   * ~3-4x on globe). The governor may drop below it, never exceed it.
+   */
+  setRenderCap(fps: number): void;
+}
+
+/** Projection-aware ceiling for playback rendering (wave 23): the globe
+ *  worker re-pays its point index on every source update, so playback
+ *  trades render density for smoothness the live path already makes. */
+export function playbackRenderCap(isGlobe: boolean): number {
+  return isGlobe ? 12 : 20;
 }
 
 function b64ToBuf(b64: string): ArrayBuffer {
@@ -90,6 +103,7 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
   let lastTick = 0;
   let lastRender = 0;
   let targetFps = 60;
+  let renderCap = 60;
   let ema = 0;
   let nextFrom: number | null = null;
   let inflightTo: number | null = null;
@@ -99,7 +113,8 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
   const inflightTs = new Set<number>();
 
   const snapMs = () => opts.snapshotMs();
-  const advancePerFrame = () => (speed * 1000) / targetFps;
+  const effFps = () => Math.min(targetFps, renderCap);
+  const advancePerFrame = () => (speed * 1000) / effFps();
   const lookAhead = () => Math.min(1_800_000, Math.max(600_000, advancePerFrame() * 8));
 
   function setState(s: PlaybackState): void {
@@ -306,7 +321,7 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
       // cursor pinned; reaching historyTo instead pauses after the final frame.
       if (want > cap && (to === null || cap < to)) setState("buffering");
     }
-    if (nowMs - lastRender < 1000 / targetFps) return; // governor gate
+    if (nowMs - lastRender < 1000 / effFps()) return; // governor gate
     if (br === null) return;
     let frame: Craft[];
     if (
@@ -344,5 +359,8 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
     setSpeed,
     feed,
     tick,
+    setRenderCap(fps: number) {
+      if (Number.isFinite(fps) && fps > 0) renderCap = Math.min(60, Math.max(4, fps));
+    },
   };
 }

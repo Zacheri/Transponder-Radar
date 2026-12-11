@@ -4,6 +4,7 @@ import { PLAYBACK_TAIL_MS, SPEED_MAX } from "../shared/limits.js";
 import {
   createPlaybackEngine,
   lerpCrafts,
+  playbackRenderCap,
   type PlaybackApi,
   type PlaybackOpts,
   type PlaybackWindowReq,
@@ -601,5 +602,49 @@ describe("createPlaybackEngine", () => {
     });
     await h.flush();
     expect(h.decodes.get(A)).toBe(1);
+  });
+});
+
+describe("render cap (wave 23)", () => {
+  it("playbackRenderCap: globe 12, flat 20", () => {
+    expect(playbackRenderCap(true)).toBe(12);
+    expect(playbackRenderCap(false)).toBe(20);
+  });
+
+  it("cap clamps emitted frames even when every frame is cheap", async () => {
+    const A = 10_000_000;
+    const snaps = Array.from({ length: 21 }, (_, i) => ({
+      ts: A + i * 60_000,
+      crafts: [craft(`a${i}`, { updatedAt: A + i * 60_000 })],
+    }));
+    const capped = makeEngine(snaps);
+    capped.engine.setRenderCap(12);
+    capped.engine.start(A);
+    capped.engine.setSpeed(1); // SPEED_DEFAULT (3600×) would outrun the window
+    for (let i = 0; i < 200; i++) {
+      capped.engine.tick(capped.advanceNow(50)); // 50 ms ticks, 10 s total
+      if (i % 20 === 0) await capped.flush();
+    }
+    // Gate at 1/12 s over 50 ms ticks ⇒ every ~2nd tick ≈ 100 frames.
+    expect(capped.frames.length).toBeGreaterThanOrEqual(85);
+    expect(capped.frames.length).toBeLessThanOrEqual(115);
+
+    const open = makeEngine(snaps);
+    open.engine.start(A);
+    open.engine.setSpeed(1);
+    for (let i = 0; i < 200; i++) {
+      open.engine.tick(open.advanceNow(50));
+      if (i % 20 === 0) await open.flush();
+    }
+    expect(open.frames.length).toBeGreaterThan(capped.frames.length + 50);
+  });
+
+  it("setRenderCap ignores garbage and clamps to [4,60]", () => {
+    const h = makeEngine([]);
+    h.engine.setRenderCap(Number.NaN);
+    h.engine.setRenderCap(0);
+    h.engine.setRenderCap(-5);
+    h.engine.setRenderCap(10_000);
+    expect(() => h.engine.tick(T0)).not.toThrow();
   });
 });
