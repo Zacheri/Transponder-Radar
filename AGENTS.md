@@ -789,6 +789,35 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
 - `setProjection` survives layers; a projection change fires
   `projectiontransition`, **not** `style.load` — that is the re-apply hook.
 
+## Playback & pan performance (wave 23, 2026-12-11)
+
+Measured before/after on the live app (headless Chrome): playback frame
+p50 **191 ms → 103 ms**, p95 **1008 → 246 ms**; z7 source buffer
+**23,623 → 1,261 features**; idle settled frames ~0 (wave-22 mirror gate).
+Three levers: (1) `playback.ts` `setRenderCap()` — globe 12 Hz / flat 20 Hz
+ceiling (`playbackRenderCap`) the cost-EMA governor may drop under but
+never exceed: the EMA only sees the sync bake (~5 ms) and is blind to the
+worker's per-setData globe reindex (the whole point — 60 Hz setData on
+19 k points is the jank); the cursor stays continuous (dt math), only
+render density drops, matching the live path's feel. Default playback
+speed (3600×) is deliberately decode-bound by design — that's buffering,
+not jank. (2) **Viewport culling** in `features.ts`: `cullingBox(w,s,e,n)`
+pads + quantizes view bounds (pad = 25 % span, min 5°; span ≥ 240° lon or
+≥ 170° lat canonicalizes to FULL on that axis — the [-180,180]
+wrapped-to-zero globe-overview trap once collapsed the bake to ZERO
+features, boot-tested); `buildFeatureCollection({viewport})` skips
+out-of-box craft; `viewCull()` owns the quantized key (hysteresis — panning
+inside a cell never re-bakes; a `move` listener re-bakes only on crossings,
+rAF-coalesced), `currentCull()` never touches it (replay seeds must not
+clobber the key or the live re-bake wins over REPLAY frames). Cull on RAW
+coords — padding must cover motion drift (~0.4°; min pad 5° does).
+(3) Motion tick 330 ms on globe. Candidates measured NOT worth it: the JS
+feature bake (4.3 ms @19 k), JSON parse (17 ms/snapshot, once). Remaining
+known cost is maplibre-internal (globe symbol placement ~4.5× mercator,
+depth pre-pass) — see `docs/superpowers/specs/2026-12-08-globe-perf-findings.md`;
+the Rust-WASM kernel pilot lives in `rust/` +
+`docs/superpowers/specs/2026-12-11-rust-wasm-pilot-findings.md`.
+
 ## Architecture at a glance
 
 - `shared/craft.ts` — `Craft` type, 14 `KINDS` (air: commercial, business,
@@ -906,8 +935,14 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
   — `createTrafficPanel` + watch re-send on open + `createBrowserTx` WAN-down
   harvest started on first open; smooth motion — restores `radar.motion` at boot, `refresh()`
   passes the `motion` opt only while `motionOn && !replay.rewound` (playback
-  frames never do), a 200 ms repaint tick (`startMotionTick`) armed/disposed
-  around rewind via `syncMotionTick` at every gate flip, the Motion
+  frames never do), a repaint tick (`startMotionTick`) armed/disposed
+  around rewind via `syncMotionTick` at every gate flip — 200 ms flat,
+  **330 ms on globe (wave 23: each tick pays a full worker reindex;
+  re-armed on `projectiontransition`)**; `refresh()`/`onFrame` bake with a
+  **viewport cull** (`viewCull()` sets + `currentCull()` only observes the
+  quantized `cullingBox` — whole-world bounds canonicalize to full lon, and
+  a `move` listener re-bakes only on cull-cell crossings; measured z7:
+  23,623 → 1,261 source features), the Motion
   checkbox flips
   the flag + persists + rebuilds immediately; 3D altitude view (wave 15) —
   restores `radar.air3d`/`radar.air3dExag` at boot, re-runs `applyAir3d`
@@ -1114,6 +1149,6 @@ MapLibre 5.24.1 custom-layer contract (bundle-verified,
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 73 files, 1870 tests. Node-environment Vitest; browser-only code
+- `test/` — 75 files, 1917 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
