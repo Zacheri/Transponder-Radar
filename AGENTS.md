@@ -24,6 +24,7 @@ sections.
 | `npm test` | Vitest, `test/**/*.test.ts` — **gate: all pass** |
 | `npm run typecheck` | `tsc --noEmit` — **gate: clean** |
 | `npm run build` | Vite build — **gate: succeeds** (maplibre-gl >500 kB chunk warning is an accepted exception) |
+| `npm run build:wasm` | Rebuild the Rust air-3d bake kernel (cargo) + refresh the committed `src/map/air3d_kernel.wasm` — only needed when `rust/` changes |
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
 | `npm run icons:setup` | One-shot icon pack download into `data/icons/` (deliberate pre-warm on good Wi‑Fi; normally automatic at first start) |
 | `npm run icons:repin` | Re-pin pw/rk to upstream `main` + fresh re-download + name-set diff (deliberate dev action, never automatic) |
@@ -818,6 +819,18 @@ depth pre-pass) — see `docs/superpowers/specs/2026-12-08-globe-perf-findings.m
 the Rust-WASM kernel pilot lives in `rust/` +
 `docs/superpowers/specs/2026-12-11-rust-wasm-pilot-findings.md`.
 
+- **Rust-WASM kernels (pilot shipped, 2026-12-11)**: `rust/air3d` (zero-dep
+  cdylib) builds the air-3d bake kernel — the per-craft fill loops of
+  `buildAir3dBuffers` — to the committed `src/map/air3d_kernel.wasm`
+  (2.7x at 10k craft, **bit-exact** output; f64 input rows are what make
+  parity exact). `src/map/air3d-kernel.ts` loads it (dynamic import at layer
+  add, window-guarded); the bake seam is `wasmKernel?.bake(...) ??
+  buildAir3dBuffers(...)` — the JS bake is the permanent reference and any
+  load/alloc failure degrades to it with one console line; parity is pinned
+  by `test/air3d-wasm.test.ts` (loads the artifact via fs + WebAssembly).
+  ABI + memory notes and the next-kernel ranking (lerpCrafts #1):
+  `docs/superpowers/specs/2026-12-11-rust-wasm-pilot-findings.md`.
+
 ## Architecture at a glance
 
 - `shared/craft.ts` — `Craft` type, 14 `KINDS` (air: commercial, business,
@@ -1149,6 +1162,6 @@ the Rust-WASM kernel pilot lives in `rust/` +
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 75 files, 1917 tests. Node-environment Vitest; browser-only code
+- `test/` — 76 files, 1929 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
