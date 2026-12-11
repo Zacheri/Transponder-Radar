@@ -118,7 +118,9 @@ pub extern "C" fn alloc_n(n: i32) -> i32 {
     start as i32
 }
 
-static mut BUMP: usize = 0;
+// The first 8 bytes are reserved so alloc_n can never answer 0 (0 is the
+// failure sentinel for the JS loader).
+static mut BUMP: usize = 8;
 
 /// Bake one frame. All pointers are byte offsets from `alloc_n` and every
 /// region must be sized exactly (a mismatch answers a negative status).
