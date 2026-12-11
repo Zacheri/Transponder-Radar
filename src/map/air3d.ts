@@ -17,6 +17,8 @@
 // - No image-registration events exist: the atlas diff happens at the
 //   settled setCraft seam (R2).
 
+import type { Air3dKernel } from "./air3d-kernel";
+
 export const AIR3D_LAYER_ID = "air-3d";
 export const FT_TO_M = 0.3048;
 /** Same constant the globe shader prelude defines (GLOBE_RADIUS). */
@@ -406,10 +408,10 @@ const LINE_ALPHA = 0.7;
 // Matches the native flight-trail layer's line-opacity (trackLayers.ts).
 const TRAIL_ALPHA = 0.9;
 /** Registered rasters are all addImage({pixelRatio: 2}) — half of that is CSS px. */
-const RASTER_PIXEL_RATIO = 2;
+export const RASTER_PIXEL_RATIO = 2;
 
 /** "#rgb"/"#rrggbb" → [r,g,b] 0..1; garbage → black (visible, never invisible). */
-function parseHex(hex: string): [number, number, number] {
+export function parseHex(hex: string): [number, number, number] {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex);
   if (!m) return [0, 0, 0];
   let s = m[1];
@@ -896,6 +898,27 @@ type Program = {
   attribs: Map<string, number>;
 };
 
+// The wasm bake kernel (pilot: rust/air3d + the 2026-12-11 wasm pilot
+// findings doc): undefined until the load settles, then a kernel or null —
+// null keeps the JS bake byte-identical to before. Dynamic import so the
+// kernel module + wasm fetch ride only on an actual air-3d layer add; the
+// window guard keeps Node unit tests out of the loader path entirely.
+let wasmKernel: Air3dKernel | null | undefined;
+let kernelAttempted = false;
+
+function tryLoadWasmKernel(): void {
+  if (kernelAttempted || typeof window === "undefined") return;
+  kernelAttempted = true;
+  import("./air3d-kernel")
+    .then((m) => m.loadAir3dKernel())
+    .then((k) => {
+      wasmKernel = k;
+    })
+    .catch(() => {
+      wasmKernel = null;
+    });
+}
+
 /**
  * The air-3d custom layer. All GL resources are created lazily (first render
  * / onAdd), deleted by onRemove/dispose, and a throwing render self-disables
@@ -1104,7 +1127,7 @@ export function createAir3dLayer(deps: {
     // damping vertical-rate flicker without a per-animation-frame slew.
     const live = new Set(craft.map((c) => c.id));
     pitches.prune(live);
-    const built = buildAir3dBuffers(craft, exag, layout ?? undefined, {
+    const bakeBuildOpts: Air3dBuildOpts = {
       metersPerPx: mpp,
       turnBank: (id) => turns.bankDeg(id, now),
       cameraMetersPerPx: bakeOpts?.cameraMetersPerPx,
@@ -1112,7 +1135,10 @@ export function createAir3dLayer(deps: {
       pitchDeg: bakeOpts?.pitchDeg
         ? (c) => pitches.smooth(c.id, bakeOpts.pitchDeg!(c))
         : undefined,
-    });
+    };
+    const built =
+      wasmKernel?.bake(craft, exag, layout ?? undefined, bakeBuildOpts) ??
+      buildAir3dBuffers(craft, exag, layout ?? undefined, bakeBuildOpts);
     upload("linePositions", built.linePositions);
     upload("lineColors", built.lineColors);
     upload("quadPositions", built.quadPositions);
@@ -1393,6 +1419,7 @@ export function createAir3dLayer(deps: {
     onAdd(m: Air3dMap, context: WebGL2RenderingContext): void {
       map = m;
       gl = context;
+      tryLoadWasmKernel();
       // Objects only — no shaders, no uploads, no dep reads until first render.
       texture = context.createTexture();
       context.bindTexture(GL.TEXTURE_2D, texture);
