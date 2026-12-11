@@ -130,6 +130,8 @@ const infoCache = new Map<string, AircraftInfo | null>();
 const routeCache = new Map<string, FlightRoute | null>();
 const budgetCache = new Map<string, TrailBudget>();
 let lastFaaState: string | null = null;
+// Dead-backend banner check timer (see onConnection).
+let backendCheckTimer: ReturnType<typeof setTimeout> | null = null;
 const panel = createPanel(document.getElementById("app") as HTMLElement, {
   getInfo: (id) => infoCache.get(id),
   requestInfo: (id) => socket?.sendAircraftInfo(id),
@@ -1037,6 +1039,24 @@ socket = new RadarSocket(wsUrl, {
   },
   onConnection: (s) => {
     hud.setStatus(s);
+    // Dead-backend honesty (fix 2026-12-11): after a close that survives a
+    // beat, ask /health. No answer means the server is gone — the map keeps
+    // painting its last snapshot, and trails/timeline (the only two
+    // server-hungry interactions) silently stop: users read that as "trails
+    // and playback broke", so say it out loud. The client keeps retrying;
+    // any open clears the banner.
+    if (s === "open") {
+      if (backendCheckTimer != null) clearTimeout(backendCheckTimer);
+      backendCheckTimer = null;
+      hud.setBackendDown(false);
+    } else if (s === "closed" && backendCheckTimer == null) {
+      backendCheckTimer = setTimeout(() => {
+        backendCheckTimer = null;
+        void fetch("/health")
+          .then((r) => r.ok || hud.setBackendDown(true))
+          .catch(() => hud.setBackendDown(true));
+      }, 6000);
+    }
     // The server keeps the zones config in memory only: re-send the local
     // config on every open (first, reconnect, server restart). Same posture
     // for the AIS section aim (ais.sections).

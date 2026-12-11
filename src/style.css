@@ -511,7 +511,23 @@ body {
 .hud-icons.warn {
   color: #ef5350;
 }
+.hud-alert {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: min(640px, 90vw);
+  background: #7a1f1f;
+  color: #fff;
+  border: 1px solid #a94442;
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 1.4;
+}
 .hud-clock {
+
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;

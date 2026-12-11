@@ -285,3 +285,23 @@ describe("hud boost paused tooltips", () => {
     expect(titled(idle)).toBeUndefined();
   });
 });
+
+// Backend-dead banner (fix 2026-12-11): a dead server froze the map silently.
+describe("hud backend-down banner", () => {
+  const mount = () => {
+    const root = new FakeEl("div");
+    const hud = createHud(root as unknown as HTMLElement);
+    const banner = must(find(root, (el) => el.className === "hud-alert"), "backend banner");
+    return { hud, banner };
+  };
+
+  it("hidden at boot, toggled by setBackendDown, message names the recovery", () => {
+    const { hud, banner } = mount();
+    expect((banner as unknown as { hidden?: boolean }).hidden).toBe(true);
+    hud.setBackendDown(true);
+    expect((banner as unknown as { hidden?: boolean }).hidden).toBe(false);
+    expect(banner.textContent).toContain("npm run dev");
+    hud.setBackendDown(false);
+    expect((banner as unknown as { hidden?: boolean }).hidden).toBe(true);
+  });
+});

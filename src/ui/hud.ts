@@ -12,6 +12,8 @@ export function createHud(root: HTMLElement): {
   setFeeds(feeds: FeedStatus, serverTime: number): void;
   setIcons(i: IconStatus | null): void;
   setReplay(t: number | null): void;
+  // Top-center "backend unreachable" banner (see hud-alert in style.css).
+  setBackendDown(on: boolean): void;
 } {
   const el = document.createElement("div");
   el.className = "hud";
@@ -35,7 +37,17 @@ export function createHud(root: HTMLElement): {
   const replayBadge = document.createElement("span");
   replayBadge.className = "hud-replay";
   replayBadge.textContent = "REPLAY";
-  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, adsbEl, iconsEl, clock);
+  // Backend-dead banner (fix 2026-12-11): a dead server used to leave the
+  // map painting its last snapshot with only a tiny "closed" word — trails
+  // and the timeline went silent and read as a rendering/perf bug. This says
+  // the quiet part out loud, top-center.
+  const backendBanner = document.createElement("div");
+  backendBanner.className = "hud-alert";
+  backendBanner.setAttribute("role", "alert");
+  backendBanner.hidden = true;
+  backendBanner.textContent =
+    "Backend unreachable — the map is frozen at its last update. Restart the server (npm run dev); this clears itself when the connection returns.";
+  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, adsbEl, iconsEl, clock, backendBanner);
   root.appendChild(el);
 
   let replayT: number | null = null;
@@ -158,5 +170,9 @@ export function createHud(root: HTMLElement): {
     renderClock();
   }
 
-  return { setCounts, setStatus, setFeeds, setIcons, setReplay };
+  function setBackendDown(on: boolean): void {
+    backendBanner.hidden = !on;
+  }
+
+  return { setCounts, setStatus, setFeeds, setIcons, setReplay, setBackendDown };
 }
