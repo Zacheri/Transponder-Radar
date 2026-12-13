@@ -478,11 +478,12 @@ describe("createPlaybackEngine", () => {
     expect(h.frames.at(-1)!.crafts[0].id).toBe("b");
   });
 
-  it("trim: 20min-ahead snapshot dropped (lookAhead floor 600_000), 1min-behind and 5min-ahead kept", async () => {
+  it("trim: stale-behind dropped, ahead kept (cap only), crossing entry survives", async () => {
     const A = 10_060_000;
     const P = A - 60_000; // 1 min behind the cursor
     const M = A + 300_000; // 5 min ahead: within floored lookAhead, beyond advancePerFrame*8
-    const F = A + 1_200_000; // 20 min ahead: beyond floored lookAhead
+    const F = A + 1_200_000; // 20 min ahead: nearest beyond lookAhead — the crossing target, kept
+    const G = A + 2_400_000; // 40 min ahead: beyond the crossing target, evictable
     const rec: PlaybackWindowReq[] = [];
     const h = makeEngine(
       [
@@ -490,6 +491,7 @@ describe("createPlaybackEngine", () => {
         { ts: A, crafts: [craft("a", { updatedAt: A })] },
         { ts: M, crafts: [craft("m", { updatedAt: M })] },
         { ts: F, crafts: [craft("f", { updatedAt: F })] },
+        { ts: G, crafts: [craft("g", { updatedAt: G })] },
       ],
       { requestWindow: (req) => rec.push(req) }
     );
@@ -502,9 +504,10 @@ describe("createPlaybackEngine", () => {
         { ts: A, b64: tsB64(A) },
         { ts: M, b64: tsB64(M) },
         { ts: F, b64: tsB64(F) },
+        { ts: G, b64: tsB64(G) },
       ],
       done: true,
-      reachedTo: F,
+      reachedTo: G,
     });
     await h.flush();
     expect(h.engine.state).toBe("playing");
@@ -514,10 +517,36 @@ describe("createPlaybackEngine", () => {
     h.engine.feed({ seq: 3, items: [{ ts: F, b64: tsB64(F) }], done: false, reachedTo: null });
     h.engine.feed({ seq: 3, items: [{ ts: P, b64: tsB64(P) }], done: false, reachedTo: null });
     h.engine.feed({ seq: 3, items: [{ ts: M, b64: tsB64(M) }], done: false, reachedTo: null });
+    h.engine.feed({ seq: 3, items: [{ ts: G, b64: tsB64(G) }], done: false, reachedTo: null });
     await h.flush();
-    expect(h.decodes.get(F)).toBe(2); // dropped -> re-decoded
+    expect(h.decodes.get(G)).toBe(1); // kept too: ahead-data is never dropped under the cap
+    expect(h.decodes.get(F)).toBe(1); // kept: nearest beyond lookAhead (hole-crossing target)
     expect(h.decodes.get(P)).toBe(1); // kept (2 x snapshotMs behind-window)
     expect(h.decodes.get(M)).toBe(1); // kept (lookAhead floor 600_000, not 4000)
+  });
+
+  it("trim: over the hard cap the FARTHEST ahead entries drop, the crossing target survives", async () => {
+    const A = 10_060_000;
+    const far = Array.from({ length: 140 }, (_, i) => A + 3_600_000 + i * 60_000);
+    const snaps = [{ ts: A, crafts: [craft("a", { updatedAt: A })] }, ...far.map((ts) => ({ ts, crafts: [craft("f", { updatedAt: ts })] }))];
+    const h = makeEngine(snaps, { requestWindow: () => {} });
+    h.engine.start(A);
+    h.engine.setSpeed(30);
+    h.engine.feed({
+      seq: 3,
+      items: snaps.map((s) => ({ ts: s.ts, b64: tsB64(s.ts) })),
+      done: true,
+      reachedTo: snaps[snaps.length - 1].ts,
+    });
+    await h.flush();
+    h.engine.tick(h.advanceNow(1000 / 60));
+    const nearest = far[0];
+    const dropped = far[far.length - 1];
+    h.engine.feed({ seq: 3, items: [{ ts: nearest, b64: tsB64(nearest) }], done: false, reachedTo: null });
+    h.engine.feed({ seq: 3, items: [{ ts: dropped, b64: tsB64(dropped) }], done: false, reachedTo: null });
+    await h.flush();
+    expect(h.decodes.get(nearest)).toBe(1); // crossing target kept
+    expect(h.decodes.get(dropped)).toBe(2); // farthest dropped by the cap, re-decoded
   });
 
   it("starving ticks hold the cursor and set buffering until data lands", async () => {
@@ -646,5 +675,203 @@ describe("render cap (wave 23)", () => {
     h.engine.setRenderCap(-5);
     h.engine.setRenderCap(10_000);
     expect(() => h.engine.tick(T0)).not.toThrow();
+  });
+});
+
+const tsOf = (snaps: Snap[]) => snaps.map((x) => x.ts);
+
+describe("recording-gap traversal (wave 23 bug: cursor froze before a hole)", () => {
+  // Real snapshots: dense cluster, a multi-hour recording gap (the server
+  // was down), another cluster. Play straight through with the default
+  // window request semantics: requests are answered by ts-matching.
+  const mk = () => {
+    const A = 10_000_000;
+    const GAP = 14 * 3_600_000; // 14 h of nothing
+    const snaps: Snap[] = [];
+    for (let i = 0; i < 10; i++) {
+      const ts = A + i * 60_000;
+      snaps.push({ ts, crafts: [craft(`a${i}`, { updatedAt: ts })] });
+    }
+    const B = A + GAP;
+    for (let i = 0; i < 10; i++) {
+      const ts = B + i * 60_000;
+      snaps.push({ ts, crafts: [craft(`b${i}`, { updatedAt: ts })] });
+    }
+    return { A, B, snaps };
+  };
+
+  it("jumps a cursor that is INSIDE a hole to the next data and keeps playing", async () => {
+    const { snaps, B } = mk();
+    const h = makeEngine(snaps);
+    h.engine.setSpeed(3600);
+    h.engine.start(B - 45 * 60_000); // seed inside the hole
+    for (let i = 0; i < 40; i++) h.engine.tick(h.advanceNow(50));
+    await h.flush();
+    for (let i = 0; i < 40; i++) h.engine.tick(h.advanceNow(50));
+    await h.flush();
+    for (let i = 0; i < 40; i++) h.engine.tick(h.advanceNow(50));
+    await h.flush();
+    // Crossed the hole: the cursor is at/after the next data AND the layer
+    // received a frame rendered there (playback resumed, not frozen).
+    expect(h.engine.cursor).toBeGreaterThanOrEqual(B);
+    expect(h.frames.some((f) => f.t >= B)).toBe(true);
+  });
+
+  it("plays continuously ACROSS a hole (the user-reported freeze)", async () => {
+    const { snaps, A, B } = mk();
+    const h = makeEngine(snaps);
+    h.engine.setSpeed(7200);
+    h.engine.start(A);
+    let reachedEnd = false;
+    for (let i = 0; i < 20_000; i++) {
+      h.engine.tick(h.advanceNow(50)); // 1000 s of virtual play, 500 s needed
+      if (i % 20 === 0) await h.flush();
+      if (h.engine.cursor >= B + 9 * 60_000) {
+        reachedEnd = true;
+        break;
+      }
+    }
+    expect(reachedEnd).toBe(true);
+  });
+
+  it("an empty-window reply past a hole does not poison later prefetch", async () => {
+    const { snaps } = mk();
+    const h = makeEngine(snaps, {
+      // Answer like the server: only items that intersect [from,to]; empty
+      // done when the window lies entirely inside a recording gap.
+      requestWindow: (req) => {
+        h.requests.push(req);
+        const ts = tsOf(snaps).filter((t) => t >= req.from && t <= req.to);
+        h.engine.feed({
+          seq: req.seq,
+          items: ts.map((t) => ({ ts: t, b64: tsB64(t) })),
+          done: true,
+          reachedTo: ts.length ? ts[ts.length - 1] : null,
+        });
+      },
+    });
+    // nextFrom beyond the last data answers empty done(null) — reqTo+1 must
+    // not clobber an existing, earlier nextFrom.
+    h.engine.setSpeed(3600);
+    h.engine.start(10_000_000);
+    for (let i = 0; i < 40; i++) h.engine.tick(h.advanceNow(50));
+    await h.flush();
+    const firstReq = h.requests[0];
+    expect(firstReq).toBeDefined();
+    // keep ticking: cursor must never exceed historyTo, and no throw.
+    for (let i = 0; i < 400; i++) h.engine.tick(h.advanceNow(50));
+    expect(h.engine.cursor).toBeLessThanOrEqual(10_000_000 + 14 * 3_600_000 + 9 * 60_000);
+  });
+});
+
+describe("trailing recording gap + dead-end recovery (wave 23: clock froze at the hole)", () => {
+  // History stops mid-view (the server was down 14 h and nobody reloaded):
+  // historyTo = the last recorded ts, while the VIEW bound `to` extends past
+  // it. `reachedTo: null` (empty window) must not end playback or starve a
+  // cursor that still has buffered data behind the hole.
+  const A = 10_000_000;
+  const GAP = 14 * 3_600_000;
+  const VIEW_TO = A + GAP + 3_600_000; // view extends a hour past the far data
+
+  const tailSnaps = () => {
+    const snaps: Snap[] = [];
+    for (let i = 0; i < 8; i++) {
+      const ts = A + i * 60_000;
+      snaps.push({ ts, crafts: [craft(`t${i}`, { updatedAt: ts })] });
+    }
+    return snaps; // last ts = A + 7 min; view bound A + 20 min
+  };
+
+  it("playing into a trailing gap: cursor parks at the frontier and pauses at the VIEW bound, never freezes 'playing'", async () => {
+    const snaps = tailSnaps();
+    const last = snaps[snaps.length - 1].ts;
+    const h = makeEngine(snaps, { historyTo: () => A + 20 * 60_000 });
+    h.engine.setSpeed(600);
+    h.engine.start(A);
+    for (let i = 0; i < 800; i++) {
+      h.engine.tick(h.advanceNow(50));
+      if (i % 10 === 0) await h.flush();
+    }
+    // The whole rest of the view is empty: honest terminal state is PAUSED
+    // (icon flips to play) at the last real frame — not a frozen clock
+    // wearing a playing face. The cursor holds at the frontier of real data.
+    expect(h.engine.state).toBe("paused");
+    expect(h.engine.cursor).toBe(last);
+  });
+
+  it("restream re-arms after the cursor moves: a second dead-end recovers again", async () => {
+    const snaps = tailSnaps();
+    const B = A + GAP;
+    // Manual responder: first window after a given from returns nothing
+    // (done reachedTo null => nextFrom = reqTo+1, possibly past historyTo);
+    // once cursor moved, a restream from cursor must be issuable again.
+    let phase = 0;
+    const h = makeEngine(snaps, {
+      historyTo: () => VIEW_TO,
+      requestWindow: (req) => {
+        h.requests.push(req);
+        if (phase === 0) {
+          // seed answers normally once
+          phase = 1;
+          h.engine.feed({ seq: req.seq, items: [{ ts: A, b64: tsB64(A) }], done: true, reachedTo: A });
+          return;
+        }
+        if (phase === 1 && req.from < A + 200_000) {
+          // dead-end: window entirely inside the hole
+          phase = 2;
+          h.engine.feed({ seq: req.seq, items: [], done: true, reachedTo: null });
+          return;
+        }
+        // later: serve the crossing snapshot at B
+        h.engine.feed({ seq: req.seq, items: [{ ts: B, b64: tsB64(B) }], done: true, reachedTo: B });
+      },
+    });
+    h.engine.setSpeed(7200);
+    h.engine.start(A);
+    for (let i = 0; i < 400; i++) {
+      h.engine.tick(h.advanceNow(50));
+      if (i % 10 === 0) await h.flush();
+      if (h.engine.cursor >= B) break;
+    }
+    // Crossed the trailing hole via jump-to-buffered: data at B landed and
+    // the clock hopped to it (never rewinds, never stalls forever).
+    expect(h.engine.cursor).toBeGreaterThanOrEqual(B);
+  });
+
+  it("reachedTo null keeps prefetch dead-ended only until re-armed, and does NOT regress an existing future nextFrom", async () => {    const snaps = tailSnaps();
+    const last = snaps[snaps.length - 1].ts;
+    const h = makeEngine(snaps, { historyTo: () => VIEW_TO });
+    h.engine.setSpeed(3600);
+    h.engine.start(A);
+    for (let i = 0; i < 40; i++) {
+      h.engine.tick(h.advanceNow(50));
+      if (i % 20 === 0) await h.flush();
+    }
+    const reqCount = h.requests.length;
+    // Keep ticking past the frontier: requests are bounded (no storm),
+    // the cursor holds at the frontier, and no request ever starts at or
+    // before already-consumed data except an intentional restream.
+    for (let i = 0; i < 2000; i++) h.engine.tick(h.advanceNow(50));
+    await h.flush();
+    expect(h.engine.cursor).toBe(last);
+    const storms = h.requests.length - reqCount;
+    expect(storms).toBeLessThanOrEqual(2); // at most a re-armed restream trickle
+  });
+
+  it("view ending inside a trailing gap PAUSES at the frontier instead of spinning buffering forever (frozen play icon)", async () => {
+    const snaps = tailSnaps();
+    const last = snaps[snaps.length - 1].ts;
+    const h = makeEngine(snaps, { historyTo: () => A + 20 * 60_000 });
+    h.engine.setSpeed(3600);
+    h.engine.start(A);
+    for (let i = 0; i < 800; i++) {
+      h.engine.tick(h.advanceNow(50));
+      if (i % 10 === 0) await h.flush();
+    }
+    // The whole rest of the view is empty: honest terminal state is PAUSED
+    // (icon flips to play) at the last real frame — not a frozen clock
+    // wearing a playing face.
+    expect(h.engine.state).toBe("paused");
+    expect(h.engine.cursor).toBe(last);
   });
 });

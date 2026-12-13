@@ -14,6 +14,11 @@ import type { WindowChunk } from "./ws.js";
 
 export type PlaybackState = "idle" | "buffering" | "playing" | "paused";
 
+// Hard safety belt for the buffer (entries): far above any healthy working
+// set (~lookahead/snap + tail + crossing), so it only fires on pathological
+// windows (huge views streamed at sparse stride).
+const BUFFER_MAX_ENTRIES = 128;
+
 export interface PlaybackWindowReq {
   seq: number;
   from: number;
@@ -146,17 +151,21 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
   function trim(): void {
     const behind = cursor - 2 * snapMs();
     const ahead = cursor + lookAhead();
-    let atOrAfterKept = false;
-    let anchor: number | null = null; // nearest ts beyond the ahead bound
-    for (const ts of buffer.keys()) {
-      if (ts >= behind && ts <= ahead && ts >= cursor) atOrAfterKept = true;
-      if (ts > ahead && (anchor === null || ts < anchor)) anchor = ts;
-    }
-    // A data hole wider than the lookAhead must not starve the cursor jump:
-    // keep the nearest data ahead when the kept set has nothing at/after the cursor.
-    const keep = atOrAfterKept ? null : anchor;
+    // Behind-data is disposable. Ahead-data is NOT: bytes already paid for —
+    // compacted history can space snapshots WIDER than the lookahead, and
+    // dropping every entry but one forced re-fetches that the forward-only
+    // prefetch can never serve (the cursor froze at each deleted carrot).
+    // Ahead-eviction is memory-only: when over the cap, drop the FARTHEST
+    // first (the crossing target is always safe — it is the closest ahead).
     for (const ts of [...buffer.keys()]) {
-      if (ts < behind || (ts > ahead && ts !== keep)) buffer.delete(ts);
+      if (ts < behind) buffer.delete(ts);
+    }
+    if (buffer.size > BUFFER_MAX_ENTRIES) {
+      const beyond = [...buffer.keys()]
+        .filter((ts) => ts > ahead)
+        .sort((a, b) => b - a); // farthest first — the crossing target is last
+      const drop = Math.min(buffer.size - BUFFER_MAX_ENTRIES, Math.max(0, beyond.length - 1));
+      for (let i = 0; i < drop; i++) buffer.delete(beyond[i]);
     }
   }
 
@@ -174,14 +183,22 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
     const to = opts.historyTo();
     if (to === null || nextFrom > to) return;
     seq++;
+    // Bound the window to the prefetch horizon, not the tail of history: a
+    // whole-history request makes the server stream (and the client decode)
+    // thousands of snapshots the lookahead will never use — each crossing
+    // entry then arrives ~seconds late and playback crawls. Done lands fast,
+    // nextFrom advances, and empty windows hop across recording gaps one
+    // span at a time until data resumes.
+    const span = Math.max(lookAhead(), advancePerFrame() * 300, 10 * snapMs());
+    const winTo = Math.min(to, nextFrom + span);
     const req: PlaybackWindowReq = {
       seq,
       from: nextFrom,
-      to,
+      to: winTo,
       stride: Math.max(1, Math.ceil(advancePerFrame() / snapMs())),
       maxBytes: WINDOW_MAX_BYTES_DEFAULT,
     };
-    inflightTo = to;
+    inflightTo = winTo;
     nextFrom = null;
     opts.requestWindow(req);
   }
@@ -289,29 +306,71 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
     }
   }
 
+  // One re-stream attempt per cursor position: when the prefetch pipeline
+  // dead-ended past the view bound (nextFrom > historyTo) but the cursor
+  // starves below it (its lookahead data was trimmed away), resume the
+  // stream from the cursor. One-shot per position so a genuinely empty tail
+  // cannot request-storm; advancing the cursor arms it again.
+  let restreamCursor = -Infinity;
+  // Prefetch is finished with the view for now: nothing in flight (requests
+  // OR decode), and the pipeline cursor sits at/past the bound. Decode
+  // in-flight matters: a snapshot still landing must get its jump before any
+  // terminal pause (that was the frozen icon wearing a buffering face).
+  function pipelineExhausted(): boolean {
+    const to = opts.historyTo();
+    if (inflightTo !== null || inflightTs.size > 0) return false;
+    return nextFrom === null || (to !== null && nextFrom > to);
+  }
+
+  function restream(): void {
+    const to = opts.historyTo();
+    if (to === null || cursor <= restreamCursor) return;
+    // One attempt per cursor position (the old once-per-session arming
+    // burned itself at the first hole and froze every later one; a
+    // per-arrival arming instead request-storms a genuinely empty tail).
+    // Recovery is throttled by play time, and re-asking a span already
+    // answered empty for this cursor is pointless by construction.
+    if (nextFrom !== null && nextFrom <= to) return;
+    if (cursor >= to) return;
+    restreamCursor = cursor;
+    nextFrom = cursor + 1;
+  }
+
   function tick(nowMs: number): void {
     if (state !== "buffering" && state !== "playing") return;
     requestNext();
+    const to = opts.historyTo();
+    // Promotion must be re-checked every tick, not only on decode arrival:
+    // at a recording-gap edge the cursor parks ON data that decoded long
+    // ago (bracket non-null, no new decodes ever land), and a buffering
+    // state set at the pin would otherwise never lift — the clock froze
+    // while the UI still showed play.
+    maybePromote();
     let br = bracket();
     if (br === null) {
       if (buffer.size > 0) {
-        // Data hole around the cursor: data is buffered but nothing at or
-        // below the cursor — jump the clock to the first buffered ts.
-        const to = opts.historyTo();
-        cursor = Math.min(minBufferedTs(), to ?? cursor);
+        // Data hole around the cursor: buffered data exists but nothing at
+        // or below the cursor — jump the clock to the first buffered ts.
+        // Clamped forward only (bracket() null already implies min > cursor;
+        // never pull the clock backward).
+        const target = Math.min(minBufferedTs(), Math.max(cursor, to ?? cursor));
+        cursor = Math.max(cursor, target);
         br = bracket();
         maybePromote();
       } else {
-        // Stall: nothing buffered, the clock holds; flag it so the HUD does
-        // not show playback running on air (maybePromote resumes on data).
-        if (state === "playing") setState("buffering");
+        // Stall: nothing buffered; retry the pipeline, and if the view is
+        // exhausted (no in-flight request, prefetch finished at the bound)
+        // pause honestly — the cursor cannot move and a spinner would be a
+        // lie (this is the "stopped mid-play with the play icon on" bug).
+        restream();
+        if (pipelineExhausted()) pause();
+        else if (state === "playing") setState("buffering");
         return;
       }
     }
     if (state === "playing") {
       const dt = nowMs - lastTick;
       lastTick = nowMs;
-      const to = opts.historyTo();
       // Stall, don't skip: never run past what the buffer can render (the
       // max never drags the cursor back while the seed is still loading).
       const want = cursor + speed * dt;
@@ -319,7 +378,11 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
       cursor = Math.min(want, cap, to ?? cursor);
       // Starved at the data frontier — the prefetch cannot keep pace and the
       // cursor pinned; reaching historyTo instead pauses after the final frame.
-      if (want > cap && (to === null || cap < to)) setState("buffering");
+      if (want > cap && (to === null || cap < to)) {
+        restream();
+        if (pipelineExhausted()) pause(); // data ends here: stop promising motion
+        else setState("buffering");
+      }
     }
     if (nowMs - lastRender < 1000 / effFps()) return; // governor gate
     if (br === null) return;
@@ -342,7 +405,6 @@ export function createPlaybackEngine(opts: PlaybackOpts): PlaybackApi {
     ema = ema ? 0.8 * ema + 0.2 * cost : cost;
     if (ema > 34) targetFps = targetFps === 60 ? 30 : 15;
     trim();
-    const to = opts.historyTo();
     if (to !== null && cursor >= to) pause(); // after the final frame
   }
 
