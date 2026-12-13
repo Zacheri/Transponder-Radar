@@ -15,15 +15,44 @@ const KEY = "radar.basemap";
 const DATE_KEY = "radar.satelliteDate";
 const BLEND_KEY = "radar.satelliteBlend";
 
-export type BasemapChoice = "carto" | "openfreemap" | "gibs" | "cloudless" | "esri" | "usgs";
+export type BasemapChoice =
+  | "carto"
+  | "openfreemap"
+  | "gibs"
+  | "cloudless"
+  | "esri"
+  | "usgs"
+  | "patch-latest"
+  | "patch-best";
 
-const CHOICES: readonly string[] = ["carto", "openfreemap", "gibs", "cloudless", "esri", "usgs"];
+const CHOICES: readonly string[] = [
+  "carto",
+  "openfreemap",
+  "gibs",
+  "cloudless",
+  "esri",
+  "usgs",
+  "patch-latest",
+  "patch-best",
+];
 
 // Satellite family: explicit user picks rendered by satelliteStyle (full
 // opacity imagery + label overlay) and short-circuiting the carto probe.
-// The date row is GIBS-only — cloudless/esri/usgs are undated sources.
-export type SatelliteChoice = Extract<BasemapChoice, "gibs" | "cloudless" | "esri" | "usgs">;
-export const SATELLITE_CHOICES: readonly SatelliteChoice[] = ["gibs", "cloudless", "esri", "usgs"];
+// The date row is GIBS-only — cloudless/esri/usgs are undated sources, and
+// the patchwork modes (wave 24) resolve date/product/feed server-side per
+// tile, so their pickers stay disabled too.
+export type SatelliteChoice = Extract<
+  BasemapChoice,
+  "gibs" | "cloudless" | "esri" | "usgs" | "patch-latest" | "patch-best"
+>;
+export const SATELLITE_CHOICES: readonly SatelliteChoice[] = [
+  "gibs",
+  "cloudless",
+  "esri",
+  "usgs",
+  "patch-latest",
+  "patch-best",
+];
 
 export function isSatelliteChoice(v: BasemapChoice | null): v is SatelliteChoice {
   return v !== null && (SATELLITE_CHOICES as readonly string[]).includes(v);

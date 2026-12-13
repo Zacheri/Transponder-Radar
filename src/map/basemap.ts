@@ -603,6 +603,9 @@ export const CLOUDLESS_ATTRIBUTION =
 // domain and names itself here).
 export const ESRI_ATTRIBUTION = "Imagery © Esri, Maxar, Earthstar Geographics";
 export const USGS_ATTRIBUTION = "USGS The National Map";
+// Honest union: a patchwork tile comes from whichever feed won that tile.
+export const PATCH_ATTRIBUTION =
+  "Patchwork — © Esri, Maxar, Earthstar · NASA GIBS · USGS · EOX (CC BY-NC-SA)";
 
 export type { SatelliteChoice };
 
@@ -638,12 +641,18 @@ export function satelliteSource(
   // Undated family: the client template is always the LOCAL
   // /tiles/:source/{z}/{x}/{y} route — any y/x swap lives server-side in the
   // source url() builder (maplibre substitutes {x} then {y} positionally).
+  // The patchwork modes (wave 24) are undated client-side by design: which
+  // (feed, date) answers a tile is decided per tile by the server router.
   const undated =
     choice === "cloudless"
       ? { tiles: [cloudlessTilesUrl()], maxzoom: 14, attribution: CLOUDLESS_ATTRIBUTION } // Sentinel-2 cloudless 2025 annual mosaic
       : choice === "esri"
         ? { tiles: [esriTilesUrl()], maxzoom: 19, attribution: ESRI_ATTRIBUTION } // Esri World Imagery, street level
-        : { tiles: [usgsTilesUrl()], maxzoom: 19, attribution: USGS_ATTRIBUTION }; // USGS National Map, US-only
+        : choice === "usgs"
+          ? { tiles: [usgsTilesUrl()], maxzoom: 19, attribution: USGS_ATTRIBUTION } // USGS National Map, US-only
+          : choice === "patch-latest"
+            ? { tiles: [`/tiles/patch-latest/{z}/{x}/{y}.jpg`], maxzoom: 9, attribution: PATCH_ATTRIBUTION } // freshest verified GIBS day per tile
+            : { tiles: [`/tiles/patch-best/{z}/{x}/{y}.jpg`], maxzoom: 19, attribution: PATCH_ATTRIBUTION }; // highest-res feed per tile
   return { type: "raster", tileSize: 256, ...undated };
 }
 

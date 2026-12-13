@@ -64,6 +64,8 @@ export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
   ["cloudless", "Satellite — cloudless (Sentinel-2)"],
   ["esri", "Satellite — Esri (street level)"],
   ["usgs", "Satellite — USGS (US, street level)"],
+  ["patch-latest", "Satellite — patchwork: newest verified"],
+  ["patch-best", "Satellite — patchwork: highest resolution"],
 ];
 
 // GIBS true-color products (wave 21 routes, picker UI wave 22 2026-12-09:

@@ -14,7 +14,8 @@ import type { TrafficCounter } from "./traffic.js";
 // new writes always land in the namespaced layout.
 
 export interface TileSource {
-  /** Upstream tile URL; validated date passed for cacheDates sources. */
+  /** Upstream tile URL; validated date passed for cacheDates sources.
+   * Router sources are never fetched directly — they pass a thrower. */
   url: (z: number, x: number, y: number, date?: string) => string;
   /** Served extension; a request carrying a different one is 404 — never sniffed. */
   ext: "png" | "jpg";
@@ -34,6 +35,22 @@ export interface TileSource {
    * placeholder is not a concept. `today` is the wall-clock UTC date.
    */
   probeUrls?: (today: string) => string[];
+  /**
+   * Patchwork router (wave 24): the source resolves per-request to a
+   * candidate list of OTHER registered sources (dated ones with a date);
+   * the first candidate whose full tile() pipeline answers a real (storable)
+   * body wins, and its bytes are mirrored under the router's own cache key.
+   * Router sources take no date, need no key, and are never fetched
+   * directly — the candidate pipeline keeps ownership of validation,
+   * placeholder refusal, traffic counting and its own caching.
+   */
+  router?: (ctx: { z: number; x: number; y: number }) => TileRoute[];
+}
+
+/** One patchwork routing candidate: registered source (+ date if dated). */
+export interface TileRoute {
+  source: string;
+  date?: string;
 }
 
 const CARTO_ROOT = "https://basemaps.cartocdn.com/dark_all";
@@ -211,6 +228,9 @@ export interface TileCacheStatus {
   confirmedDates: number; // probe-certified (source, date) pairs (sentinels)
   placeholdersRefused: number; // placeholder-sized dated bodies served but not stored
   placeholdersPurged: number; // placeholder-sized files deleted from dated dirs at init
+  /** Patchwork routing tallies (wave 24): candidate fetches / winning tiles
+   * / exhausted candidate lists across all router sources. */
+  routes: { attempts: number; hits: number; misses: number };
 }
 
 export type TileResult =
@@ -313,6 +333,52 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 export function createTileCache(opts: TileCacheOpts): TileCache {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const sources = new Map(Object.entries(opts.sources ?? defaultSources()));
+
+  // Patchwork routers (wave 24, spec 2026-12-13). Registered here rather
+  // than in defaultSources because route order consults this instance's
+  // confirm/refuse knowledge. patch-latest = freshest VERIFIED GIBS day per
+  // tile (only dated sources carry provable freshness); patch-best =
+  // highest-resolution feed per tile, GIBS fallback by recursion.
+  const PATCH_ROUTE_MAX = 6; // candidate fetches per tile, hard cap
+  // Newest-first publication order mirrors the client's SAT_PRODUCT_ORDER.
+  const GIBS_PRODUCTS = ["gibs-aqua", "gibs-noaa20", "gibs"];
+  const routerThrow = () => {
+    throw new Error("router source has no direct upstream");
+  };
+  const latestRoute = (): TileRoute[] => {
+    const out: TileRoute[] = [];
+    for (let d = 0; d < 3 && out.length < PATCH_ROUTE_MAX; d++) {
+      const date = new Date(now() - d * 86_400_000).toISOString().slice(0, 10);
+      const rank = (p: string): number =>
+        confirmed.has(`${p}/${date}`) ? 0 : refLog.has(`${p}/${date}`) ? 2 : 1;
+      for (const p of [...GIBS_PRODUCTS].sort((a, b) => rank(a) - rank(b))) {
+        if (out.length < PATCH_ROUTE_MAX) out.push({ source: p, date });
+      }
+    }
+    return out;
+  };
+  const bestRoute = (ctx: { z: number; x: number; y: number }): TileRoute[] => {
+    const out: TileRoute[] = [{ source: "esri" }, { source: "usgs" }];
+    if (ctx.z <= 14) out.push({ source: "cloudless" });
+    out.push({ source: "patch-latest" }); // recursion: fills what mosaics never carry
+    return out;
+  };
+  if (!sources.has("patch-latest")) {
+    sources.set("patch-latest", {
+      url: routerThrow,
+      ext: "jpg",
+      maxzoom: 9,
+      router: latestRoute,
+    });
+  }
+  if (!sources.has("patch-best")) {
+    sources.set("patch-best", {
+      url: routerThrow,
+      ext: "jpg",
+      maxzoom: 19,
+      router: bestRoute,
+    });
+  }
   const maxBytes = opts.maxBytes ?? TILE_CACHE_MAX_BYTES_DEFAULT;
   const now = opts.now ?? Date.now;
   // Write time per cache id from the INJECTED clock — fs mtime would compare
@@ -334,6 +400,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   const refLog = new Set<string>();
   let refused = 0;
   let purged = 0;
+  const routes = { attempts: 0, hits: 0, misses: 0 };
   // The injected clock's UTC day for the confirm/refresh today gate.
   const todayIso = (): string => new Date(now()).toISOString().slice(0, 10);
   let inflight = 0;
@@ -639,6 +706,8 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       }
     }
 
+    if (src.router) return await routeTile(src, c, id, rel);
+
     inflight++;
     try {
       const res = await fetchImpl(src.url(c.z, c.x, c.y, date), upstreamInit(src));
@@ -695,6 +764,38 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     } finally {
       inflight--;
     }
+  }
+
+  // Patchwork: ask candidates in order (each through the full tile()
+  // pipeline — validation, placeholder refusal, traffic count, its own
+  // cache), mirror the first real body under the patch key. Candidate
+  // failures are already logged by their own paths; the tally is status().
+  async function routeTile(
+    src: TileSource,
+    c: { z: number; x: number; y: number },
+    id: string,
+    rel: string,
+  ): Promise<TileResult> {
+    const cands = (src.router?.(c) ?? []).slice(0, PATCH_ROUTE_MAX);
+    for (const cand of cands) {
+      const cs = sources.get(cand.source);
+      if (!cs || c.z > cs.maxzoom) continue;
+      routes.attempts++;
+      const r = await tile(cand.source, cand.date, String(c.z), String(c.x), String(c.y), cs.ext);
+      if (r.status === 200 && r.body && !r.noStore) {
+        routes.hits++;
+        // Verified at store time: patch tiles behave like matured days —
+        // served from disk forever, never re-routed (the data-savings
+        // ruling that confirmed dates brought).
+        if (await store(id, src.ext, r.body)) {
+          index.set(id, { path: rel, size: r.body.length, atime: now() });
+          await evict();
+        }
+        return { status: 200, body: r.body, contentType: IMAGE_TYPE[src.ext] };
+      }
+      routes.misses++;
+    }
+    return { status: 502, error: "no route served this tile" };
   }
 
   async function probe(sourceName = "carto"): Promise<ProbeOutcome> {
@@ -791,6 +892,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       confirmedDates: confirmed.size,
       placeholdersRefused: refused,
       placeholdersPurged: purged,
+      routes,
     };
   }
 

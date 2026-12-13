@@ -932,7 +932,7 @@ describe("settings Map display group", () => {
   const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
   const disabled = (el: FakeEl) => disabledOf(el) === true;
 
-  it("renders a titled group with the 6-option basemap select", () => {
+  it("renders a titled group with the 8-option basemap select", () => {
     const { root, basemapSel } = setup();
     const titles = allByClass(root, "settings-group-title").map((t) => t.textContent);
     expect(titles).toContain("Map display");
@@ -944,6 +944,8 @@ describe("settings Map display group", () => {
       ["cloudless", "Satellite — cloudless (Sentinel-2)"],
       ["esri", "Satellite — Esri (street level)"],
       ["usgs", "Satellite — USGS (US, street level)"],
+      ["patch-latest", "Satellite — patchwork: newest verified"],
+      ["patch-best", "Satellite — patchwork: highest resolution"],
     ]);
     expect(sel.value).toBe("carto");
   });
