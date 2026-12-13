@@ -206,11 +206,24 @@ commit it; delete it to reset all cached data.
   refuses non-browser UAs), default UA everywhere else untouched — public
   domain, attribution "USGS The National Map"); `carto-labels` = Carto
   `dark_only_labels` @2x, the transparent label overlay of the wave-22 blend,
-  same key). Client:
-  `radar.basemap` ∈ carto|openfreemap|gibs|cloudless|esri|usgs (satellite
+  same key); `patch-latest` / `patch-best` = wave-24 patchwork ROUTER sources
+  (spec 2026-12-13) — no upstream of their own: per tile they run a candidate
+  list through the full `tile()` pipeline (validation/placeholder-refusal/
+  traffic/own-key caching included) and mirror the first real body under the
+  patch key, verified-at-store → patch tiles serve from disk forever like
+  matured days. patch-latest = freshest GIBS day walking today→−2 d over the
+  product ladder (confirmed pairs head their day, this process's placeholder
+  refusals sink theirs; only dated sources qualify — provable freshness).
+  patch-best = esri → usgs → cloudless(z≤14) → patch-latest recursion (the
+  mosaics answer land, GIBS fills oceans/gaps). Hard cap 6 candidate fetches
+  per tile; tallies in `status().routes` = {attempts,hits,misses}). Client:
+  `radar.basemap` ∈ carto|openfreemap|gibs|cloudless|esri|usgs|patch-latest|patch-best (satellite
   choices short-circuit the sticky probe — the SATELLITE_CHOICES set +
   `isSatelliteChoice` in `basemap-cfg.ts` own the family (blend row gating on
-  both settings surfaces); esri/usgs are undated: the date row stays
+  both settings surfaces); esri/usgs are undated and the patchwork modes are
+  undated BY CONSTRUCTION (the server router picks feed+date per tile — no
+  client resolver/watchdog involvement, their date/product pickers stay
+  disabled through the same gibs-only gating): the date row stays
   GIBS-only; changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (**wave 22 rework: the satellite raster
@@ -651,7 +664,7 @@ poller/ais/faa/routes/iconpack/airports edges — counting wraps, never
 restructures fetch), the browser harvests its own WAN downloads via
 resource-timing (5 s, `transferSize` only, external origins) and folds them
 into the radar DOWN series via `traffic.report`, and macOS device-wide series
-come from `netstat -ib` (en* extended rows, 1 Hz) + `nettop` (top-5 processes
+come from `netstat -ib` (en* extended rows, 1 Hz) + `nettop` (up to 15 processes
 by delta bytes, 5 s). Totals persist per UTC day (`data/traffic/day.json`,
 30-day `history.json`); hourly buckets (`hours.json`, UTC-hour keys, 48-h
 cap) feed the rolling 24-h totals, and rolled days fold into a lifetime
@@ -670,16 +683,23 @@ the watch spans the whole panel life: `traffic.watch true` fires at panel
 creation, is re-sent on every socket open (`ais.tile` lifecycle), and is
 never re-fired by expand/collapse. Rows are two-cell flex (label left,
 flush-right value) so nothing can overlap or scroll horizontally. The totals
-column reads the device superset: now · 24 h · lifetime · uptime (per-frame
-`compactDuration(now − bootAt)`: `42s`/`7m 02s`/`4h 07m`/`2d 6h 12m`) ·
-session (client-integrated since page load). While
+column is two blocks (wave 24): "device totals" (the five rows below, header
+pinned to device, whole group `hidden` when device is null) and an always-
+visible "radar totals" block (`traffic-radar-total-*`, same five rows for
+the radar series through one shared `fillTotals` so formatting is identical
+and every optional field stays `??`-guarded — 24 h falls back to day
+totals, lifetime/uptime dash on legacy frames). The five: now · 24 h ·
+lifetime · uptime (per-frame `compactDuration(now − bootAt)`:
+`42s`/`7m 02s`/`4h 07m`/`2d 6h 12m`) · session (client-integrated since
+page load; hourly buckets `hours.json` 48-h cap feed the rolling 24 h,
+`lifetime.json` folds rolled days and seeds once from `history.json`).
+While
 expanded it draws a 10-min
 two-line canvas graph (device = thin translucent, radar = bold accent) plus
-the top-5 process bands; the totals column reads
-`now · 24 h · lifetime · uptime · session` (hourly buckets `hours.json`
-48-h cap feed the rolling 24 h, `lifetime.json` folds rolled days and seeds
-once from `history.json`, uptime rides per-frame `bootAt` = monitor
-creation, session integrates client rates since page load).
+the process bands — nettop reports up to 15 (TOP_N), the panel renders the
+first N selected by the `[−] N [+]` stepper above the rows (0–15, default
+5, `radar.processCount`, corrupt/out-of-range → 5; the slice is
+component-side, the frame contract unchanged).
 
 Counting caveats (verified Nov 2026):
 
@@ -1019,7 +1039,7 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `pollrate.ts` (`createFeedRate` factory — one slider per feed; the opensky
   instance shows credit warnings; the ais instance is the "Ship updates"
   slider (no credits)), `traffic.ts` (`createTrafficPanel` — see Traffic
-  monitor; `radar.trafficPanel` persistence, canvas graph + top-5 bands);
+  monitor; `radar.trafficPanel` persistence, canvas graph + process bands (render count via stepper, `radar.processCount`));
   the HUD adds an aiscast fill credit line under the
   pill (`AIS fill: ≤3 attributions joined " · " (+N)`, or `AIS fill: waiting`
   while connected with none seen yet; visible only while
@@ -1162,6 +1182,6 @@ the Rust-WASM kernel pilot lives in `rust/` +
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 76 files, 1929 tests. Node-environment Vitest; browser-only code
+- `test/` — 77 files, 1958 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
