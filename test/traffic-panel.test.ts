@@ -380,8 +380,26 @@ describe("traffic panel rendering", () => {
     expect(val(root, "traffic-total-life")).toBe("↑5 GB ↓6 GB");
     expect(val(root, "traffic-total-uptime")).toBe("4h 07m");
     expect(val(root, "traffic-total-session")).toMatch(/^↑.+ ↓.+/u);
+    expect((byClass(root, "traffic-totals-device") as unknown as { hidden?: boolean }).hidden).not.toBe(
+      true,
+    );
   });
-  it("legacy frames degrade: 24 h shows the day totals, lifetime/uptime dash", () => {
+  it("the radar totals group mirrors the five rows from radar fields", () => {
+    const { ui, root } = setup({ collapsed: false, now: () => SAMPLE.at });
+    ui.update(SAMPLE);
+    expect(val(root, "traffic-radar-total-now")).toBe("↑200 B/s ↓100 KB/s");
+    expect(val(root, "traffic-radar-total-24h")).toBe("↑5 KB ↓60 KB");
+    expect(val(root, "traffic-radar-total-life")).toBe("↑3 GB ↓40 GB");
+    expect(val(root, "traffic-radar-total-uptime")).toBe("4h 07m");
+    expect(val(root, "traffic-radar-total-session")).toMatch(/^↑.+ ↓.+/u);
+  });
+  it("group headers label the sources honestly", () => {
+    const { ui, root } = setup({ collapsed: false });
+    ui.update(SAMPLE);
+    expect(byClass(root, "traffic-totals-src").textContent).toBe("device totals");
+    expect(byClass(root, "traffic-radar-totals-src").textContent).toBe("radar totals");
+  });
+  it("legacy frames degrade: radar totals 24 h shows the day totals, lifetime/uptime dash", () => {
     const { ui, root } = setup({ collapsed: false });
     ui.update({
       at: SAMPLE.at,
@@ -389,17 +407,20 @@ describe("traffic panel rendering", () => {
       device: null,
       top: null,
     });
-    expect(val(root, "traffic-total-24h")).toBe("↑999 B ↓40 MB");
-    expect(val(root, "traffic-total-life")).toBe("—");
-    expect(val(root, "traffic-total-uptime")).toBe("—");
+    expect(val(root, "traffic-radar-total-24h")).toBe("↑999 B ↓40 MB");
+    expect(val(root, "traffic-radar-total-life")).toBe("—");
+    expect(val(root, "traffic-radar-total-uptime")).toBe("—");
   });
-  it("null device degrades the device rows and switches totals to radar", () => {
+  it("null device degrades the device rows, hides the device group, radar group stays", () => {
     const { ui, root } = setup({ collapsed: false });
     ui.update({ ...SAMPLE, device: null });
     expect(val(root, "traffic-up-device")).toBe("—");
     expect(val(root, "traffic-down-device")).toBe("—");
-    expect(val(root, "traffic-total-24h")).toBe("↑5 KB ↓60 KB");
-    expect(val(root, "traffic-total-life")).toBe("↑3 GB ↓40 GB");
+    expect((byClass(root, "traffic-totals-device") as unknown as { hidden?: boolean }).hidden).toBe(
+      true,
+    );
+    expect(val(root, "traffic-radar-total-24h")).toBe("↑5 KB ↓60 KB");
+    expect(val(root, "traffic-radar-total-life")).toBe("↑3 GB ↓40 GB");
   });
   it("collapsed updates keep the canvas cold but refresh the compact readout", () => {
     const { ui, root } = setup(); // collapsed at boot
@@ -409,7 +430,7 @@ describe("traffic panel rendering", () => {
     ui.update({ ...SAMPLE, device: null });
     expect(byClass(root, "traffic-compact").textContent).toBe("u:200 B/s d:100 KB/s");
   });
-  it("top rows truncate to 3 and a null/absent top renders nothing", () => {
+  it("top rows render up to the count (default 5) and a null/absent top renders nothing", () => {
     const { ui, root } = setup({ collapsed: false });
     const top = [
       { proc: "alpha", bytes: 1_200_000 },
@@ -417,17 +438,76 @@ describe("traffic panel rendering", () => {
       { proc: "charlie", bytes: 500_000 },
       { proc: "delta", bytes: 100_000 },
       { proc: "echo", bytes: 50_000 },
+      { proc: "foxtrot", bytes: 10_000 },
     ];
     ui.update({ ...SAMPLE, top });
     const topEl = byClass(root, "traffic-top");
     const rows = topEl.children.filter((c) => c.className.split(" ").includes("traffic-top-row"));
-    expect(rows.length).toBe(3);
+    expect(rows.length).toBe(5);
     const cells = (row: FakeEl) => row.children.map((c) => c.textContent);
     expect(cells(rows[0])).toEqual(["alpha", "1.2 MB"]);
     expect((rows[0] as unknown as { title: string }).title).toBe("alpha — 1.2 MB in the last 5 s");
-    expect(rows.map((r) => r.textContent).join("")).not.toContain("delta");
+    expect(rows.map((r) => r.textContent).join("")).not.toContain("foxtrot");
     ui.update({ ...SAMPLE, top: null });
     expect(byClass(root, "traffic-top").children.length).toBe(0);
+  });
+});
+
+// Process-row stepper: caps the rendered rows (the server sends up to 15);
+// lives outside the per-frame rebuilt topEl.
+describe("traffic panel process count stepper (radar.processCount)", () => {
+  const manyRows = Array.from({ length: 20 }, (_, i) => ({
+    proc: `p${i}`,
+    bytes: 1_000_000 - i * 1000,
+  }));
+  const topRows = (root: FakeEl) =>
+    byClass(root, "traffic-top").children.filter((c) =>
+      c.className.split(" ").includes("traffic-top-row"),
+    );
+  const countText = (root: FakeEl) => byClass(root, "traffic-top-count").textContent;
+  const btn = (root: FakeEl, label: string) =>
+    must(find(root, (el) => el.attr("aria-label") === label), label);
+
+  it("defaults to 5 rows", () => {
+    const { ui, root } = setup({ collapsed: false });
+    ui.update({ ...SAMPLE, top: manyRows });
+    expect(countText(root)).toBe("5");
+    expect(topRows(root).length).toBe(5);
+  });
+  it("increment/decrement clamp at 15/0 and persist every change", () => {
+    const s = makeStorage({ "radar.trafficPanel": "1" });
+    const { ui, root } = setup({ storage: s });
+    ui.update({ ...SAMPLE, top: manyRows });
+    const plus = btn(root, "More processes");
+    const minus = btn(root, "Fewer processes");
+    plus.fire("click");
+    expect(countText(root)).toBe("6");
+    expect(s.map.get("radar.processCount")).toBe("6");
+    expect(topRows(root).length).toBe(6);
+    for (let i = 0; i < 20; i++) plus.fire("click");
+    expect(countText(root)).toBe("15");
+    expect(s.map.get("radar.processCount")).toBe("15");
+    for (let i = 0; i < 25; i++) minus.fire("click");
+    expect(countText(root)).toBe("0");
+    expect(s.map.get("radar.processCount")).toBe("0");
+    expect(topRows(root).length).toBe(0);
+  });
+  it("count 15 renders all 15 rows of a 15-row frame", () => {
+    const { ui, root } = setup({ collapsed: false, storage: makeStorage({ "radar.processCount": "15" }) });
+    ui.update({ ...SAMPLE, top: manyRows.slice(0, 15) });
+    expect(topRows(root).length).toBe(15);
+  });
+  it("a stored count reboots and is respected", () => {
+    const { ui, root } = setup({ collapsed: false, storage: makeStorage({ "radar.processCount": "9" }) });
+    ui.update({ ...SAMPLE, top: manyRows });
+    expect(countText(root)).toBe("9");
+    expect(topRows(root).length).toBe(9);
+  });
+  it("corrupt or out-of-range stored values fall back to 5", () => {
+    for (const v of ["garbage", "-1", "16", "5.5", ""]) {
+      const { root } = setup({ collapsed: false, storage: makeStorage({ "radar.processCount": v }) });
+      expect(countText(root)).toBe("5");
+    }
   });
 });
 

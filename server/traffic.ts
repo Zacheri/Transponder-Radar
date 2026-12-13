@@ -41,7 +41,7 @@ type NetstatObs = { in: number; out: number };
 
 const NETTOP_ARGS = ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"];
 const NETTOP_EVERY_MS = 5_000; // nettop -L 1 itself blocks ~5 s for its first sample
-const TOP_N = 5;
+const TOP_N = 15; // feeds the panel's process-row stepper (range 0–15)
 const LOG_THROTTLE_MS = 10 * 60_000;
 const HISTORY_CAP = 30;
 const HOUR_MS = 3_600_000;

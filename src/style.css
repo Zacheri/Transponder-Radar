@@ -1087,10 +1087,52 @@ body {
   color: var(--text);
   margin-bottom: 2px;
 }
-.traffic-top {
+/* Radar totals: always present, separated from the device block above. */
+.traffic-totals-radar {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+/* Device block hidden: skip radar's separator (it would double up with
+   the .traffic-totals top border). */
+.traffic-totals-device[hidden] + .traffic-totals-radar {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 0;
+}
+/* Process rows: stepper header + rows under one shared separator. */
+.traffic-top-sec {
   margin-top: 4px;
   border-top: 1px solid var(--border);
   padding-top: 2px;
+}
+.traffic-top-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.traffic-top-step {
+  width: 16px;
+  padding: 0;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.traffic-top-step:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.traffic-top-count {
+  min-width: 16px;
+  text-align: center;
 }
 .traffic-top-row {
   line-height: 1.5;

@@ -314,7 +314,11 @@ describe("createTrafficMonitor", () => {
       { proc: "apsd", bytes: 16073142 },
       { proc: "openvpn", bytes: 4570492 },
       { proc: "oMLX", bytes: 3995675 }, // ties with python3; lower proc name wins
-    ]);
+      { proc: "python3", bytes: 3995675 }, // pids summed; same value, "oMLX" < "python3"
+      { proc: "Slack Helper", bytes: 724717 },
+      { proc: "SRStreamerDaemo", bytes: 69103 },
+      { proc: "syslogd", bytes: 58672 },
+    ]); // TOP_N is 15; the fixture carries 9 positive-delta procs
     clock += 4000;
     m.sample(); // fires the second nettop (5 s after the first)
     await settle();
@@ -337,7 +341,7 @@ describe("createTrafficMonitor", () => {
     clock += 1000;
     m.sample();
     await settle();
-    expect(m.sample().top).toHaveLength(5);
+    expect(m.sample().top).toHaveLength(9); // all 9 positive-delta fixture procs
     ntBroken = true;
     clock += 5000;
     m.sample();

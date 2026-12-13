@@ -1,4 +1,4 @@
-import type { TrafficSample } from "../data/ws.js";
+import type { TrafficRates, TrafficSample } from "../data/ws.js";
 
 // Traffic panel (spec 2026-11-25-traffic-monitor R6, ruling 2): upload band
 // on top, download band below, totals column on the side; left-docked beside
@@ -9,6 +9,12 @@ import type { TrafficSample } from "../data/ws.js";
 // life (2026-11-26 ruling): the collapsed header shows condensed live rates.
 
 const KEY = "radar.trafficPanel";
+
+/** Process-row stepper: rows shown, 0–15; absent/corrupt/out-of-range → 5. */
+const PROC_KEY = "radar.processCount";
+const PROC_MIN = 0;
+const PROC_MAX = 15;
+const PROC_DEFAULT = 5;
 
 /** 600 samples = 10 min at the 1 Hz traffic frame. */
 export const RING_CAP = 600;
@@ -177,15 +183,62 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
 
   const totals = document.createElement("div");
   totals.className = "traffic-totals";
-  const totSrc = line("traffic-totals-src", "");
+  // Device group: the whole-machine superset, hidden entirely when the
+  // device counters degraded away (the radar group is always present). The
+  // collapsed-header compact readout keeps its own device-preferred logic.
+  const devGrp = document.createElement("div");
+  devGrp.className = "traffic-totals-device";
+  const devSrc = line("traffic-totals-src", "device totals");
   const totNow = row("traffic-total-now", "now");
   const tot24 = row("traffic-total-24h", "24 h");
   const totLife = row("traffic-total-life", "lifetime");
   const totUptime = row("traffic-total-uptime", "uptime");
   const totSession = row("traffic-total-session", "session");
+  devGrp.append(devSrc, totNow.el, tot24.el, totLife.el, totUptime.el, totSession.el);
+  // Radar-only mirror of the same five metrics, always visible.
+  const radGrp = document.createElement("div");
+  radGrp.className = "traffic-totals-radar";
+  const radSrc = line("traffic-totals-src traffic-radar-totals-src", "radar totals");
+  const radNow = row("traffic-radar-total-now", "now");
+  const rad24 = row("traffic-radar-total-24h", "24 h");
+  const radLife = row("traffic-radar-total-life", "lifetime");
+  const radUptime = row("traffic-radar-total-uptime", "uptime");
+  const radSession = row("traffic-radar-total-session", "session");
+  radGrp.append(radSrc, radNow.el, rad24.el, radLife.el, radUptime.el, radSession.el);
+  // Process rows with a stepper header. The stepper lives OUTSIDE topEl
+  // because topEl is rebuilt (replaceChildren) on every frame.
+  let procCount = PROC_DEFAULT;
+  try {
+    const raw = localStorage.getItem(PROC_KEY);
+    if (raw != null && /^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (n >= PROC_MIN && n <= PROC_MAX) procCount = n;
+    }
+  } catch {
+    // storage unavailable
+  }
+  const topHead = document.createElement("div");
+  topHead.className = "traffic-top-head";
+  const topMinus = document.createElement("button");
+  topMinus.type = "button";
+  topMinus.className = "traffic-top-step";
+  topMinus.textContent = "\u2212";
+  topMinus.setAttribute("aria-label", "Fewer processes");
+  const topCount = document.createElement("span");
+  topCount.className = "traffic-top-count";
+  topCount.textContent = String(procCount);
+  const topPlus = document.createElement("button");
+  topPlus.type = "button";
+  topPlus.className = "traffic-top-step";
+  topPlus.textContent = "+";
+  topPlus.setAttribute("aria-label", "More processes");
+  topHead.append(topMinus, topCount, topPlus);
   const topEl = document.createElement("div");
   topEl.className = "traffic-top";
-  totals.append(totSrc, totNow.el, tot24.el, totLife.el, totUptime.el, totSession.el, topEl);
+  const topSec = document.createElement("div");
+  topSec.className = "traffic-top-sec";
+  topSec.append(topHead, topEl);
+  totals.append(devGrp, radGrp, topSec);
 
   const main = document.createElement("div");
   main.className = "traffic-main";
@@ -236,6 +289,19 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
   let lastSample: TrafficSample | null = null;
   let sized = false;
   let dead = false;
+
+  const setProcCount = (n: number): void => {
+    procCount = Math.min(PROC_MAX, Math.max(PROC_MIN, n));
+    topCount.textContent = String(procCount);
+    try {
+      localStorage.setItem(PROC_KEY, String(procCount));
+    } catch {
+      // storage unavailable
+    }
+    if (lastSample) renderTop(lastSample);
+  };
+  topMinus.addEventListener("click", () => setProcCount(procCount - 1));
+  topPlus.addEventListener("click", () => setProcCount(procCount + 1));
 
   function toggle(): void {
     collapsed = !collapsed;
@@ -340,25 +406,43 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
     strokeSeries(ctx, pts.map((p) => p.radar), max, w, h, accentColor(), 2);
   }
 
-  function render(s: TrafficSample): void {
-    upDev.val.textContent = s.device ? `${rate(s.device.up)} · ${humanize(s.device.upTotal)}` : "—";
-    dnDev.val.textContent = s.device ? `${rate(s.device.down)} · ${humanize(s.device.downTotal)}` : "—";
-    upRadar.val.textContent = `${rate(s.radar.up)} · ${humanize(s.radar.upTotal)}`;
-    dnRadar.val.textContent = `${rate(s.radar.down)} · ${humanize(s.radar.downTotal)}`;
-    // Totals follow the device superset (whole-machine attribution is the
-    // point of the column); radar-only where the counters degraded away.
-    const tot = s.device ?? s.radar;
-    const ses = s.device ? session.device : session.radar;
-    totSrc.textContent = s.device ? "device totals" : "radar totals (device n/a)";
-    totNow.val.textContent = `↑${rate(tot.up)} ↓${rate(tot.down)}`;
-    tot24.val.textContent = `↑${humanize(tot.up24 ?? tot.upTotal)} ↓${humanize(tot.down24 ?? tot.downTotal)}`;
-    totLife.val.textContent =
-      tot.upLife != null && tot.downLife != null
-        ? `↑${humanize(tot.upLife)} ↓${humanize(tot.downLife)}`
+  type Cell = { el: HTMLElement; val: HTMLElement };
+  type TotCells = { now: Cell; h24: Cell; life: Cell; uptime: Cell; sess: Cell };
+  const devCells: TotCells = {
+    now: totNow,
+    h24: tot24,
+    life: totLife,
+    uptime: totUptime,
+    sess: totSession,
+  };
+  const radCells: TotCells = {
+    now: radNow,
+    h24: rad24,
+    life: radLife,
+    uptime: radUptime,
+    sess: radSession,
+  };
+
+  /** One five-row totals block, rendered identically for any source. */
+  const fillTotals = (
+    cells: TotCells,
+    t: TrafficRates,
+    ses: { up: number; down: number },
+    bootAt: number | null | undefined,
+  ): void => {
+    cells.now.val.textContent = `↑${rate(t.up)} ↓${rate(t.down)}`;
+    cells.h24.val.textContent = `↑${humanize(t.up24 ?? t.upTotal)} ↓${humanize(t.down24 ?? t.downTotal)}`;
+    cells.life.val.textContent =
+      t.upLife != null && t.downLife != null
+        ? `↑${humanize(t.upLife)} ↓${humanize(t.downLife)}`
         : "—";
-    totUptime.val.textContent = s.bootAt != null ? compactDuration(now() - s.bootAt) : "—";
-    totSession.val.textContent = `↑${humanize(ses.up)} ↓${humanize(ses.down)}`;
-    const rows = (s.top ?? []).slice(0, 3);
+    cells.uptime.val.textContent = bootAt != null ? compactDuration(now() - bootAt) : "—";
+    cells.sess.val.textContent = `↑${humanize(ses.up)} ↓${humanize(ses.down)}`;
+  };
+
+  /** Top-process rows, capped at the persisted count (0 hides the section). */
+  function renderTop(s: TrafficSample): void {
+    const rows = (s.top ?? []).slice(0, procCount);
     topEl.replaceChildren(
       ...rows.map((r) => {
         const { el, val } = row("traffic-top-row", r.proc);
@@ -367,6 +451,19 @@ export function createTrafficPanel(root: HTMLElement, opts: TrafficPanelOpts): T
         return el;
       }),
     );
+  }
+
+  function render(s: TrafficSample): void {
+    upDev.val.textContent = s.device ? `${rate(s.device.up)} · ${humanize(s.device.upTotal)}` : "—";
+    dnDev.val.textContent = s.device ? `${rate(s.device.down)} · ${humanize(s.device.downTotal)}` : "—";
+    upRadar.val.textContent = `${rate(s.radar.up)} · ${humanize(s.radar.upTotal)}`;
+    dnRadar.val.textContent = `${rate(s.radar.down)} · ${humanize(s.radar.downTotal)}`;
+    // Two totals blocks: the device superset (whole-machine attribution,
+    // hidden when the counters degraded away) and radar-only, always shown.
+    devGrp.hidden = !s.device;
+    if (s.device) fillTotals(devCells, s.device, session.device, s.bootAt);
+    fillTotals(radCells, s.radar, session.radar, s.bootAt);
+    renderTop(s);
   }
 
   /** Condensed rates for the collapsed header: the device superset where
