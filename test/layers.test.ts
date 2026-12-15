@@ -8,12 +8,17 @@ describe("iconSizeExpr", () => {
     expect(iconSizeExpr(100)).toEqual(SIZE_CURVE);
   });
 
-  it("multiplies the curve by the percent otherwise", () => {
-    expect(iconSizeExpr(150)).toEqual(["*", 1.5, SIZE_CURVE]);
-    expect(iconSizeExpr(50)).toEqual(["*", 0.5, SIZE_CURVE]);
+  it("at a scale the sea branch stays bare and the multiplier rides air only", () => {
+    expect(iconSizeExpr(150)).toEqual([
+      "case",
+      ["==", ["get", "domain"], "sea"],
+      SIZE_CURVE,
+      ["*", 1.5, SIZE_CURVE],
+    ]);
+    expect(iconSizeExpr(50)[3]).toEqual(["*", 0.5, SIZE_CURVE]);
   });
 
-  it("craft-icons carries the bare curve by default and the wrap when scaled", () => {
+  it("craft-icons carries the bare curve by default and the wrapped expression when scaled", () => {
     const at = (defs: ReturnType<typeof craftLayerDefs>) =>
       (defs.find((l) => l.id === "craft-icons")!.layout as Record<string, unknown>)["icon-size"];
     expect(at(craftLayerDefs(["all"]))).toEqual(iconSizeExpr(100));

@@ -9,10 +9,12 @@ export const CRAFT_SOURCE_ID = "craft";
 export const CRAFT_TEXT_FONT = ["Noto Sans Regular"] as const;
 
 /** The craft-icons size curve (0.5@z0 → 1.1@z9) scaled by a percent. 100
- * returns the bare curve, so the default style is untouched. */
+ * returns the bare curve, so the default style is untouched; otherwise a
+ * case keeps sea craft on the bare curve and multiplies only air. */
 export function iconSizeExpr(scale: number): unknown[] {
   const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
-  return scale === 100 ? curve : ["*", scale / 100, curve];
+  if (scale === 100) return curve;
+  return ["case", ["==", ["get", "domain"], "sea"], curve, ["*", scale / 100, curve]];
 }
 
 export function craftLayerDefs(filter: any, scale = 100): LayerSpecification[] {

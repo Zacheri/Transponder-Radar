@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadIconScale, saveIconScale } from "../src/data/airframe-cfg.js";
+import { loadIconScale, sanitizeIconScale, saveIconScale } from "../src/data/airframe-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 function stubStorage(initial: Record<string, string> = {}): StorageLike & { map: Map<string, string> } {
@@ -52,6 +52,19 @@ describe("loadIconScale", () => {
     if (typeof globalThis.localStorage === "undefined") {
       expect(loadIconScale()).toBe(100);
     }
+  });
+});
+
+describe("sanitizeIconScale", () => {
+  it("defaults outside the bounds and off finite, rounds in-range to step 5", () => {
+    expect(sanitizeIconScale(100)).toBe(100);
+    expect(sanitizeIconScale(50)).toBe(50);
+    expect(sanitizeIconScale(200)).toBe(200);
+    expect(sanitizeIconScale(112)).toBe(110);
+    expect(sanitizeIconScale(0)).toBe(100);
+    expect(sanitizeIconScale(9999)).toBe(100);
+    expect(sanitizeIconScale(NaN)).toBe(100);
+    expect(sanitizeIconScale(Infinity)).toBe(100);
   });
 });
 

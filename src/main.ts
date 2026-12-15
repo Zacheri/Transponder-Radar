@@ -64,7 +64,7 @@ import { createSatRecheck } from "./data/sat-recheck.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
-import { loadIconScale, saveIconScale } from "./data/airframe-cfg.js";
+import { loadIconScale, sanitizeIconScale, saveIconScale } from "./data/airframe-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -286,12 +286,12 @@ const changeMotion = (on: boolean): void => {
   mirrorMapRows({ motion: on });
 };
 const changeIconScale = (v: number): void => {
-  iconScale = v;
-  saveIconScale(v, localStorage);
+  iconScale = sanitizeIconScale(v);
+  saveIconScale(iconScale, localStorage);
   // The layer may be mid-rebuild (style event); setupStyleLayers re-applies
   // the current state when it lands, so a skip here is never a lost change.
-  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(v));
-  mirrorMapRows({ iconScale: v });
+  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(iconScale));
+  mirrorMapRows({ iconScale });
 };
 const changeAir3d = (on: boolean): void => {
   saveAir3dEnabled(on, localStorage);

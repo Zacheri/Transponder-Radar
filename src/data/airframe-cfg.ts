@@ -14,7 +14,8 @@ const DEFAULT_SCALE = 100;
 
 const resolve = (storage?: StorageLike): StorageLike => storage ?? globalThis.localStorage;
 
-function sanitize(v: number): number {
+/** Bounds + step grid: corrupt or out-of-range → 100. */
+export function sanitizeIconScale(v: number): number {
   if (!Number.isFinite(v) || v < ICON_SCALE_MIN || v > ICON_SCALE_MAX) return DEFAULT_SCALE;
   return Math.round(v / ICON_SCALE_STEP) * ICON_SCALE_STEP;
 }
@@ -26,7 +27,7 @@ export function loadIconScale(storage?: StorageLike): number {
     if (raw === null) return DEFAULT_SCALE;
     const text = raw.trim();
     if (text === "") return DEFAULT_SCALE;
-    return sanitize(Number(text));
+    return sanitizeIconScale(Number(text));
   } catch {
     return DEFAULT_SCALE;
   }
@@ -34,7 +35,7 @@ export function loadIconScale(storage?: StorageLike): number {
 
 export function saveIconScale(v: number, storage?: StorageLike): void {
   try {
-    resolve(storage).setItem(KEY, String(sanitize(v)));
+    resolve(storage).setItem(KEY, String(sanitizeIconScale(v)));
   } catch {
     // storage unavailable
   }
