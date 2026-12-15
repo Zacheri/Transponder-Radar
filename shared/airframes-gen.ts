@@ -299,9 +299,9 @@ const nacellePlacements = (
       }
     }
   } else if (spec.engines.mount === "tail") {
-    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.75, y: -L * 0.06, z: fusH * 0.28, dia, len });
+    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.75, y: -L * 0.3, z: fusH * 0.28, dia, len });
   } else {
-    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.6, y: L * 0.05, z: fusH * 0.12, dia, len });
+    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.6, y: -L * 0.28, z: fusH * 0.12, dia, len });
   }
   return out;
 };
@@ -310,6 +310,46 @@ const nacellePlacements = (
 // the aft-fuselage pods; every other airframe has the single center fin.
 const finXs = (spec: AirframeSpec): number[] =>
   spec.fin.count === 2 ? [-spec.fuselageWidthM, spec.fuselageWidthM] : [0];
+
+// Rotodome disc center as a fraction of lengthM (over the aft fuselage).
+const ROTODOME_Y = -0.32;
+
+// isr rotodome: mast + horizontal disc above the aft fuselage, same
+// primitives as the rotorcraft mast and disc.
+function addRotodome(m: Mesh, spec: AirframeSpec, yC: number): void {
+  const d = spec.rotodome!.diameterM;
+  const hubZ = spec.heightM - d * 0.12;
+  const mast = spec.fuselageWidthM * 0.18;
+  const base = Math.min(spec.heightM * 0.34, spec.fuselageWidthM) * 0.5;
+  const box: Vec3[] = [
+    [-mast, yC - mast, base],
+    [mast, yC - mast, base],
+    [mast, yC + mast, base],
+    [-mast, yC + mast, base],
+  ];
+  const ref: Vec3 = [0, yC, (base + hubZ) / 2];
+  for (let k = 0; k < 4; k++) {
+    const j = (k + 1) % 4;
+    m.face([box[k], box[j], [box[j][0], box[j][1], hubZ], [box[k][0], box[k][1], hubZ]], ref);
+  }
+  m.face(box.map((p) => [p[0], p[1], hubZ] as Vec3), ref);
+  const seg = 24;
+  const rO = d / 2;
+  const rI = d * 0.12;
+  for (let k = 0; k < seg; k++) {
+    const a = (k * 2 * Math.PI) / seg;
+    const b = ((k + 1) * 2 * Math.PI) / seg;
+    m.face(
+      [
+        [rO * Math.sin(a), yC + rO * Math.cos(a), hubZ],
+        [rO * Math.sin(b), yC + rO * Math.cos(b), hubZ],
+        [rI * Math.sin(b), yC + rI * Math.cos(b), hubZ],
+        [rI * Math.sin(a), yC + rI * Math.cos(a), hubZ],
+      ],
+      [0, yC, hubZ - 1],
+    );
+  }
+}
 
 const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
   const m = new Mesh();
@@ -348,6 +388,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
   } else if (spec.rotor) {
     addRotor(m, spec, L * 0.02); // hub near mid-length: the disc stays inside the envelope
   }
+  if (!heli && spec.rotodome) addRotodome(m, spec, ROTODOME_Y * L);
   return m;
 };
 
@@ -405,6 +446,17 @@ export function buildAirframe(spec: AirframeSpec): { mesh: AirframeMesh; plan: A
   const barTE = Math.min(fin.yRootLE - fin.cRoot, fin.yTipLE - fin.cTip);
   for (const xC of finXs(spec)) {
     rings.push(rectPlanRing(xC, (fin.yRootLE + barTE) / 2, tX, (fin.yRootLE - barTE) / 2));
+  }
+  if (spec.rotodome) {
+    const yC = ROTODOME_Y * L;
+    rings.push(rectPlanRing(0, yC, spec.fuselageWidthM * 0.18, spec.fuselageWidthM * 0.18));
+    const r = spec.rotodome.diameterM / 2;
+    const disc: number[][] = [];
+    for (let k = 0; k < 24; k++) {
+      const a = (k * 2 * Math.PI) / 24;
+      disc.push([r * Math.sin(a), yC + r * Math.cos(a)]);
+    }
+    rings.push(closedRing(disc));
   }
   if (heli && spec.rotor) {
     const yH = L * 0.02;

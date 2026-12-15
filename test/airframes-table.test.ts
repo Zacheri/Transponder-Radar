@@ -98,10 +98,10 @@ describe("airframe table entries", () => {
     expect(b77w.lengthM).toBe(73.9);
     expect(b77w.tail).toEqual(FAMILY_TEMPLATES.widebody.tail);
     expect(b77w.wing.spanM).toBe(b77w.spanM);
-    // E3TF overrides the fin (the rotodome drum) and inherits the isr empennage.
+    // E3TF gives the rotodome and inherits the whole isr empennage.
     const e3 = airframeFor("E3TF")!;
-    expect(e3.fin.chordM).toBe(9.15);
-    expect(e3.fin).not.toEqual(FAMILY_TEMPLATES.isr.fin);
+    expect(e3.fin).toEqual(FAMILY_TEMPLATES.isr.fin);
+    expect(e3.rotodome!.diameterM).toBeGreaterThan(8);
     expect(e3.tail).toEqual(FAMILY_TEMPLATES.isr.tail);
   });
 
@@ -145,6 +145,13 @@ describe("airframe table entries", () => {
       expect(entry.note, k).toMatch(/estimated from photos|approximated/);
     }
     expect(AIRFRAME_TABLE.E3TF!.note).toMatch(/approximated/);
+  });
+
+  it("rotodome is the isr family's own marker", () => {
+    const e3 = airframeFor("E3TF")!;
+    expect(e3.rotodome!.diameterM).toBeCloseTo(9.1, 0);
+    expect(e3.fin).toEqual(FAMILY_TEMPLATES.isr.fin);
+    expect(e3.tail).toEqual(FAMILY_TEMPLATES.isr.tail);
   });
 
   it("every merged spec keeps its span, engine and rotor self-consistent", () => {
@@ -209,6 +216,22 @@ describe("validateAirframeSpec rejects broken specs", () => {
   rejects((s) => {
     (s.fin as { count?: number }).count = 3;
   }, "fin count outside 1|2");
+  rejects((s) => {
+    (s as { rotodome?: unknown }).rotodome = { diameterM: 9 };
+  }, "rotodome on a non-isr family");
+  rejects((s) => {
+    s.family = "milheli";
+    s.wing.spanM = 0;
+    s.rotor = { diameterM: s.spanM, count: 1 };
+    (s as { rotodome?: unknown }).rotodome = { diameterM: 9 };
+  }, "rotor and rotodome together");
+
+  it("accepts a rotodome on an isr spec", () => {
+    const s = base();
+    s.family = "isr";
+    s.rotodome = { diameterM: 9.1 };
+    expect(validateAirframeSpec(s)).toBeNull();
+  });
 
   it("accepts high/mid/low mounts and a twin fin", () => {
     for (const mount of ["high", "mid", "low"] as const) {

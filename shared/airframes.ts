@@ -50,6 +50,7 @@ export interface AirframeSpec {
   fin: { heightM: number; chordM: number; sweepDeg: number; count?: 1 | 2 };
   engines: { count: number; mount: "wing" | "fuselage" | "tail" };
   rotor?: { diameterM: number; count: number }; // present ⟹ rotorcraft (wing.spanM = 0)
+  rotodome?: { diameterM: number }; // present ⟹ isr; horizontal disc above the aft fuselage
 }
 
 export type AirframeTableEntry = Partial<Omit<AirframeSpec, "family" | "wing" | "tail" | "fin" | "engines">> & {
@@ -59,6 +60,7 @@ export type AirframeTableEntry = Partial<Omit<AirframeSpec, "family" | "wing" | 
   tail?: Partial<AirframeSpec["tail"]>;
   fin?: Partial<AirframeSpec["fin"]>;
   engines?: Partial<AirframeSpec["engines"]>;
+  rotodome?: Partial<AirframeSpec["rotodome"]>;
 };
 
 const HELI_FAMILIES: ReadonlySet<string> = new Set(["bizheli", "heli", "milheli"]);
@@ -291,8 +293,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 14.0,
     fuselageWidthM: 4.1,
     wing: { mount: "low" },
-    fin: { heightM: 4.9, chordM: 9.15, sweepDeg: 0 },
-    note: "Boeing E-3D Sentry fact sheet; chords/sweep/stations estimated from photos; rotodome modeled as a wide fin chord and heightM approximated",
+    rotodome: { diameterM: 9.1 },
+    note: "Boeing E-3D Sentry fact sheet; chords/sweep/stations estimated from photos; rotodome modeled as a horizontal disc on a mast and heightM approximated",
   },
   F16: {
     family: "fighter",
@@ -501,6 +503,11 @@ export function validateAirframeSpec(spec: AirframeSpec): string | null {
   }
 
   const heli = isHeliFamily(spec.family);
+  if (spec.rotodome !== undefined) {
+    if (!pos(spec.rotodome.diameterM)) return "bad rotodome diameter";
+    if (spec.rotor) return "rotor and rotodome are mutually exclusive";
+    if (spec.family !== "isr") return "rotodome is legal only on the isr family";
+  }
   if (heli !== (spec.rotor !== undefined)) return "rotor must be present exactly on heli families";
   if (heli) {
     if (!pos(spec.rotor!.diameterM) || ![1, 2].includes(spec.rotor!.count)) return "bad rotor";
@@ -525,6 +532,7 @@ const mergeSpec = (tpl: AirframeSpec, entry: AirframeTableEntry): AirframeSpec =
     if (entry[key]) Object.assign(merged[key], entry[key]);
   }
   if (entry.rotor) merged.rotor = { ...merged.rotor, ...entry.rotor };
+  if (entry.rotodome) merged.rotodome = { ...merged.rotodome, ...entry.rotodome };
   return merged;
 };
 

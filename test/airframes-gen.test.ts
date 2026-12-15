@@ -173,21 +173,22 @@ describe("buildAirframe invariants (every template and table entry)", () => {
           }
         });
       } else {
-        it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin(s)", () => {
+        it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin(s)[, mast, disc]", () => {
           const finCount = spec.fin.count ?? 1;
-          expect(plan.rings.length).toBe(3 + spec.engines.count + finCount);
+          const dome = spec.rotodome ? 2 : 0;
+          expect(plan.rings.length).toBe(3 + spec.engines.count + finCount + dome);
           const [wings, fus, ...rest] = plan.rings;
           expect(ringMaxAbsX(wings)).toBeCloseTo(spec.spanM / 2, 1);
           expect(ringAbsYRange(fus)[1]).toBeCloseTo(spec.lengthM / 2, -1);
           expect(ringAbsYRange(fus)[0]).toBeCloseTo(-spec.lengthM / 2, -1);
           expect(ringMaxAbsX(wings)).toBeGreaterThan(ringMaxAbsX(fus));
-          const tailRing = plan.rings[plan.rings.length - 1 - finCount];
-          const finRings = plan.rings.slice(plan.rings.length - finCount);
+          const tailRing = plan.rings[plan.rings.length - 1 - finCount - dome];
+          const finRings = plan.rings.slice(plan.rings.length - finCount - dome, plan.rings.length - dome);
           for (const finRing of finRings) {
             expect(ringMaxAbsX(finRing)).toBeLessThan(ringMaxAbsX(wings));
           }
           const nacelles = rest;
-          expect(nacelles.length).toBe(spec.engines.count + 1 + finCount);
+          expect(nacelles.length).toBe(spec.engines.count + 1 + finCount + dome);
           for (const nac of nacelles.slice(0, spec.engines.count)) {
             const [lo, hi] = ringAbsXRange(nac);
             expect(Math.abs(lo)).toBeLessThan(spec.spanM / 2);
@@ -215,12 +216,25 @@ describe("buildAirframe shapes follow the configuration", () => {
     expect(max).toBeCloseTo(FAMILY_TEMPLATES.milheli.rotor!.diameterM / 2, 1);
   });
 
-  it("the E-3 rotodome reads as a fin with wide chord", () => {
+  it("the E-3 rotodome reads as a wide disc over the aft fuselage", () => {
     const e3 = airframeFor("E3TF")!;
     const { plan } = buildAirframe(e3);
-    const finRing = plan.rings[plan.rings.length - 1];
-    const [lo, hi] = ringAbsYRange(finRing);
-    expect(hi - lo).toBeGreaterThan(8);
+    const finRings = plan.rings.slice(3 + e3.engines.count, plan.rings.length - 2);
+    expect(finRings.length).toBe(1);
+    expect(ringMaxAbsX(finRings[0]), "fin stays a thin slab").toBeLessThan(1);
+    const mast = plan.rings[plan.rings.length - 2];
+    const disc = plan.rings[plan.rings.length - 1];
+    let cy = 0;
+    const n = (disc.length - 2) / 2;
+    for (let i = 1; i < disc.length - 2; i += 2) cy += disc[i];
+    cy /= n;
+    expect(cy, "disc centered aft").toBeLessThan(0);
+    const d = e3.rotodome!.diameterM;
+    expect(ringMaxAbsX(disc)).toBeCloseTo(d / 2, 1);
+    for (let i = 0; i < disc.length - 2; i += 2) {
+      expect(Math.hypot(disc[i], disc[i + 1] - cy)).toBeCloseTo(d / 2, 1);
+    }
+    expect(ringMaxAbsX(mast)).toBeLessThan(ringMaxAbsX(finRings[0]) + 1);
   });
 
   it("a T-tail lifts the tailplane onto the fin top", () => {
@@ -250,11 +264,34 @@ describe("buildAirframe shapes follow the configuration", () => {
     for (const z of tipZs) expect(z).toBeLessThan(maxZ * 0.6);
   });
 
-  it("tail-mounted nacelles sit aft of the wing", () => {
-    const a10 = airframeFor("A10")!;
-    const { plan } = buildAirframe(a10);
-    const nac = plan.rings[2];
-    expect(ringAbsYRange(nac)[1]).toBeLessThan(0);
+  it("rear-mounted nacelles sit at the aft fuselage, behind the wing TE", () => {
+    const wingTeY = (spec: AirframeSpec, x: number): number => {
+      const f = Math.abs(x) / (spec.wing.spanM / 2);
+      const c = spec.wing.rootChordM + (spec.wing.tipChordM - spec.wing.rootChordM) * f;
+      const q = (0.5 - spec.wing.posFwd) * spec.lengthM - Math.tan((spec.wing.sweepDeg * Math.PI) / 180) * Math.abs(x);
+      return q - 0.25 * c;
+    };
+    const cases: Array<[string, number]> = [
+      ["CRJ9", -0.3],
+      ["E145", -0.3],
+      ["A10", -0.3],
+      ["C510", -0.28],
+      ["GLEX", -0.28],
+      ["GLF6", -0.28],
+    ];
+    for (const [k, station] of cases) {
+      const spec = airframeFor(k)!;
+      const { plan } = buildAirframe(spec);
+      const nac = plan.rings[2];
+      let yLo = Infinity;
+      let yHi = -Infinity;
+      for (let i = 1; i < nac.length - 2; i += 2) {
+        yLo = Math.min(yLo, nac[i]);
+        yHi = Math.max(yHi, nac[i]);
+      }
+      expect((yLo + yHi) / 2, `${k} station`).toBeCloseTo(station * spec.lengthM, 0);
+      expect(yHi, `${k} behind the wing TE`).toBeLessThan(wingTeY(spec, (ringAbsXRange(nac)[0] + ringAbsXRange(nac)[1]) / 2));
+    }
   });
 
   it("wing-engine nacelles sit inside the semispan, port and starboard", () => {
