@@ -271,37 +271,48 @@ const finGeom = (spec: AirframeSpec, heli: boolean) => {
 };
 
 // One placement per nacelle, shared by the mesh and the plan rings; the
-// single tractor pod (prop) sits on the centerline at the spinner station.
+// single tractor pod (prop) sits on the centerline at the spinner station,
+// and tailAux pods are centerline S-duct engines at the fin root, with the
+// intake at the fin leading-edge station and the barrel mid-fuselage height.
 const nacellePlacements = (
   spec: AirframeSpec,
 ): Array<{ x: number; y: number; z: number; dia: number; len: number }> => {
   const n = spec.engines.count;
-  if (n === 0) return [];
+  const aux = spec.engines.tailAux ?? 0;
+  if (n === 0 && aux === 0) return [];
   const L = spec.lengthM;
   const fusH = Math.min(spec.heightM * 0.34, spec.fuselageWidthM);
-  if (n === 1) {
-    return spec.engines.mount === "wing"
-      ? [{ x: 0, y: L * 0.36, z: 0, dia: spec.fuselageWidthM * 0.42, len: L * 0.13 }]
-      : [{ x: 0, y: -L * 0.12, z: 0, dia: spec.fuselageWidthM * 0.5, len: L * 0.25 }];
-  }
-  const dia = n === 4 ? Math.max(fusH * 0.36, spec.fuselageWidthM * 0.18) : Math.max(fusH * 0.44, spec.fuselageWidthM * 0.18);
-  const len = n === 4 ? dia * 1.5 : dia * 1.25;
   const out: Array<{ x: number; y: number; z: number; dia: number; len: number }> = [];
-  if (spec.engines.mount === "wing") {
-    const wingZ = surfaceZ(spec.wing.mount, spec.heightM);
-    const fr = n === 2 ? [0.3] : [0.27, 0.55];
-    for (const f of fr) {
-      for (const side of [-1, 1]) {
-        const x = side * f * (spec.wing.spanM / 2);
-        const y = (0.5 - spec.wing.posFwd) * L - Math.tan(spec.wing.sweepDeg * DEG) * Math.abs(x);
-        const z = wingZ + Math.tan(spec.wing.dihedralDeg * DEG) * Math.abs(x);
-        out.push({ x, y, z: z - dia * 0.62, dia, len });
+  if (n === 1) {
+    out.push(
+      spec.engines.mount === "wing"
+        ? { x: 0, y: L * 0.36, z: 0, dia: spec.fuselageWidthM * 0.42, len: L * 0.13 }
+        : { x: 0, y: -L * 0.12, z: 0, dia: spec.fuselageWidthM * 0.5, len: L * 0.25 },
+    );
+  } else if (n > 1) {
+    const dia = n === 4 ? Math.max(fusH * 0.36, spec.fuselageWidthM * 0.18) : Math.max(fusH * 0.44, spec.fuselageWidthM * 0.18);
+    const len = n === 4 ? dia * 1.5 : dia * 1.25;
+    if (spec.engines.mount === "wing") {
+      const wingZ = surfaceZ(spec.wing.mount, spec.heightM);
+      const fr = n === 2 ? [0.3] : [0.27, 0.55];
+      for (const f of fr) {
+        for (const side of [-1, 1]) {
+          const x = side * f * (spec.wing.spanM / 2);
+          const y = (0.5 - spec.wing.posFwd) * L - Math.tan(spec.wing.sweepDeg * DEG) * Math.abs(x);
+          const z = wingZ + Math.tan(spec.wing.dihedralDeg * DEG) * Math.abs(x);
+          out.push({ x, y, z: z - dia * 0.62, dia, len });
+        }
       }
+    } else if (spec.engines.mount === "tail") {
+      for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.75, y: -L * 0.3, z: fusH * 0.28, dia, len });
+    } else {
+      for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.6, y: -L * 0.28, z: fusH * 0.12, dia, len });
     }
-  } else if (spec.engines.mount === "tail") {
-    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.75, y: -L * 0.3, z: fusH * 0.28, dia, len });
-  } else {
-    for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.6, y: -L * 0.28, z: fusH * 0.12, dia, len });
+  }
+  if (aux > 0) {
+    const finY = finGeom(spec, false).yRootLE;
+    const dia = Math.max(fusH * 0.5, spec.fuselageWidthM * 0.24);
+    for (let i = 0; i < aux; i++) out.push({ x: 0, y: finY, z: fusH * 0.4, dia, len: dia * 1.5 });
   }
   return out;
 };

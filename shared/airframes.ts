@@ -48,7 +48,11 @@ export interface AirframeSpec {
     mount?: "high" | "mid" | "low"; // ignored when tTail (the fin top is the station)
   };
   fin: { heightM: number; chordM: number; sweepDeg: number; count?: 1 | 2 };
-  engines: { count: number; mount: "wing" | "fuselage" | "tail" };
+  engines: {
+    count: number;
+    mount: "wing" | "fuselage" | "tail";
+    tailAux?: number; // centerline S-duct pod(s) at the fin root, in addition to count
+  };
   rotor?: { diameterM: number; count: number }; // present ⟹ rotorcraft (wing.spanM = 0)
   rotodome?: { diameterM: number }; // present ⟹ isr; horizontal disc above the aft fuselage
 }
@@ -952,6 +956,38 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     engines: { count: 2, mount: "tail" },
     note: "MD-80 published dimensions (height the DC-9-family figure); chords/sweep/stations estimated from photos",
   },
+  DC10: {
+    family: "widebody",
+    spanM: 50.09,
+    lengthM: 55.4,
+    heightM: 17.7,
+    fuselageWidthM: 5.87,
+    wing: { spanM: 50.09, posFwd: 0.31, rootChordM: 9.8, tipChordM: 2.9, sweepDeg: 35, dihedralDeg: 6, mount: "low" },
+    engines: { count: 2, mount: "wing", tailAux: 1 },
+    note: "McDonnell Douglas DC-10-30 published dimensions; trijet, the third engine in a centerline tail pod; chords/sweep/stations estimated from photos",
+  },
+  MD11: {
+    family: "widebody",
+    spanM: 51.7,
+    lengthM: 61.55,
+    heightM: 17.6,
+    fuselageWidthM: 5.87,
+    wing: { spanM: 51.7, posFwd: 0.3, rootChordM: 10.0, tipChordM: 2.9, sweepDeg: 32, dihedralDeg: 6, mount: "low" },
+    engines: { count: 2, mount: "wing", tailAux: 1 },
+    note: "McDonnell Douglas MD-11 published dimensions (51.7 m with winglets; DC-10 stretched, same trijet layout); chords/sweep/stations estimated from photos",
+  },
+  RJ85: {
+    family: "narrowbody",
+    spanM: 26.21,
+    lengthM: 28.6,
+    heightM: 8.61,
+    fuselageWidthM: 3.64,
+    wing: { spanM: 26.21, posFwd: 0.38, rootChordM: 4.4, tipChordM: 1.7, sweepDeg: 20, dihedralDeg: 6, mount: "high" },
+    tail: { spanM: 10.4, chordM: 2.2, sweepDeg: 26, posAft: 0.85, dihedralDeg: 0, tTail: true },
+    fin: { heightM: 4.4, chordM: 3.0, sweepDeg: 35 },
+    engines: { count: 4, mount: "wing" },
+    note: "BAe 146-200/Avro RJ85 published dimensions; high wing, T-tail, four engines in wing pods; chords/sweep/stations estimated from photos",
+  },
 };
 
 // Alias table: pack names that depict an existing entry's airframe (family
@@ -991,6 +1027,11 @@ export function validateAirframeSpec(spec: AirframeSpec): string | null {
   if (fin.count !== undefined && fin.count !== 1 && fin.count !== 2) return "fin count outside 1|2";
 
   if (!Number.isInteger(engines.count) || engines.count < 0 || engines.count > 4) return "bad engine count";
+  if (engines.tailAux !== undefined) {
+    if (!Number.isInteger(engines.tailAux) || engines.tailAux < 0) return "bad tail aux count";
+    if (engines.count + engines.tailAux > 4) return "engine total above 4";
+    if (isHeliFamily(spec.family)) return "tail aux on a rotorcraft";
+  }
   if (engines.count % 2 === 1 && (engines.count !== 1 || engines.mount === "tail")) {
     return "odd engine count off the centerline";
   }

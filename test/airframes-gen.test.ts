@@ -176,7 +176,8 @@ describe("buildAirframe invariants (every template and table entry)", () => {
         it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin(s)[, mast, disc]", () => {
           const finCount = spec.fin.count ?? 1;
           const dome = spec.rotodome ? 2 : 0;
-          expect(plan.rings.length).toBe(3 + spec.engines.count + finCount + dome);
+          const pods = spec.engines.count + (spec.engines.tailAux ?? 0);
+          expect(plan.rings.length).toBe(3 + pods + finCount + dome);
           const [wings, fus, ...rest] = plan.rings;
           expect(ringMaxAbsX(wings)).toBeCloseTo(spec.spanM / 2, 1);
           expect(ringAbsYRange(fus)[1]).toBeCloseTo(spec.lengthM / 2, -1);
@@ -188,8 +189,8 @@ describe("buildAirframe invariants (every template and table entry)", () => {
             expect(ringMaxAbsX(finRing)).toBeLessThan(ringMaxAbsX(wings));
           }
           const nacelles = rest;
-          expect(nacelles.length).toBe(spec.engines.count + 1 + finCount + dome);
-          for (const nac of nacelles.slice(0, spec.engines.count)) {
+          expect(nacelles.length).toBe(pods + 1 + finCount + dome);
+          for (const nac of nacelles.slice(0, pods)) {
             const [lo, hi] = ringAbsXRange(nac);
             expect(Math.abs(lo)).toBeLessThan(spec.spanM / 2);
             expect(Math.abs(hi)).toBeLessThan(spec.spanM / 2);
@@ -303,6 +304,26 @@ describe("buildAirframe shapes follow the configuration", () => {
     expect(hi).toBeGreaterThan(0);
     expect(lo).toBeGreaterThan(-FAMILY_TEMPLATES.narrowbody.spanM / 2);
     expect(lo).toBeLessThan(0);
+  });
+
+  it("a trijet draws two wing pods and one centerline tail pod", () => {
+    for (const k of ["DC10", "MD11"]) {
+      const spec = airframeFor(k)!;
+      expect(spec.engines.tailAux, k).toBe(1);
+      const { mesh, plan } = buildAirframe(spec);
+      const [port, stbd, aux] = plan.rings.slice(2, 5);
+      const cx = (ring: Float32Array): number => (ringAbsXRange(ring)[0] + ringAbsXRange(ring)[1]) / 2;
+      expect(cx(aux), `${k} aux pod on the centerline`).toBeCloseTo(0, 6);
+      expect(cx(port) + cx(stbd), `${k} wing pods mirrored`).toBeCloseTo(0, 6);
+      const [yLo, yHi] = ringAbsYRange(aux);
+      expect(yLo, `${k} aux pod inside the tail`).toBeGreaterThan(-spec.lengthM / 2);
+      expect(yHi, `${k} aux pod on the aft fuselage`).toBeLessThan(0);
+      const twin = structuredClone(spec);
+      delete twin.engines.tailAux;
+      const delta = mesh.indices.length / 3 - buildAirframe(twin).mesh.indices.length / 3;
+      expect(delta, `${k} aux pod drawn as one more nacelle`).toBe(40);
+      expect(mirrorSymmetric(mesh), `${k} mirror symmetry with a centerline pod`).toBe(true);
+    }
   });
 
   it("twin fins are a mirrored pair off the centerline", () => {

@@ -94,6 +94,22 @@ describe("airframe table entries", () => {
     expect(merged.engines).toEqual({ count: 4, mount: "wing" });
   });
 
+  it("the DC-10/MD-11 entries are wing twins plus a centerline tail aux", () => {
+    for (const k of ["DC10", "MD11"]) {
+      const merged = airframeFor(k)!;
+      expect(merged.engines, k).toEqual({ count: 2, mount: "wing", tailAux: 1 });
+      expect(merged.wing.mount, k).toBe("low");
+      expect(merged.tail.tTail, k).toBe(false);
+    }
+  });
+
+  it("RJ85 is a high-wing T-tail quad in wing pods, no tail aux", () => {
+    const merged = airframeFor("RJ85")!;
+    expect(merged.engines).toEqual({ count: 4, mount: "wing" });
+    expect(merged.wing.mount).toBe("high");
+    expect(merged.tail.tTail).toBe(true);
+  });
+
   it("deep merge: an entry inherits untouched nested objects from its template", () => {
     // B77W gives top-level dims + wing + fin — the empennage comes from the widebody template.
     const b77w = airframeFor("B77W")!;
@@ -139,6 +155,7 @@ describe("airframe table entries", () => {
   it("jetliner families resolve to a low wing through the merge", () => {
     for (const k of Object.keys(AIRFRAME_TABLE)) {
       if (!["narrowbody", "widebody", "regionaljet"].includes(AIRFRAME_TABLE[k]!.family)) continue;
+      if (k === "RJ85") continue; // the high-wing regional quad is the exception
       expect(airframeFor(k)!.wing.mount, k).toBe("low");
     }
   });
@@ -203,6 +220,22 @@ describe("validateAirframeSpec rejects broken specs", () => {
     s.engines.mount = "tail";
   }, "single pod on the paired tail mount");
   rejects((s) => {
+    s.family = "heli";
+    s.wing.spanM = 0;
+    s.rotor = { diameterM: s.spanM, count: 1 };
+    s.engines.tailAux = 1;
+  }, "tail aux on a rotorcraft");
+  rejects((s) => {
+    s.engines.count = 4;
+    s.engines.tailAux = 1;
+  }, "engine total above 4");
+  rejects((s) => {
+    s.engines.tailAux = -1;
+  }, "negative tail aux");
+  rejects((s) => {
+    s.engines.tailAux = 1.5;
+  }, "fractional tail aux");
+  rejects((s) => {
     s.rotor = { diameterM: 12, count: 1 };
   }, "rotor on a fixed-wing family");
   rejects((s) => {
@@ -242,6 +275,12 @@ describe("validateAirframeSpec rejects broken specs", () => {
     expect(validateAirframeSpec(s)).toBeNull();
   });
 
+  it("accepts a trijet: paired wing pods plus one centerline tail aux", () => {
+    const s = base();
+    s.engines = { count: 2, mount: "wing", tailAux: 1 };
+    expect(validateAirframeSpec(s)).toBeNull();
+  });
+
   it("accepts high/mid/low mounts and a twin fin", () => {
     for (const mount of ["high", "mid", "low"] as const) {
       const w = base();
@@ -261,8 +300,8 @@ describe("validateAirframeSpec rejects broken specs", () => {
 // (entry, alias, or family template). This list carries the names of the
 // not-yet-authored batches — GA piston, turboprop/bizjet, helicopters and
 // military — and each batch removes its part as it lands; the last batch
-// empties it. Jetliner exclusions: B703 (author-cap overflow), DC10, MD11
-// and RJ85 (mixed/quad tail mounting the generator cannot draw correctly).
+// empties it. Jetliner exclusion: B703 (author-cap overflow); DC10, MD11
+// and RJ85 landed with the S-duct tail-aux engine rule.
 export const MISSING_BY_DESIGN = new Set<string>([
   "A109", "A119", "A139", "A169", "A37", "A400",
   "A748", "AC90", "AN12", "AN24", "AN26", "AN28",
@@ -272,17 +311,17 @@ export const MISSING_BY_DESIGN = new Set<string>([
   "C150", "C17", "C182", "C206", "C210", "C25B",
   "C295", "C310", "C402", "C441", "C5", "C560",
   "C750", "CH47", "D228", "D328", "D55", "DA42",
-  "DC10", "DC3", "DH8B", "DH8C", "DO27", "DO28",
-  "E300", "E8", "EC20", "EC35", "EC45", "F15",
-  "F18S", "F22", "F35", "F406", "F5", "FA7X",
-  "GIV", "HAWK", "HUNT", "IL76", "K35E", "KC10",
-  "KC2", "KC46", "LJ35", "LYNX", "M20", "MD11",
-  "MI24", "MUSK", "NH90", "P1", "P180", "P3",
-  "P32T", "P68", "P8", "PA22", "PA24", "PA30",
-  "PA31", "PA44", "PA46", "PC12", "PC6T", "PC9",
-  "Q4", "R135", "RJ85", "RV9", "S61", "SB39",
-  "SF25", "SF34", "SGUP", "SONX", "SR22", "ST75",
-  "T38", "TOR fast", "TWEN", "U2", "UH1", "V22 fast",
+  "DC3", "DH8B", "DH8C", "DO27", "DO28", "E300",
+  "E8", "EC20", "EC35", "EC45", "F15", "F18S",
+  "F22", "F35", "F406", "F5", "FA7X", "GIV",
+  "HAWK", "HUNT", "IL76", "K35E", "KC10", "KC2",
+  "KC46", "LJ35", "LYNX", "M20", "MI24", "MUSK",
+  "NH90", "P1", "P180", "P3", "P32T", "P68",
+  "P8", "PA22", "PA24", "PA30", "PA31", "PA44",
+  "PA46", "PC12", "PC6T", "PC9", "Q4", "R135",
+  "RV9", "S61", "SB39", "SF25", "SF34", "SGUP",
+  "SONX", "SR22", "ST75", "T38", "TOR fast", "TWEN",
+  "U2", "UH1", "V22 fast",
 ]);
 
 const packNames = (): string[] => {
