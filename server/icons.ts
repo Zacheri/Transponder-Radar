@@ -1,23 +1,10 @@
 import type { AirKind } from "../shared/craft.js";
 import { KIND_FALLBACK_ICON } from "../shared/craft.js";
+import { AIRFRAME_FAMILIES, type AirframeFamily } from "../shared/airframes.js";
 import { CIVIL_RULES, MILITARY_RULES } from "./icon-tables.js";
 
-export const AIR_FAMILY_ICONS = [
-  "narrowbody",
-  "widebody",
-  "turboprop",
-  "bizjet",
-  "bizheli",
-  "piston",
-  "heli",
-  "fighter",
-  "attack",
-  "transport",
-  "tanker_air",
-  "isr",
-  "milheli",
-] as const;
-export type AirFamilyIcon = (typeof AIR_FAMILY_ICONS)[number];
+export const AIR_FAMILY_ICONS = AIRFRAME_FAMILIES;
+export type AirFamilyIcon = AirframeFamily;
 
 export interface ResolveAirIconArgs {
   kind: AirKind; // typed to the air union — sea kinds cannot be passed

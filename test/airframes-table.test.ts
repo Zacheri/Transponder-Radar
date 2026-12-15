@@ -1,0 +1,181 @@
+// The parametric airframe table: family templates and per-type entries must
+// every one resolve through airframeFor to a spec that passes the shared
+// validator (positive lengths, sane angles, rotor ⟺ heli family, empennage
+// inside the airframe). The generator (test/airframes-gen.test.ts) trusts
+// this gate — nothing downstream may see a broken spec.
+import { describe, expect, it } from "vitest";
+import {
+  AIRFRAME_FAMILIES,
+  AIRFRAME_TABLE,
+  FAMILY_TEMPLATES,
+  airframeFor,
+  validateAirframeSpec,
+  type AirframeSpec,
+} from "../shared/airframes.js";
+import { AIR_FAMILY_ICONS } from "../server/icons.js";
+
+const HELI_FAMILIES = new Set(["bizheli", "heli", "milheli"]);
+
+const specs = (): Array<[string, AirframeSpec]> => [
+  ...AIRFRAME_FAMILIES.map((f) => [f, FAMILY_TEMPLATES[f]] as [string, AirframeSpec]),
+  ...Object.keys(AIRFRAME_TABLE).map(
+    (k) => [k, airframeFor(k)!] as [string, AirframeSpec],
+  ),
+];
+
+describe("airframe family registry", () => {
+  it("the 13 families live in shared and server re-exports them value-identically", () => {
+    expect(AIRFRAME_FAMILIES).toHaveLength(13);
+    expect([...AIR_FAMILY_ICONS]).toEqual([...AIRFRAME_FAMILIES]);
+  });
+
+  it("every family template exists, names its family, and validates", () => {
+    for (const family of AIRFRAME_FAMILIES) {
+      const tpl = FAMILY_TEMPLATES[family];
+      expect(tpl, `template for ${family}`).toBeDefined();
+      expect(tpl.family).toBe(family);
+      expect(validateAirframeSpec(tpl), `template ${family}`).toBeNull();
+    }
+  });
+
+  it("airframeResolves a family name to its template (defensive copy)", () => {
+    for (const family of AIRFRAME_FAMILIES) {
+      const got = airframeFor(family)!;
+      expect(got).toEqual(FAMILY_TEMPLATES[family]);
+      expect(got).not.toBe(FAMILY_TEMPLATES[family]);
+      expect(got.wing).not.toBe(FAMILY_TEMPLATES[family].wing);
+    }
+  });
+
+  it("airframeFor resolves unknown names to null", () => {
+    expect(airframeFor("NOPE")).toBeNull();
+    expect(airframeFor("")).toBeNull();
+    expect(airframeFor("b738")).toBeNull(); // keys are exact designators
+    expect(airframeFor("pw:B737")).toBeNull(); // pack prefixes are stripped upstream
+  });
+});
+
+describe("airframe table entries", () => {
+  it("seeds at least 24 types, none shadowing a family name", () => {
+    const keys = Object.keys(AIRFRAME_TABLE);
+    expect(keys.length).toBeGreaterThanOrEqual(24);
+    for (const key of keys) {
+      expect(key).toMatch(/^[A-Z][A-Z0-9_]*$/);
+      expect((AIRFRAME_FAMILIES as readonly string[]).includes(key), `${key} shadows a family`).toBe(false);
+    }
+  });
+
+  it("every entry resolves and validates", () => {
+    for (const key of Object.keys(AIRFRAME_TABLE)) {
+      const entry = AIRFRAME_TABLE[key]!;
+      expect((AIRFRAME_FAMILIES as readonly string[]).includes(entry.family), `${key} family`).toBe(true);
+      expect(entry.note.length, `${key} note`).toBeGreaterThan(5);
+      const merged = airframeFor(key);
+      expect(merged, `airframeFor(${key})`).not.toBeNull();
+      expect(validateAirframeSpec(merged!), `${key} merged spec`).toBeNull();
+    }
+  });
+
+  it("C172 entry pins its published wingspan into the merged spec", () => {
+    const merged = airframeFor("C172")!;
+    expect(AIRFRAME_TABLE.C172!.spanM).toBe(11.0); // Cessna 172S: 36 ft 1 in
+    expect(merged.spanM).toBe(11.0);
+    expect(merged.wing.spanM).toBe(11.0);
+    expect(merged.lengthM).toBeCloseTo(8.28, 2);
+    expect(merged.engines).toEqual({ count: 1, mount: "wing" });
+  });
+
+  it("B744 transports the 747-400 upper-deck height", () => {
+    const merged = airframeFor("B744")!;
+    expect(merged.family).toBe("transport");
+    expect(merged.heightM).toBe(19.4);
+    expect(merged.engines).toEqual({ count: 4, mount: "wing" });
+  });
+
+  it("deep merge: an entry inherits untouched nested objects from its template", () => {
+    // B77W gives top-level dims + wing + fin — the empennage comes from the widebody template.
+    const b77w = airframeFor("B77W")!;
+    expect(b77w.lengthM).toBe(73.9);
+    expect(b77w.tail).toEqual(FAMILY_TEMPLATES.widebody.tail);
+    expect(b77w.wing.spanM).toBe(b77w.spanM);
+    // E3TF overrides the fin (the rotodome drum) and inherits the isr empennage.
+    const e3 = airframeFor("E3TF")!;
+    expect(e3.fin.chordM).toBe(9.15);
+    expect(e3.fin).not.toEqual(FAMILY_TEMPLATES.isr.fin);
+    expect(e3.tail).toEqual(FAMILY_TEMPLATES.isr.tail);
+  });
+
+  it("returned specs are defensive copies, not live table objects", () => {
+    const merged = airframeFor("B738")!;
+    merged.spanM = 1;
+    merged.wing.dihedralDeg = 99;
+    expect(airframeFor("B738")!.spanM).toBeCloseTo(35.8, 1);
+    expect(validateAirframeSpec(airframeFor("B738")!)).toBeNull();
+  });
+
+  it("rotor is present exactly on the heli families", () => {
+    for (const [name, spec] of specs()) {
+      const heli = HELI_FAMILIES.has(spec.family);
+      expect(heli, `${name} family vs rotor`).toBe(spec.rotor !== undefined);
+      if (heli) {
+        expect(spec.rotor!.diameterM).toBeGreaterThan(0);
+        expect(spec.rotor!.count).toBeGreaterThanOrEqual(1);
+        expect(spec.wing.spanM, `${name} rotorcraft carries no wing span`).toBe(0);
+      }
+    }
+  });
+
+  it("every merged spec keeps its span, engine and rotor self-consistent", () => {
+    for (const [name, spec] of specs()) {
+      if (spec.rotor) expect(spec.spanM, `${name} span = rotor diameter`).toBe(spec.rotor.diameterM);
+      else expect(spec.wing.spanM, `${name} wing span = span`).toBe(spec.spanM);
+      if (spec.engines.count === 1) {
+        expect(["wing", "fuselage"], `${name} single-pod mount`).toContain(spec.engines.mount);
+      }
+    }
+  });
+});
+
+describe("validateAirframeSpec rejects broken specs", () => {
+  const base = (): AirframeSpec => structuredClone(FAMILY_TEMPLATES.narrowbody);
+
+  const rejects = (mutate: (s: AirframeSpec) => void, label: string) => {
+    it(label, () => {
+      const s = base();
+      mutate(s);
+      expect(validateAirframeSpec(s)).not.toBeNull();
+    });
+  };
+
+  rejects((s) => {
+    s.spanM = Number.NaN;
+  }, "non-finite length");
+  rejects((s) => {
+    s.lengthM = 0;
+  }, "zero length");
+  rejects((s) => {
+    s.heightM = -1;
+  }, "negative height");
+  rejects((s) => {
+    s.engines.count = 3;
+    s.engines.mount = "tail";
+  }, "odd pod count off the centerline");
+  rejects((s) => {
+    s.engines.count = 1;
+    s.engines.mount = "tail";
+  }, "single pod on the paired tail mount");
+  rejects((s) => {
+    s.rotor = { diameterM: 12, count: 1 };
+  }, "rotor on a fixed-wing family");
+  rejects((s) => {
+    s.wing.spanM = 0;
+  }, "fixed-wing spec without a wing");
+  rejects((s) => {
+    s.tail.sweepDeg = 45;
+    s.tail.chordM = 8;
+    s.tail.posAft = 0.95;
+  }, "empennage sweeping past the tail tip");
+  rejects((s) => {
+    s.wing.sweepDeg = 95;
+  }, "sweep angle outside the plausible range");
+});

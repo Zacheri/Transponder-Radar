@@ -1,0 +1,267 @@
+// The JS reference generator: mesh and plan-view rings from one spec.
+// Pins the shared contract with the planned WASM port — coordinate frame
+// (nose +y, up +z, meters, origin at fuselage mid-length), mirror symmetry,
+// triangle budget, and the fixed plan part order task 5 fills
+// (wings, fuselage, nacelles, tail, fin, mast, disc).
+import { describe, expect, it } from "vitest";
+import {
+  AIRFRAME_FAMILIES,
+  AIRFRAME_TABLE,
+  FAMILY_TEMPLATES,
+  airframeFor,
+  isHeliFamily,
+  type AirframeSpec,
+} from "../shared/airframes.js";
+import { buildAirframe, type AirframeMesh, type AirframePlan } from "../shared/airframes-gen.js";
+
+const SPECS: Array<[string, AirframeSpec]> = [
+  ...AIRFRAME_FAMILIES.map((f) => [f, FAMILY_TEMPLATES[f]] as [string, AirframeSpec]),
+  ...Object.keys(AIRFRAME_TABLE).map((k) => [k, airframeFor(k)!] as [string, AirframeSpec]),
+];
+
+const deepFreeze = <T>(v: T): T => {
+  if (v && typeof v === "object") Object.values(v).forEach(deepFreeze);
+  return Object.freeze(v);
+};
+
+const ringMaxAbsX = (ring: Float32Array): number => {
+  let m = 0;
+  for (let i = 0; i < ring.length; i += 2) m = Math.max(m, Math.abs(ring[i]));
+  return m;
+};
+
+const ringAbsXRange = (ring: Float32Array): [number, number] => {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < ring.length; i += 2) {
+    lo = Math.min(lo, ring[i]);
+    hi = Math.max(hi, ring[i]);
+  }
+  return [lo, hi];
+};
+
+const ringAbsYRange = (ring: Float32Array): [number, number] => {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 1; i < ring.length; i += 2) {
+    lo = Math.min(lo, ring[i]);
+    hi = Math.max(hi, ring[i]);
+  }
+  return [lo, hi];
+};
+
+const forEachVertex = (mesh: AirframeMesh, fn: (x: number, y: number, z: number) => void): void => {
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    fn(mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]);
+  }
+};
+
+const forEachRing = (plan: AirframePlan, fn: (ring: Float32Array) => void): void => {
+  for (const ring of plan.rings) fn(ring);
+};
+
+const mirrorSymmetric = (mesh: AirframeMesh): boolean => {
+  const n = mesh.positions.length / 3;
+  for (let i = 0; i < n; i++) {
+    const x = mesh.positions[i * 3];
+    const y = mesh.positions[i * 3 + 1];
+    const z = mesh.positions[i * 3 + 2];
+    let found = false;
+    for (let j = 0; j < n; j++) {
+      if (
+        Math.abs(mesh.positions[j * 3] + x) < 1e-6 &&
+        Math.abs(mesh.positions[j * 3 + 1] - y) < 1e-6 &&
+        Math.abs(mesh.positions[j * 3 + 2] - z) < 1e-6
+      ) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+};
+
+describe("buildAirframe invariants (every template and table entry)", () => {
+  it("covers every family template and every table entry", () => {
+    expect(SPECS.length).toBe(AIRFRAME_FAMILIES.length + Object.keys(AIRFRAME_TABLE).length);
+  });
+
+  for (const [name, spec] of SPECS) {
+    describe(name, () => {
+      const { mesh, plan } = buildAirframe(spec);
+      const heli = isHeliFamily(spec.family);
+
+      it("emits whole triangles with matching normals and u16-safe indices", () => {
+        expect(mesh.indices.length % 3).toBe(0);
+        expect(mesh.normals.length).toBe(mesh.positions.length);
+        const triCount = mesh.indices.length / 3;
+        expect(triCount).toBeGreaterThanOrEqual(150);
+        expect(triCount).toBeLessThanOrEqual(400);
+        let maxIndex = 0;
+        for (const idx of mesh.indices) maxIndex = Math.max(maxIndex, idx);
+        expect(maxIndex).toBe(mesh.positions.length / 3 - 1);
+        for (let i = 0; i < mesh.normals.length; i += 3) {
+          const len = Math.hypot(mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+          expect(len, "unit normal").toBeCloseTo(1, 4);
+        }
+      });
+
+      it("keeps every vertex finite and inside the envelope", () => {
+        const r = (Math.max(spec.spanM, spec.lengthM) / 2) * 1.02;
+        forEachVertex(mesh, (x, y, z) => {
+          expect([x, y, z].every(Number.isFinite)).toBe(true);
+          expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThanOrEqual(r);
+          expect(Math.abs(z)).toBeLessThanOrEqual(spec.heightM * 1.02);
+        });
+      });
+
+      it("is mirror-symmetric about x", () => {
+        expect(mirrorSymmetric(mesh)).toBe(true);
+      });
+
+      it("has the nose at +y and the tail at -y", () => {
+        let yLo = Infinity;
+        let yHi = -Infinity;
+        forEachVertex(mesh, (_x, y) => {
+          yLo = Math.min(yLo, y);
+          yHi = Math.max(yHi, y);
+        });
+        expect(yHi).toBeGreaterThan(0);
+        expect(yHi).toBeCloseTo(spec.lengthM / 2, -1);
+        expect(yLo).toBeCloseTo(-spec.lengthM / 2, -1);
+      });
+
+      it("agrees between mesh and plan on the span", () => {
+        let meshX = 0;
+        forEachVertex(mesh, (x) => (meshX = Math.max(meshX, Math.abs(x))));
+        let planX = 0;
+        forEachRing(plan, (ring) => (planX = Math.max(planX, ringMaxAbsX(ring))));
+        expect(planX).toBeGreaterThan(0);
+        expect(Math.abs(meshX - planX)).toBeLessThanOrEqual(0.02 * spec.spanM);
+      });
+
+      it("emits closed rings", () => {
+        expect(plan.rings.length).toBeGreaterThan(0);
+        forEachRing(plan, (ring) => {
+          expect(ring.length % 2).toBe(0);
+          expect(ring.length).toBeGreaterThanOrEqual(8);
+          expect([ring[0], ring[1]]).toEqual([ring[ring.length - 2], ring[ring.length - 1]]);
+        });
+      });
+
+      if (heli) {
+        it("rotorcraft part order: fuselage, fin, mast, disc", () => {
+          expect(plan.rings.length).toBe(4);
+          const [fus, finR, mast, disc] = plan.rings;
+          expect(ringAbsYRange(fus)[1]).toBeCloseTo(spec.lengthM / 2, -1); // fuselage carries the nose
+          expect(ringMaxAbsX(finR)).toBeLessThan(ringMaxAbsX(fus)); // fin is the thin one
+          expect(ringMaxAbsX(mast)).toBeLessThan(ringMaxAbsX(fus)); // mast sits under the disc
+          const d = spec.rotor!.diameterM;
+          expect(ringMaxAbsX(disc)).toBeCloseTo(d / 2, 1);
+        });
+
+        it("disc plan ring is a full circle at the rotor radius", () => {
+          const disc = plan.rings[plan.rings.length - 1];
+          const d = spec.rotor!.diameterM;
+          let cy = 0;
+          const n = (disc.length - 2) / 2;
+          for (let i = 1; i < disc.length - 2; i += 2) cy += disc[i];
+          cy /= n;
+          for (let i = 0; i < disc.length - 2; i += 2) {
+            expect(Math.hypot(disc[i], disc[i + 1] - cy)).toBeCloseTo(d / 2, 1);
+          }
+        });
+      } else {
+        it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin", () => {
+          expect(plan.rings.length).toBe(4 + spec.engines.count);
+          const [wings, fus, ...rest] = plan.rings;
+          expect(ringMaxAbsX(wings)).toBeCloseTo(spec.spanM / 2, 1);
+          expect(ringAbsYRange(fus)[1]).toBeCloseTo(spec.lengthM / 2, -1);
+          expect(ringAbsYRange(fus)[0]).toBeCloseTo(-spec.lengthM / 2, -1);
+          expect(ringMaxAbsX(wings)).toBeGreaterThan(ringMaxAbsX(fus));
+          const tailRing = plan.rings[plan.rings.length - 2];
+          const finRing = plan.rings[plan.rings.length - 1];
+          expect(ringMaxAbsX(finRing)).toBeLessThan(ringMaxAbsX(wings));
+          const nacelles = rest;
+          expect(nacelles.length).toBe(spec.engines.count + 2);
+          for (const nac of nacelles.slice(0, spec.engines.count)) {
+            const [lo, hi] = ringAbsXRange(nac);
+            expect(Math.abs(lo)).toBeLessThan(spec.spanM / 2);
+            expect(Math.abs(hi)).toBeLessThan(spec.spanM / 2);
+          }
+          expect(ringMaxAbsX(tailRing)).toBeCloseTo(spec.tail.spanM / 2, 5);
+        });
+      }
+    });
+  }
+
+  it("never mutates the spec (deep-frozen inputs)", () => {
+    for (const [, spec] of SPECS) {
+      deepFreeze(structuredClone(spec));
+      expect(() => buildAirframe(deepFreeze(structuredClone(spec)))).not.toThrow();
+    }
+  });
+});
+
+describe("buildAirframe shapes follow the configuration", () => {
+  it("rotor diameter reaches the widest plan point on rotorcraft", () => {
+    const { plan } = buildAirframe(FAMILY_TEMPLATES.milheli);
+    let max = 0;
+    forEachRing(plan, (ring) => (max = Math.max(max, ringMaxAbsX(ring))));
+    expect(max).toBeCloseTo(FAMILY_TEMPLATES.milheli.rotor!.diameterM / 2, 1);
+  });
+
+  it("the E-3 rotodome reads as a fin with wide chord", () => {
+    const e3 = airframeFor("E3TF")!;
+    const { plan } = buildAirframe(e3);
+    const finRing = plan.rings[plan.rings.length - 1];
+    const [lo, hi] = ringAbsYRange(finRing);
+    expect(hi - lo).toBeGreaterThan(8);
+  });
+
+  it("a T-tail lifts the tailplane onto the fin top", () => {
+    const crj = airframeFor("CRJ9")!;
+    expect(crj.tail.tTail).toBe(true);
+    const { mesh } = buildAirframe(crj);
+    let maxZ = 0;
+    const tipZs: number[] = [];
+    forEachVertex(mesh, (x, _y, z) => {
+      maxZ = Math.max(maxZ, z);
+      if (Math.abs(Math.abs(x) - crj.tail.spanM / 2) < 1e-3) tipZs.push(z);
+    });
+    expect(tipZs.length).toBeGreaterThan(0);
+    for (const z of tipZs) expect(z).toBeGreaterThan(maxZ * 0.85);
+  });
+
+  it("a conventional tailplane stays low on the fuselage", () => {
+    const b738 = FAMILY_TEMPLATES.narrowbody;
+    const { mesh } = buildAirframe(b738);
+    let maxZ = 0;
+    const tipZs: number[] = [];
+    forEachVertex(mesh, (x, _y, z) => {
+      maxZ = Math.max(maxZ, z);
+      if (Math.abs(Math.abs(x) - b738.tail.spanM / 2) < 1e-3) tipZs.push(z);
+    });
+    expect(tipZs.length).toBeGreaterThan(0);
+    for (const z of tipZs) expect(z).toBeLessThan(maxZ * 0.6);
+  });
+
+  it("tail-mounted nacelles sit aft of the wing", () => {
+    const a10 = airframeFor("A10")!;
+    const { plan } = buildAirframe(a10);
+    const nac = plan.rings[2];
+    expect(ringAbsYRange(nac)[1]).toBeLessThan(0);
+  });
+
+  it("wing-engine nacelles sit inside the semispan, port and starboard", () => {
+    const { plan } = buildAirframe(FAMILY_TEMPLATES.narrowbody);
+    const nacelles = [plan.rings[2], plan.rings[3]];
+    const hi = Math.max(...nacelles.map((n) => ringAbsXRange(n)[1]));
+    const lo = Math.min(...nacelles.map((n) => ringAbsXRange(n)[0]));
+    expect(hi).toBeLessThan(FAMILY_TEMPLATES.narrowbody.spanM / 2);
+    expect(hi).toBeGreaterThan(0);
+    expect(lo).toBeGreaterThan(-FAMILY_TEMPLATES.narrowbody.spanM / 2);
+    expect(lo).toBeLessThan(0);
+  });
+});
