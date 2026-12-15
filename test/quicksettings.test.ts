@@ -155,6 +155,8 @@ function setup(
     ...(mapDisplay.hint === undefined ? {} : { satelliteDateHint: mapDisplay.hint }),
     blendInitial: mapDisplay.blend ?? 100,
     motionOn,
+    iconScaleInitial: 100,
+    onIconScale: vi.fn(),
     air3dOn: air3d.on ?? true,
     air3dExag: air3d.exag ?? "auto",
     globeInitial: air3d.globe ?? true,

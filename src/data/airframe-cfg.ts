@@ -1,0 +1,41 @@
+import type { StorageLike } from "./icon-colors.js";
+
+// Icon-size setting (flat map icon scale, percent). Motion-cfg posture: own
+// try/catch, a throwing or unreadable storage yields the default; save always
+// writes (no removeItem-on-default). A stored value outside the bounds or
+// off the 5-step grid is corrupt: it defaults rather than clamps.
+
+const KEY = "radar.iconScale";
+
+export const ICON_SCALE_MIN = 50;
+export const ICON_SCALE_MAX = 200;
+export const ICON_SCALE_STEP = 5;
+const DEFAULT_SCALE = 100;
+
+const resolve = (storage?: StorageLike): StorageLike => storage ?? globalThis.localStorage;
+
+function sanitize(v: number): number {
+  if (!Number.isFinite(v) || v < ICON_SCALE_MIN || v > ICON_SCALE_MAX) return DEFAULT_SCALE;
+  return Math.round(v / ICON_SCALE_STEP) * ICON_SCALE_STEP;
+}
+
+/** `radar.iconScale`: 50–200, step 5; corrupt or out-of-range → 100. */
+export function loadIconScale(storage?: StorageLike): number {
+  try {
+    const raw = resolve(storage).getItem(KEY);
+    if (raw === null) return DEFAULT_SCALE;
+    const text = raw.trim();
+    if (text === "") return DEFAULT_SCALE;
+    return sanitize(Number(text));
+  } catch {
+    return DEFAULT_SCALE;
+  }
+}
+
+export function saveIconScale(v: number, storage?: StorageLike): void {
+  try {
+    resolve(storage).setItem(KEY, String(sanitize(v)));
+  } catch {
+    // storage unavailable
+  }
+}

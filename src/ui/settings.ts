@@ -12,6 +12,7 @@ import {
   type SatelliteDateHint,
 } from "../data/basemap-cfg.js";
 import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
+import { ICON_SCALE_MAX, ICON_SCALE_MIN, ICON_SCALE_STEP } from "../data/airframe-cfg.js";
 import {
   AUTO_CREATE_MAX,
   AUTO_CREATE_MIN,
@@ -55,6 +56,9 @@ export const DATE_LABEL_NO_DATA_HINT =
 export const DATE_LABEL_TODAY = "Satellite date (fills in through the day)";
 export const DATE_LABEL_TODAY_HINT =
   "Today's imagery grows as satellite passes arrive — use Update imagery to fetch the newest slices.";
+// Aircraft icon-size row (exported: the quick settings menu renders the same
+// label and must never drift).
+export const ICON_SCALE_LABEL = "Icon size";
 
 // Exported for the quick settings menu (same options, same order).
 export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
@@ -219,6 +223,10 @@ export function createSettings(
     clearHome: () => void;
     motionOn: boolean;
     setMotion: (on: boolean) => void;
+    // Icon size (50–200 %): boot value + change sink (main owns persistence
+    // and the setLayoutProperty; the row only edits).
+    iconScaleInitial: number;
+    setIconScale: (v: number) => void;
     // 3D altitude view (wave 15 §C): boot values + change sinks (main owns
     // persistence and the apply glue). Exaggeration is "auto" (zoom-driven)
     // or a manual 1–20. globeInitial seeds the mercator-disabled posture;
@@ -568,6 +576,30 @@ export function createSettings(
   motionLabel.append(motionInput, motionText);
   motionRow.appendChild(motionLabel);
 
+  // Icon size (blend-row pattern): the slider's own min/max/step keep every
+  // emitted value legal; the mirror in the quick-menu applier just re-syncs.
+  const iconScaleRow = document.createElement("div");
+  iconScaleRow.className = "settings-row";
+  const iconScaleLabel = document.createElement("label");
+  iconScaleLabel.textContent = ICON_SCALE_LABEL;
+  const iconScaleInput = document.createElement("input");
+  iconScaleInput.type = "range";
+  iconScaleInput.min = String(ICON_SCALE_MIN);
+  iconScaleInput.max = String(ICON_SCALE_MAX);
+  iconScaleInput.step = String(ICON_SCALE_STEP);
+  iconScaleInput.value = String(opts.iconScaleInitial);
+  iconScaleInput.setAttribute("aria-label", ICON_SCALE_LABEL);
+  const iconScaleVal = document.createElement("span");
+  iconScaleVal.className = "settings-value";
+  iconScaleVal.textContent = `${iconScaleInput.value} %`;
+  iconScaleInput.addEventListener("input", () => {
+    const n = Number(iconScaleInput.value);
+    if (!Number.isFinite(n)) return;
+    iconScaleVal.textContent = `${n} %`;
+    opts.setIconScale(n);
+  });
+  iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
+
   // 3D altitude view (wave 15 §C): globe-only (R3) — every row here goes
   // disabled with the honest hint while mercator, and the exaggeration pair
   // additionally while 3D is off. The 3D checkbox keeps the stored wish as
@@ -650,7 +682,7 @@ export function createSettings(
     disable(exagInput, exagRow, off || exagAutoCb.checked);
   }
 
-  displayGroup.append(displayTitle, motionRow, air3dRow, exagAutoRow, exagRow);
+  displayGroup.append(displayTitle, motionRow, iconScaleRow, air3dRow, exagAutoRow, exagRow);
   syncAir3dRows();
 
   // Map display (spec 2026-11-30 §C): basemap select (the drawer's only
@@ -1395,6 +1427,10 @@ export function createSettings(
       }
     }
     if (patch.motion !== undefined) motionInput.checked = patch.motion;
+    if (patch.iconScale !== undefined) {
+      iconScaleInput.value = String(patch.iconScale);
+      iconScaleVal.textContent = `${patch.iconScale} %`;
+    }
     if (patch.globe !== undefined) globeOn = patch.globe;
     syncAir3dRows();
   });

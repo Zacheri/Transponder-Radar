@@ -215,6 +215,8 @@ function setup(
     clearHome: vi.fn(),
     motionOn,
     setMotion: vi.fn(),
+    iconScaleInitial: 100,
+    setIconScale: vi.fn(),
     onArmRegion: vi.fn(),
     removeRegion: vi.fn(),
     zonesInitial,

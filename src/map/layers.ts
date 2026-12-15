@@ -8,7 +8,14 @@ export const CRAFT_SOURCE_ID = "craft";
 // (used by the Carto raster style) and OpenFreeMap (the vector fallback).
 export const CRAFT_TEXT_FONT = ["Noto Sans Regular"] as const;
 
-export function craftLayerDefs(filter: any): LayerSpecification[] {
+/** The craft-icons size curve (0.5@z0 → 1.1@z9) scaled by a percent. 100
+ * returns the bare curve, so the default style is untouched. */
+export function iconSizeExpr(scale: number): unknown[] {
+  const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
+  return scale === 100 ? curve : ["*", scale / 100, curve];
+}
+
+export function craftLayerDefs(filter: any, scale = 100): LayerSpecification[] {
   const common = { source: CRAFT_SOURCE_ID, filter, type: "symbol" as const };
   return [
     {
@@ -16,7 +23,7 @@ export function craftLayerDefs(filter: any): LayerSpecification[] {
       id: "craft-icons",
       layout: {
         "icon-image": ["get", "icon"],
-        "icon-size": ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1],
+        "icon-size": iconSizeExpr(scale) as any,
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
         "icon-rotate": ["get", "heading"],
@@ -83,9 +90,9 @@ export function setCraftData(map: maplibregl.Map, data: FeatureCollection): void
   src?.setData(data as any);
 }
 
-export function addCraftLayers(map: maplibregl.Map, filter: any): void {
+export function addCraftLayers(map: maplibregl.Map, filter: any, scale = 100): void {
   if (map.getLayer("craft-icons")) return;
-  for (const layer of craftLayerDefs(filter)) map.addLayer(layer);
+  for (const layer of craftLayerDefs(filter, scale)) map.addLayer(layer);
 }
 
 // Playback mode: labels stay visible but skip collision (dense frames).

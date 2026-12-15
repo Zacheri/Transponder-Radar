@@ -1,7 +1,7 @@
 import { createMap } from "./map/map.js";
 import { createKindIconRegistrar } from "./map/icons.js";
 import { createPackIconLoader } from "./map/pack-icons.js";
-import { addCraftSource, addCraftLayers, setCraftData, setPlaybackMode } from "./map/layers.js";
+import { addCraftSource, addCraftLayers, iconSizeExpr, setCraftData, setPlaybackMode } from "./map/layers.js";
 import {
   addTrackLayers,
   setTrailData,
@@ -64,6 +64,7 @@ import { createSatRecheck } from "./data/sat-recheck.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
+import { loadIconScale, saveIconScale } from "./data/airframe-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -155,6 +156,10 @@ let filters: { setCounts(c: Map<CraftKind, number>): void } | null = null;
 // drawer owns the row, main owns the flag, persistence and the repaint tick.
 let motionOn = loadMotion(localStorage);
 let stopMotion: (() => void) | null = null;
+// Icon size (percent, radar.iconScale): boot-restored like radar.motion. The
+// flat craft-icons layer is built with it (style build below) and live
+// changes ride setLayoutProperty.
+let iconScale = loadIconScale(localStorage);
 // 3D altitude view (wave 15): boot-restored like radar.motion (default off),
 // exaggeration "auto" or a manual 1–20. Main owns persistence and the apply
 // glue (air3d-wiring); the Display rows only edit. Globe-only (R3): on
@@ -280,6 +285,14 @@ const changeMotion = (on: boolean): void => {
   refreshRun.flush();
   mirrorMapRows({ motion: on });
 };
+const changeIconScale = (v: number): void => {
+  iconScale = v;
+  saveIconScale(v, localStorage);
+  // The layer may be mid-rebuild (style event); setupStyleLayers re-applies
+  // the current state when it lands, so a skip here is never a lost change.
+  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(v));
+  mirrorMapRows({ iconScale: v });
+};
 const changeAir3d = (on: boolean): void => {
   saveAir3dEnabled(on, localStorage);
   applyAir3d(on);
@@ -346,6 +359,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   clearHome: () => socket?.sendSettingsUpdate({ homeRegion: null }),
   motionOn,
   setMotion: changeMotion,
+  iconScaleInitial: iconScale,
+  setIconScale: changeIconScale,
   air3dOn,
   setAir3d: changeAir3d,
   air3dExag,
@@ -408,6 +423,8 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   satelliteDateHint: boot.satelliteDateHint,
   blendInitial: satelliteBlend,
   motionOn,
+  iconScaleInitial: iconScale,
+  onIconScale: changeIconScale,
   air3dOn,
   air3dExag,
   globeInitial: isGlobeProjection(),
@@ -1038,7 +1055,7 @@ document.addEventListener("visibilitychange", () => {
 // socket connects so no style event can race past it.
 function setupStyleLayers(): void {
   addCraftSource(map);
-  addCraftLayers(map, buildIconFilter(visible));
+  addCraftLayers(map, buildIconFilter(visible), iconScale);
   addTrackLayers(map);
   addHotzoneLayer(map);
   addAisTileLayers(map); // after hotzone: lands above it, below craft-icons

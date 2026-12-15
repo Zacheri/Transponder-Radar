@@ -1,5 +1,25 @@
 import { describe, it, expect } from "vitest";
-import { CRAFT_SOURCE_ID, craftLayerDefs } from "../src/map/layers.js";
+import { CRAFT_SOURCE_ID, craftLayerDefs, iconSizeExpr } from "../src/map/layers.js";
+
+const SIZE_CURVE = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
+
+describe("iconSizeExpr", () => {
+  it("returns the bare curve at 100 % (the default style stays byte-identical)", () => {
+    expect(iconSizeExpr(100)).toEqual(SIZE_CURVE);
+  });
+
+  it("multiplies the curve by the percent otherwise", () => {
+    expect(iconSizeExpr(150)).toEqual(["*", 1.5, SIZE_CURVE]);
+    expect(iconSizeExpr(50)).toEqual(["*", 0.5, SIZE_CURVE]);
+  });
+
+  it("craft-icons carries the bare curve by default and the wrap when scaled", () => {
+    const at = (defs: ReturnType<typeof craftLayerDefs>) =>
+      (defs.find((l) => l.id === "craft-icons")!.layout as Record<string, unknown>)["icon-size"];
+    expect(at(craftLayerDefs(["all"]))).toEqual(iconSizeExpr(100));
+    expect(at(craftLayerDefs(["all"], 150))).toEqual(iconSizeExpr(150));
+  });
+});
 
 describe("craftLayerDefs", () => {
   it("defines the three symbol layers on the craft source", () => {

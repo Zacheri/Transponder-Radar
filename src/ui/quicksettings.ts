@@ -1,4 +1,5 @@
 import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
+import { ICON_SCALE_MAX, ICON_SCALE_MIN, ICON_SCALE_STEP } from "../data/airframe-cfg.js";
 import {
   clampSatelliteBlend,
   isBasemapChoice,
@@ -22,6 +23,7 @@ import {
   DATE_LABEL_SWITCHED_HINT,
   DATE_LABEL_TODAY,
   DATE_LABEL_TODAY_HINT,
+  ICON_SCALE_LABEL,
 } from "./settings.js";
 
 // Quick settings menu: a compact dropdown of the Settings Map-tab
@@ -39,6 +41,7 @@ export interface QuickSettingsPatch {
   air3d?: boolean;
   air3dExag?: "auto" | number;
   motion?: boolean;
+  iconScale?: number;
   globe?: boolean;
 }
 
@@ -58,6 +61,8 @@ export interface QuickSettingsOpts {
   satelliteDateHint?: SatelliteDateHint;
   blendInitial: number; // 0–100
   motionOn: boolean;
+  iconScaleInitial: number; // 50–200
+  onIconScale: (v: number) => void;
   air3dOn: boolean;
   air3dExag: "auto" | number;
   globeInitial: boolean;
@@ -450,7 +455,30 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   motionLabel.append(motionInput, motionText);
   motionRow.appendChild(motionLabel);
 
-  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, motionRow);
+  // -- Icon size (mirrors the settings Display row).
+  const iconScaleRow = document.createElement("div");
+  iconScaleRow.className = "settings-row";
+  const iconScaleLabel = document.createElement("label");
+  iconScaleLabel.textContent = ICON_SCALE_LABEL;
+  const iconScaleInput = document.createElement("input");
+  iconScaleInput.type = "range";
+  iconScaleInput.min = String(ICON_SCALE_MIN);
+  iconScaleInput.max = String(ICON_SCALE_MAX);
+  iconScaleInput.step = String(ICON_SCALE_STEP);
+  iconScaleInput.value = String(opts.iconScaleInitial);
+  iconScaleInput.setAttribute("aria-label", ICON_SCALE_LABEL);
+  const iconScaleVal = document.createElement("span");
+  iconScaleVal.className = "settings-value";
+  iconScaleVal.textContent = `${iconScaleInput.value} %`;
+  iconScaleInput.addEventListener("input", () => {
+    const n = Number(iconScaleInput.value);
+    if (!Number.isFinite(n)) return;
+    iconScaleVal.textContent = `${n} %`;
+    opts.onIconScale(n);
+  });
+  iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
+
+  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, motionRow, iconScaleRow);
 
   // Mirror main-owned state into the rows without emitting: the change
   // already ran through main's setters, so this is display-only posture.
@@ -482,6 +510,10 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       }
     }
     if (patch.motion !== undefined) motionInput.checked = patch.motion;
+    if (patch.iconScale !== undefined) {
+      iconScaleInput.value = String(patch.iconScale);
+      iconScaleVal.textContent = `${patch.iconScale} %`;
+    }
     if (patch.globe !== undefined) globeOn = patch.globe;
     syncAir3dRows();
   }
