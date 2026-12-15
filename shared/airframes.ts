@@ -531,7 +531,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
   B39M: {
     family: "narrowbody",
     spanM: 35.9,
-    lengthM: 41.0,
+    lengthM: 42.11,
     heightM: 12.3,
     fuselageWidthM: 3.76,
     wing: { spanM: 35.9 },
@@ -962,7 +962,7 @@ export const TABLE_ALIASES: Record<string, string> = {
   A19N: "A319", // A319neo: same airframe, new engines and sharklets
   A20N: "A320", // A320neo: same airframe, new engines and sharklets
   A21N: "A321", // A321neo: same airframe, new engines and sharklets
-  B739: "B738", // 737-900: same 39.5 m fuselage as the -800
+  B739: "B738", // -900 rides the -800 spec; 42.1 m tube not separately modeled
   E35L: "E145", // the ERJ-135/140/145 art depicts the -145; -135/-140 ride it
 };
 
