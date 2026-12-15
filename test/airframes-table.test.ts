@@ -8,11 +8,13 @@ import {
   AIRFRAME_FAMILIES,
   AIRFRAME_TABLE,
   FAMILY_TEMPLATES,
+  TABLE_ALIASES,
   airframeFor,
   validateAirframeSpec,
   type AirframeSpec,
 } from "../shared/airframes.js";
 import { AIR_FAMILY_ICONS } from "../server/icons.js";
+import { CIVIL_RULES, MILITARY_RULES } from "../server/icon-tables.js";
 
 const HELI_FAMILIES = new Set(["bizheli", "heli", "milheli"]);
 
@@ -134,6 +136,13 @@ describe("airframe table entries", () => {
     }
   });
 
+  it("jetliner families resolve to a low wing through the merge", () => {
+    for (const k of Object.keys(AIRFRAME_TABLE)) {
+      if (!["narrowbody", "widebody", "regionaljet"].includes(AIRFRAME_TABLE[k]!.family)) continue;
+      expect(airframeFor(k)!.wing.mount, k).toBe("low");
+    }
+  });
+
   it("the A-10 carries a mirrored fin pair under a conventional tailplane", () => {
     const a10 = airframeFor("A10")!;
     expect(a10.fin.count).toBe(2);
@@ -245,5 +254,67 @@ describe("validateAirframeSpec rejects broken specs", () => {
     const twin = base();
     twin.fin.count = 2;
     expect(validateAirframeSpec(twin)).toBeNull();
+  });
+});
+
+// Every pack name the resolver can emit must resolve through airframeFor
+// (entry, alias, or family template). This list carries the names of the
+// not-yet-authored batches — GA piston, turboprop/bizjet, helicopters and
+// military — and each batch removes its part as it lands; the last batch
+// empties it. Jetliner exclusions: B703 (author-cap overflow), DC10, MD11
+// and RJ85 (mixed/quad tail mounting the generator cannot draw correctly).
+export const MISSING_BY_DESIGN = new Set<string>([
+  "A109", "A119", "A139", "A169", "A37", "A400",
+  "A748", "AC90", "AN12", "AN24", "AN26", "AN28",
+  "AS65", "ASK21", "AT45", "AT75", "B1 fast", "B190",
+  "B190D", "B200", "B214", "B29", "B35", "B412",
+  "B52", "B703", "BE36", "BL8", "BN2P", "C130",
+  "C150", "C17", "C182", "C206", "C210", "C25B",
+  "C295", "C310", "C402", "C441", "C5", "C560",
+  "C750", "CH47", "D228", "D328", "D55", "DA42",
+  "DC10", "DC3", "DH8B", "DH8C", "DO27", "DO28",
+  "E300", "E8", "EC20", "EC35", "EC45", "F15",
+  "F18S", "F22", "F35", "F406", "F5", "FA7X",
+  "GIV", "HAWK", "HUNT", "IL76", "K35E", "KC10",
+  "KC2", "KC46", "LJ35", "LYNX", "M20", "MD11",
+  "MI24", "MUSK", "NH90", "P1", "P180", "P3",
+  "P32T", "P68", "P8", "PA22", "PA24", "PA30",
+  "PA31", "PA44", "PA46", "PC12", "PC6T", "PC9",
+  "Q4", "R135", "RJ85", "RV9", "S61", "SB39",
+  "SF25", "SF34", "SGUP", "SONX", "SR22", "ST75",
+  "T38", "TOR fast", "TWEN", "U2", "UH1", "V22 fast",
+]);
+
+const packNames = (): string[] => {
+  const out = new Set<string>();
+  for (const rule of [...CIVIL_RULES, ...MILITARY_RULES]) {
+    if (rule.pack) out.add(rule.pack.replace(/^(pw|rk|pd):/, ""));
+  }
+  return [...out];
+};
+
+describe("resolver pack-name completeness", () => {
+  it("every pack name not in MISSING_BY_DESIGN resolves via airframeFor", () => {
+    const uncovered = packNames().filter((n) => !MISSING_BY_DESIGN.has(n) && airframeFor(n) === null);
+    expect(uncovered).toEqual([]);
+  });
+
+  it("MISSING_BY_DESIGN names nothing already covered (the set only shrinks)", () => {
+    const stale = [...MISSING_BY_DESIGN].filter((n) => airframeFor(n) !== null || n in TABLE_ALIASES);
+    expect(stale).toEqual([]);
+  });
+
+  it("every alias targets a table entry and resolves identically", () => {
+    for (const [alias, target] of Object.entries(TABLE_ALIASES)) {
+      expect(AIRFRAME_TABLE[target], `alias ${alias} targets ${target}`).toBeDefined();
+      expect(airframeFor(alias)).not.toBeNull();
+      expect(airframeFor(alias)).toEqual(airframeFor(target));
+    }
+  });
+
+  it("every rule family is a valid AirframeFamily", () => {
+    for (const rule of [...CIVIL_RULES, ...MILITARY_RULES]) {
+      expect(AIRFRAME_FAMILIES as readonly string[]).toContain(rule.family);
+    }
   });
 });
