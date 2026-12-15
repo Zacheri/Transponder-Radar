@@ -173,18 +173,21 @@ describe("buildAirframe invariants (every template and table entry)", () => {
           }
         });
       } else {
-        it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin", () => {
-          expect(plan.rings.length).toBe(4 + spec.engines.count);
+        it("fixed-wing part order: wings, fuselage, nacelles…, tail, fin(s)", () => {
+          const finCount = spec.fin.count ?? 1;
+          expect(plan.rings.length).toBe(3 + spec.engines.count + finCount);
           const [wings, fus, ...rest] = plan.rings;
           expect(ringMaxAbsX(wings)).toBeCloseTo(spec.spanM / 2, 1);
           expect(ringAbsYRange(fus)[1]).toBeCloseTo(spec.lengthM / 2, -1);
           expect(ringAbsYRange(fus)[0]).toBeCloseTo(-spec.lengthM / 2, -1);
           expect(ringMaxAbsX(wings)).toBeGreaterThan(ringMaxAbsX(fus));
-          const tailRing = plan.rings[plan.rings.length - 2];
-          const finRing = plan.rings[plan.rings.length - 1];
-          expect(ringMaxAbsX(finRing)).toBeLessThan(ringMaxAbsX(wings));
+          const tailRing = plan.rings[plan.rings.length - 1 - finCount];
+          const finRings = plan.rings.slice(plan.rings.length - finCount);
+          for (const finRing of finRings) {
+            expect(ringMaxAbsX(finRing)).toBeLessThan(ringMaxAbsX(wings));
+          }
           const nacelles = rest;
-          expect(nacelles.length).toBe(spec.engines.count + 2);
+          expect(nacelles.length).toBe(spec.engines.count + 1 + finCount);
           for (const nac of nacelles.slice(0, spec.engines.count)) {
             const [lo, hi] = ringAbsXRange(nac);
             expect(Math.abs(lo)).toBeLessThan(spec.spanM / 2);
@@ -263,5 +266,62 @@ describe("buildAirframe shapes follow the configuration", () => {
     expect(hi).toBeGreaterThan(0);
     expect(lo).toBeGreaterThan(-FAMILY_TEMPLATES.narrowbody.spanM / 2);
     expect(lo).toBeLessThan(0);
+  });
+
+  it("twin fins are a mirrored pair off the centerline", () => {
+    const a10 = airframeFor("A10")!;
+    const { plan } = buildAirframe(a10);
+    const [left, right] = plan.rings.slice(plan.rings.length - 2);
+    const cx = (ring: Float32Array): number => {
+      let s = 0;
+      for (let i = 0; i < ring.length - 2; i += 2) s += ring[i];
+      return s / ((ring.length - 2) / 2);
+    };
+    expect(cx(right)).toBeGreaterThan(0);
+    expect(cx(left)).toBeCloseTo(-cx(right), 6);
+  });
+
+  it("high and low wing mounts lift and drop the wing on the fuselage", () => {
+    const tpl = FAMILY_TEMPLATES.piston;
+    const fusHalf = Math.min(tpl.heightM * 0.34, tpl.fuselageWidthM) / 2;
+    const withMount = (mount: "high" | "mid" | "low"): AirframeSpec => ({
+      ...structuredClone(tpl),
+      wing: { ...tpl.wing, mount },
+    });
+    const bandZ = (spec: AirframeSpec): [number, number] => {
+      const { mesh } = buildAirframe(spec);
+      const xOut = spec.fuselageWidthM / 2 + 1e-6;
+      let lo = Infinity;
+      let hi = -Infinity;
+      forEachVertex(mesh, (x, y, z) => {
+        if (Math.abs(y) < spec.lengthM * 0.25 && Math.abs(x) > xOut) {
+          lo = Math.min(lo, z);
+          hi = Math.max(hi, z);
+        }
+      });
+      return [lo, hi];
+    };
+    const mid = bandZ(withMount("mid"));
+    expect(mid[1]).toBeLessThan(fusHalf);
+    const high = bandZ(withMount("high"));
+    expect(high[0]).toBeGreaterThan(fusHalf);
+    const low = bandZ(withMount("low"));
+    expect(low[1]).toBeLessThan(-fusHalf);
+  });
+
+  it("wing-engine nacelles ride the mounted wing", () => {
+    const dh8 = airframeFor("DH8D")!;
+    const nacelleTopZ = (spec: AirframeSpec): number => {
+      const { mesh } = buildAirframe(spec);
+      let hi = -Infinity;
+      forEachVertex(mesh, (_x, y, z) => {
+        if (Math.abs(y) < spec.lengthM * 0.15) hi = Math.max(hi, z);
+      });
+      return hi;
+    };
+    expect(nacelleTopZ(dh8)).toBeGreaterThan(dh8.heightM * 0.2);
+    const mid = structuredClone(dh8);
+    mid.wing.mount = "mid";
+    expect(nacelleTopZ(mid)).toBeLessThan(dh8.heightM * 0.2);
   });
 });

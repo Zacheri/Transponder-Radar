@@ -1,9 +1,10 @@
 // Parametric airframe generator: one AirframeSpec in, a triangle mesh and
 // orthographic plan-view rings out. The JS reference implementation — the
 // WASM port must be byte-identical, and task 5 fills the plan rings on a
-// canvas in the pinned part order (wings, fuselage, nacelles, tail, fin,
-// mast, disc). Conventions: nose +y, up +z, meters, origin at the fuselage
-// mid-length at shear-center height. Pure, Node-testable, no DOM.
+// canvas in the pinned part order (wings, fuselage, nacelles, tail, one fin
+// ring per fin, mast, disc). Conventions: nose +y, up +z, meters, origin at
+// the fuselage mid-length at shear-center height. Pure, Node-testable, no
+// DOM.
 
 import { isHeliFamily, type AirframeSpec } from "./airframes.js";
 
@@ -21,6 +22,12 @@ const DEG = Math.PI / 180;
 const FUSELAGE_SIDES = 8;
 const NOSE_T = 0.22;
 const TAIL_T = 0.72;
+
+// Wing/tailplane root stations as fractions of the fuselage half-height:
+// "high" rides the top, "low" the underside, "mid" (default) the origin.
+const MOUNT_Z = { high: 0.8, mid: 0, low: -0.6 } as const;
+const surfaceZ = (mount: "high" | "mid" | "low" | undefined, heightM: number): number =>
+  ((heightM / 2) * MOUNT_Z[mount ?? "mid"]);
 
 const rFus = (t: number): number => {
   if (t < NOSE_T) return 1 - (1 - t / NOSE_T) ** 2;
@@ -281,12 +288,13 @@ const nacellePlacements = (
   const len = n === 4 ? dia * 1.5 : dia * 1.25;
   const out: Array<{ x: number; y: number; z: number; dia: number; len: number }> = [];
   if (spec.engines.mount === "wing") {
+    const wingZ = surfaceZ(spec.wing.mount, spec.heightM);
     const fr = n === 2 ? [0.3] : [0.27, 0.55];
     for (const f of fr) {
       for (const side of [-1, 1]) {
         const x = side * f * (spec.wing.spanM / 2);
         const y = (0.5 - spec.wing.posFwd) * L - Math.tan(spec.wing.sweepDeg * DEG) * Math.abs(x);
-        const z = Math.tan(spec.wing.dihedralDeg * DEG) * Math.abs(x);
+        const z = wingZ + Math.tan(spec.wing.dihedralDeg * DEG) * Math.abs(x);
         out.push({ x, y, z: z - dia * 0.62, dia, len });
       }
     }
@@ -298,13 +306,20 @@ const nacellePlacements = (
   return out;
 };
 
+// Twin fins (A-10) stand mirrored at the fuselage shoulders, outboard of
+// the aft-fuselage pods; every other airframe has the single center fin.
+const finXs = (spec: AirframeSpec): number[] =>
+  spec.fin.count === 2 ? [-spec.fuselageWidthM, spec.fuselageWidthM] : [0];
+
 const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
   const m = new Mesh();
   const L = spec.lengthM;
   addFuselage(m, L, spec.fuselageWidthM, spec.heightM);
 
   const fin = finGeom(spec, heli);
-  addFinPrism(m, fin.yRootLE, fin.yTipLE, fin.cRoot, fin.cTip, fin.zBase, fin.zTop);
+  for (const xC of finXs(spec)) {
+    addFinPrism(m, xC, fin.yRootLE, fin.yTipLE, fin.cRoot, fin.cTip, fin.zBase, fin.zTop);
+  }
 
   if (!heli) {
     addLiftSurface(
@@ -315,7 +330,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
       spec.wing.tipChordM,
       spec.wing.sweepDeg,
       spec.wing.dihedralDeg,
-      0,
+      surfaceZ(spec.wing.mount, spec.heightM),
     );
     addLiftSurface(
       m,
@@ -325,7 +340,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
       spec.tail.chordM * 0.5,
       spec.tail.sweepDeg,
       spec.tail.dihedralDeg,
-      spec.tail.tTail ? fin.zTop : spec.heightM * 0.1,
+      spec.tail.tTail ? fin.zTop : surfaceZ(spec.tail.mount, spec.heightM),
     );
     for (const g of nacellePlacements(spec)) {
       addNacelle(m, g.x, g.y, g.z, g.dia, g.len);
@@ -338,6 +353,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
 
 function addFinPrism(
   m: Mesh,
+  xC: number,
   yRootLE: number,
   yTipLE: number,
   cRoot: number,
@@ -350,17 +366,17 @@ function addFinPrism(
   const corner = (side: number, top: boolean, le: boolean): Vec3 => {
     const t = top ? tT : tR;
     const y = top ? (le ? yTipLE : yTipLE - cTip) : le ? yRootLE : yRootLE - cRoot;
-    return [side * t, y, top ? zTop : zBase];
+    return [xC + side * t, y, top ? zTop : zBase];
   };
-  const ref: Vec3 = [0, yRootLE - cRoot / 2, (zBase + zTop) / 2];
+  const ref: Vec3 = [xC, yRootLE - cRoot / 2, (zBase + zTop) / 2];
   for (const side of [-1, 1]) {
     m.face(
       [corner(side, false, true), corner(side, false, false), corner(side, true, false), corner(side, true, true)],
-      [side, ref[1], ref[2]],
+      [xC + side, ref[1], ref[2]],
     ); // side face
   }
-  m.face([corner(-1, false, true), corner(1, false, true), corner(1, true, true), corner(-1, true, true)], [0, yRootLE + 1, ref[2]]); // leading edge
-  m.face([corner(-1, false, false), corner(1, false, false), corner(1, true, false), corner(-1, true, false)], [0, yRootLE - cRoot - 1, ref[2]]); // trailing edge
+  m.face([corner(-1, false, true), corner(1, false, true), corner(1, true, true), corner(-1, true, true)], [xC, yRootLE + 1, ref[2]]); // leading edge
+  m.face([corner(-1, false, false), corner(1, false, false), corner(1, true, false), corner(-1, true, false)], [xC, yRootLE - cRoot - 1, ref[2]]); // trailing edge
   m.face([corner(-1, true, true), corner(1, true, true), corner(1, true, false), corner(-1, true, false)], ref); // tip cap
 }
 
@@ -387,7 +403,9 @@ export function buildAirframe(spec: AirframeSpec): { mesh: AirframeMesh; plan: A
   const fin = finGeom(spec, heli);
   const tX = fin.cRoot * 0.07;
   const barTE = Math.min(fin.yRootLE - fin.cRoot, fin.yTipLE - fin.cTip);
-  rings.push(rectPlanRing(0, (fin.yRootLE + barTE) / 2, tX, (fin.yRootLE - barTE) / 2));
+  for (const xC of finXs(spec)) {
+    rings.push(rectPlanRing(xC, (fin.yRootLE + barTE) / 2, tX, (fin.yRootLE - barTE) / 2));
+  }
   if (heli && spec.rotor) {
     const yH = L * 0.02;
     rings.push(rectPlanRing(0, yH, spec.fuselageWidthM * 0.18, spec.fuselageWidthM * 0.18));

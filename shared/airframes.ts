@@ -36,6 +36,7 @@ export interface AirframeSpec {
     tipChordM: number;
     sweepDeg: number;
     dihedralDeg: number;
+    mount?: "high" | "mid" | "low"; // root on the fuselage; default mid
   };
   tail: {
     spanM: number;
@@ -44,15 +45,20 @@ export interface AirframeSpec {
     posAft: number;
     dihedralDeg: number;
     tTail: boolean;
+    mount?: "high" | "mid" | "low"; // ignored when tTail (the fin top is the station)
   };
-  fin: { heightM: number; chordM: number; sweepDeg: number };
+  fin: { heightM: number; chordM: number; sweepDeg: number; count?: 1 | 2 };
   engines: { count: number; mount: "wing" | "fuselage" | "tail" };
   rotor?: { diameterM: number; count: number }; // present ⟹ rotorcraft (wing.spanM = 0)
 }
 
-export type AirframeTableEntry = Partial<Omit<AirframeSpec, "family">> & {
+export type AirframeTableEntry = Partial<Omit<AirframeSpec, "family" | "wing" | "tail" | "fin" | "engines">> & {
   family: AirframeFamily;
   note: string;
+  wing?: Partial<AirframeSpec["wing"]>;
+  tail?: Partial<AirframeSpec["tail"]>;
+  fin?: Partial<AirframeSpec["fin"]>;
+  engines?: Partial<AirframeSpec["engines"]>;
 };
 
 const HELI_FAMILIES: ReadonlySet<string> = new Set(["bizheli", "heli", "milheli"]);
@@ -66,7 +72,7 @@ export const FAMILY_TEMPLATES: Record<AirframeFamily, AirframeSpec> = {
     lengthM: 39.5,
     heightM: 12.5,
     fuselageWidthM: 3.8,
-    wing: { spanM: 35.8, posFwd: 0.33, rootChordM: 5.4, tipChordM: 1.9, sweepDeg: 25, dihedralDeg: 6 },
+    wing: { spanM: 35.8, posFwd: 0.33, rootChordM: 5.4, tipChordM: 1.9, sweepDeg: 25, dihedralDeg: 6, mount: "low" },
     tail: { spanM: 13.0, chordM: 3.0, sweepDeg: 35, posAft: 0.8, dihedralDeg: 7, tTail: false },
     fin: { heightM: 5.6, chordM: 5.2, sweepDeg: 35 },
     engines: { count: 2, mount: "wing" },
@@ -77,7 +83,7 @@ export const FAMILY_TEMPLATES: Record<AirframeFamily, AirframeSpec> = {
     lengthM: 73.9,
     heightM: 18.5,
     fuselageWidthM: 6.2,
-    wing: { spanM: 64.8, posFwd: 0.3, rootChordM: 8.4, tipChordM: 2.9, sweepDeg: 32, dihedralDeg: 1 },
+    wing: { spanM: 64.8, posFwd: 0.3, rootChordM: 8.4, tipChordM: 2.9, sweepDeg: 32, dihedralDeg: 1, mount: "low" },
     tail: { spanM: 20.0, chordM: 4.6, sweepDeg: 32, posAft: 0.83, dihedralDeg: 8, tTail: false },
     fin: { heightM: 9.0, chordM: 8.4, sweepDeg: 40 },
     engines: { count: 2, mount: "wing" },
@@ -99,7 +105,7 @@ export const FAMILY_TEMPLATES: Record<AirframeFamily, AirframeSpec> = {
     lengthM: 20.8,
     heightM: 5.6,
     fuselageWidthM: 2.0,
-    wing: { spanM: 19.8, posFwd: 0.36, rootChordM: 2.3, tipChordM: 1.0, sweepDeg: 25, dihedralDeg: 0 },
+    wing: { spanM: 19.8, posFwd: 0.36, rootChordM: 2.3, tipChordM: 1.0, sweepDeg: 25, dihedralDeg: 0, mount: "low" },
     tail: { spanM: 6.6, chordM: 1.6, sweepDeg: 30, posAft: 0.86, dihedralDeg: 0, tTail: true },
     fin: { heightM: 2.8, chordM: 2.4, sweepDeg: 35 },
     engines: { count: 2, mount: "fuselage" },
@@ -156,9 +162,9 @@ export const FAMILY_TEMPLATES: Record<AirframeFamily, AirframeSpec> = {
     lengthM: 16.3,
     heightM: 4.5,
     fuselageWidthM: 2.4,
-    wing: { spanM: 17.5, posFwd: 0.44, rootChordM: 3.4, tipChordM: 2.2, sweepDeg: 0, dihedralDeg: 2.6 },
-    tail: { spanM: 6.5, chordM: 1.8, sweepDeg: 25, posAft: 0.84, dihedralDeg: 0, tTail: true },
-    fin: { heightM: 3.4, chordM: 1.6, sweepDeg: 25 },
+    wing: { spanM: 17.5, posFwd: 0.44, rootChordM: 3.4, tipChordM: 2.2, sweepDeg: 0, dihedralDeg: 2.6, mount: "low" },
+    tail: { spanM: 6.5, chordM: 1.8, sweepDeg: 25, posAft: 0.84, dihedralDeg: 0, tTail: false },
+    fin: { heightM: 3.4, chordM: 1.6, sweepDeg: 25, count: 2 },
     engines: { count: 2, mount: "tail" },
   },
   transport: {
@@ -217,7 +223,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 39.5,
     heightM: 12.5,
     fuselageWidthM: 3.76,
-    note: "Boeing 737-800 airport data page",
+    note: "Boeing 737-800 airport data page; chords/sweep/stations estimated from photos",
   },
   A320: {
     family: "narrowbody",
@@ -225,10 +231,10 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 37.57,
     heightM: 11.76,
     fuselageWidthM: 3.95,
-    wing: { spanM: 35.8, posFwd: 0.35, rootChordM: 4.9, tipChordM: 1.5, sweepDeg: 25, dihedralDeg: 15 },
+    wing: { spanM: 35.8, posFwd: 0.35, rootChordM: 4.9, tipChordM: 1.5, sweepDeg: 25, dihedralDeg: 15, mount: "low" },
     tail: { spanM: 12.4, chordM: 2.6, sweepDeg: 33, posAft: 0.81, dihedralDeg: 7, tTail: false },
     fin: { heightM: 4.9, chordM: 4.9, sweepDeg: 35 },
-    note: "Airbus A320-200 airport data page",
+    note: "Airbus A320-200 airport data page; chords/sweep/stations estimated from photos",
   },
   B77W: {
     family: "widebody",
@@ -237,7 +243,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 18.5,
     fuselageWidthM: 6.2,
     wing: { spanM: 64.8, posFwd: 0.29, rootChordM: 8.5, tipChordM: 2.8, sweepDeg: 32, dihedralDeg: 1 },
-    note: "Boeing 777-300ER airport data page",
+    note: "Boeing 777-300ER airport data page; chords/sweep/stations estimated from photos",
   },
   B763: {
     family: "widebody",
@@ -246,7 +252,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 15.9,
     fuselageWidthM: 5.4,
     wing: { spanM: 47.6, posFwd: 0.31, rootChordM: 6.4, tipChordM: 2.1, sweepDeg: 31, dihedralDeg: 1 },
-    note: "Boeing 767-300ER airport data page",
+    note: "Boeing 767-300ER airport data page; chords/sweep/stations estimated from photos",
   },
   B744: {
     family: "transport",
@@ -254,8 +260,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 76.3,
     heightM: 19.4,
     fuselageWidthM: 6.6,
-    wing: { spanM: 64.4, posFwd: 0.27, rootChordM: 9.0, tipChordM: 2.5, sweepDeg: 35, dihedralDeg: 7 },
-    note: "Boeing 747-400 airport data page (upper deck in heightM)",
+    wing: { spanM: 64.4, posFwd: 0.27, rootChordM: 9.0, tipChordM: 2.5, sweepDeg: 35, dihedralDeg: 7, mount: "low" },
+    note: "Boeing 747-400 airport data page (upper deck in heightM); chords/sweep/stations estimated from photos",
   },
   KC135: {
     family: "tanker_air",
@@ -263,7 +269,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 41.5,
     heightM: 12.7,
     fuselageWidthM: 4.0,
-    note: "USAF KC-135R fact sheet",
+    wing: { mount: "low" },
+    note: "USAF KC-135R fact sheet; chords/sweep/stations estimated from photos",
   },
   C130H: {
     family: "transport",
@@ -271,11 +278,11 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 29.8,
     heightM: 11.7,
     fuselageWidthM: 3.35,
-    wing: { spanM: 40.4, posFwd: 0.47, rootChordM: 4.1, tipChordM: 1.6, sweepDeg: 0, dihedralDeg: 3 },
+    wing: { spanM: 40.4, posFwd: 0.47, rootChordM: 4.1, tipChordM: 1.6, sweepDeg: 0, dihedralDeg: 3, mount: "high" },
     tail: { spanM: 13.5, chordM: 2.6, sweepDeg: 20, posAft: 0.86, dihedralDeg: 5, tTail: false },
     fin: { heightM: 8.0, chordM: 3.9, sweepDeg: 30 },
     engines: { count: 4, mount: "wing" },
-    note: "Lockheed C-130H fact sheet",
+    note: "Lockheed C-130H fact sheet; chords/sweep/stations estimated from photos",
   },
   E3TF: {
     family: "isr",
@@ -283,8 +290,9 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 46.6,
     heightM: 14.0,
     fuselageWidthM: 4.1,
+    wing: { mount: "low" },
     fin: { heightM: 4.9, chordM: 9.15, sweepDeg: 0 },
-    note: "Boeing E-3D Sentry fact sheet; 9.15 m rotodome modeled as wide fin chord",
+    note: "Boeing E-3D Sentry fact sheet; chords/sweep/stations estimated from photos; rotodome modeled as a wide fin chord and heightM approximated",
   },
   F16: {
     family: "fighter",
@@ -292,7 +300,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 15.06,
     heightM: 5.09,
     fuselageWidthM: 1.3,
-    note: "USAF F-16C fact sheet",
+    wing: { mount: "low" },
+    note: "USAF F-16C fact sheet; chords/sweep/stations estimated from photos",
   },
   A10: {
     family: "attack",
@@ -300,7 +309,9 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 16.3,
     heightM: 4.5,
     fuselageWidthM: 2.4,
-    note: "USAF A-10C fact sheet; twin fins modeled as one, high tailplane as T-tail",
+    tail: { tTail: false },
+    fin: { count: 2 },
+    note: "USAF A-10C fact sheet; twin fins, high-set conventional tailplane; chords/sweep/stations estimated from photos",
   },
   CRJ9: {
     family: "narrowbody",
@@ -312,7 +323,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     tail: { spanM: 8.1, chordM: 1.7, sweepDeg: 35, posAft: 0.88, dihedralDeg: 0, tTail: true },
     fin: { heightM: 3.6, chordM: 2.7, sweepDeg: 40 },
     engines: { count: 2, mount: "tail" },
-    note: "Bombardier CRJ-900 airport data page",
+    note: "Bombardier CRJ-900 airport data page; chords/sweep/stations estimated from photos",
   },
   E145: {
     family: "narrowbody",
@@ -320,11 +331,11 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 26.3,
     heightM: 6.8,
     fuselageWidthM: 2.6,
-    wing: { spanM: 20.0, posFwd: 0.39, rootChordM: 2.7, tipChordM: 1.0, sweepDeg: 27, dihedralDeg: 5 },
+    wing: { spanM: 20.0, posFwd: 0.39, rootChordM: 2.7, tipChordM: 1.0, sweepDeg: 27, dihedralDeg: 5, mount: "low" },
     tail: { spanM: 6.7, chordM: 1.5, sweepDeg: 28, posAft: 0.88, dihedralDeg: 4, tTail: false },
     fin: { heightM: 2.9, chordM: 2.2, sweepDeg: 38 },
     engines: { count: 2, mount: "tail" },
-    note: "Embraer ERJ-145 airport data page",
+    note: "Embraer ERJ-145 airport data page; chords/sweep/stations estimated from photos",
   },
   DH8D: {
     family: "turboprop",
@@ -332,7 +343,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 32.8,
     heightM: 8.4,
     fuselageWidthM: 2.6,
-    note: "De Havilland Canada Dash 8-400 aircraft characteristics page",
+    note: "De Havilland Canada Dash 8-400 aircraft characteristics page; chords/sweep/stations estimated from photos",
+    wing: { mount: "high" },
     engines: { count: 2, mount: "wing" },
   },
   C208: {
@@ -341,11 +353,11 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 12.7,
     heightM: 4.7,
     fuselageWidthM: 1.5,
-    wing: { spanM: 15.9, posFwd: 0.4, rootChordM: 1.8, tipChordM: 1.2, sweepDeg: 0, dihedralDeg: 0 },
+    wing: { spanM: 15.9, posFwd: 0.4, rootChordM: 1.8, tipChordM: 1.2, sweepDeg: 0, dihedralDeg: 0, mount: "high" },
     tail: { spanM: 4.9, chordM: 1.2, sweepDeg: 25, posAft: 0.85, dihedralDeg: 0, tTail: false },
     fin: { heightM: 2.1, chordM: 1.7, sweepDeg: 30 },
     engines: { count: 1, mount: "wing" },
-    note: "Cessna 208B Grand Caravan EX spec sheet",
+    note: "Cessna 208B Grand Caravan EX spec sheet; chords/sweep/stations estimated from photos",
   },
   B350: {
     family: "turboprop",
@@ -353,11 +365,11 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 14.2,
     heightM: 4.4,
     fuselageWidthM: 1.7,
-    wing: { spanM: 17.6, posFwd: 0.42, rootChordM: 2.0, tipChordM: 1.1, sweepDeg: 6, dihedralDeg: 0 },
+    wing: { spanM: 17.6, posFwd: 0.42, rootChordM: 2.0, tipChordM: 1.1, sweepDeg: 6, dihedralDeg: 0, mount: "high" },
     tail: { spanM: 5.4, chordM: 1.5, sweepDeg: 25, posAft: 0.86, dihedralDeg: 0, tTail: false },
     fin: { heightM: 2.0, chordM: 1.7, sweepDeg: 30 },
     engines: { count: 2, mount: "wing" },
-    note: "Beechcraft King Air 350 airport data page",
+    note: "Beechcraft King Air 350 airport data page; chords/sweep/stations estimated from photos",
   },
   C510: {
     family: "bizjet",
@@ -368,7 +380,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     wing: { spanM: 13.16, posFwd: 0.38, rootChordM: 1.4, tipChordM: 0.8, sweepDeg: 0, dihedralDeg: 0 },
     tail: { spanM: 5.1, chordM: 1.05, sweepDeg: 28, posAft: 0.85, dihedralDeg: 0, tTail: true },
     fin: { heightM: 1.45, chordM: 1.35, sweepDeg: 30 },
-    note: "Cessna Citation Mustang (Model 510) type data; T-tail",
+    note: "Cessna Citation Mustang (Model 510) type data; T-tail; chords/sweep/stations estimated from photos",
   },
   GLEX: {
     family: "bizjet",
@@ -379,7 +391,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     wing: { spanM: 28.5, posFwd: 0.37, rootChordM: 3.3, tipChordM: 1.3, sweepDeg: 28, dihedralDeg: 0 },
     tail: { spanM: 8.0, chordM: 2.0, sweepDeg: 32, posAft: 0.87, dihedralDeg: 0, tTail: true },
     fin: { heightM: 3.3, chordM: 2.8, sweepDeg: 35 },
-    note: "Gulfstream G550 airport data page",
+    note: "Gulfstream G550 airport data page; chords/sweep/stations estimated from photos",
   },
   GLF6: {
     family: "bizjet",
@@ -390,7 +402,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     wing: { spanM: 30.4, posFwd: 0.37, rootChordM: 3.5, tipChordM: 1.4, sweepDeg: 28, dihedralDeg: 0 },
     tail: { spanM: 8.3, chordM: 2.1, sweepDeg: 32, posAft: 0.87, dihedralDeg: 0, tTail: true },
     fin: { heightM: 3.4, chordM: 2.9, sweepDeg: 35 },
-    note: "Gulfstream G650ER airport data page",
+    note: "Gulfstream G650ER airport data page; chords/sweep/stations estimated from photos",
   },
   C172: {
     family: "piston",
@@ -398,7 +410,8 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 8.28,
     heightM: 2.72,
     fuselageWidthM: 1.0,
-    note: "Cessna 172S POH",
+    wing: { mount: "high" },
+    note: "Cessna 172S POH; chords/sweep/stations estimated from photos",
   },
   PA28: {
     family: "piston",
@@ -406,10 +419,10 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     lengthM: 7.3,
     heightM: 2.2,
     fuselageWidthM: 1.1,
-    wing: { spanM: 10.7, posFwd: 0.38, rootChordM: 1.6, tipChordM: 1.2, sweepDeg: 0, dihedralDeg: 0 },
+    wing: { spanM: 10.7, posFwd: 0.38, rootChordM: 1.6, tipChordM: 1.2, sweepDeg: 0, dihedralDeg: 0, mount: "low" },
     tail: { spanM: 3.4, chordM: 1.1, sweepDeg: 25, posAft: 0.84, dihedralDeg: 0, tTail: false },
     fin: { heightM: 1.5, chordM: 1.25, sweepDeg: 30 },
-    note: "Piper PA-28-181 POH (low wing)",
+    note: "Piper PA-28-181 POH; chords/sweep/stations estimated from photos",
   },
   R44: {
     family: "bizheli",
@@ -418,7 +431,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 3.1,
     fuselageWidthM: 1.3,
     rotor: { diameterM: 10.06, count: 1 },
-    note: "Robinson R44 POH",
+    note: "Robinson R44 POH; fin geometry estimated from photos",
   },
   B407: {
     family: "bizheli",
@@ -427,7 +440,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 3.56,
     fuselageWidthM: 1.4,
     rotor: { diameterM: 10.67, count: 1 },
-    note: "Bell 407 type certificate data sheet",
+    note: "Bell 407 type certificate data sheet; fin geometry estimated from photos",
   },
   B06: {
     family: "heli",
@@ -436,7 +449,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 2.9,
     fuselageWidthM: 1.3,
     rotor: { diameterM: 10.16, count: 1 },
-    note: "Bell 206B POH",
+    note: "Bell 206B POH; fin geometry estimated from photos",
   },
   H60: {
     family: "milheli",
@@ -445,7 +458,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 5.1,
     fuselageWidthM: 2.0,
     rotor: { diameterM: 16.36, count: 1 },
-    note: "USAF UH-60M fact sheet",
+    note: "USAF UH-60M fact sheet; fin geometry estimated from photos",
   },
   H64: {
     family: "milheli",
@@ -454,7 +467,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 3.87,
     fuselageWidthM: 1.6,
     rotor: { diameterM: 14.63, count: 1 },
-    note: "US Army AH-64D fact sheet",
+    note: "US Army AH-64D fact sheet; fin geometry estimated from photos",
   },
 };
 
@@ -477,6 +490,10 @@ export function validateAirframeSpec(spec: AirframeSpec): string | null {
   if (!pos(fin.heightM) || !pos(fin.chordM)) return "non-positive fin";
   if (wing.rootChordM < wing.tipChordM) return "wing tip chord exceeds root chord";
   if (!deg(wing.posFwd, 0, 1) || !deg(tail.posAft, 0, 1)) return "surface station outside the fuselage";
+  const mounts = ["high", "mid", "low"] as const;
+  if (wing.mount !== undefined && !mounts.includes(wing.mount)) return "wing mount outside high|mid|low";
+  if (tail.mount !== undefined && !mounts.includes(tail.mount)) return "tail mount outside high|mid|low";
+  if (fin.count !== undefined && fin.count !== 1 && fin.count !== 2) return "fin count outside 1|2";
 
   if (!Number.isInteger(engines.count) || engines.count < 0 || engines.count > 4) return "bad engine count";
   if (engines.count % 2 === 1 && (engines.count !== 1 || engines.mount === "tail")) {
@@ -499,7 +516,7 @@ export function validateAirframeSpec(spec: AirframeSpec): string | null {
   return null;
 }
 
-const mergeSpec = (tpl: AirframeSpec, entry: Partial<Omit<AirframeSpec, "family">>): AirframeSpec => {
+const mergeSpec = (tpl: AirframeSpec, entry: AirframeTableEntry): AirframeSpec => {
   const merged = structuredClone(tpl);
   for (const key of ["spanM", "lengthM", "heightM", "fuselageWidthM"] as const) {
     if (entry[key] !== undefined) merged[key] = entry[key]!;

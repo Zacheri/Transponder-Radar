@@ -125,6 +125,28 @@ describe("airframe table entries", () => {
     }
   });
 
+  it("wing mount follows the ruled posture of each seed type", () => {
+    for (const k of ["A320", "B738", "F16", "E145"]) {
+      expect(airframeFor(k)!.wing.mount, k).toBe("low");
+    }
+    for (const k of ["C130H", "DH8D", "C208", "B350"]) {
+      expect(airframeFor(k)!.wing.mount, k).toBe("high");
+    }
+  });
+
+  it("the A-10 carries a mirrored fin pair under a conventional tailplane", () => {
+    const a10 = airframeFor("A10")!;
+    expect(a10.fin.count).toBe(2);
+    expect(a10.tail.tTail).toBe(false);
+  });
+
+  it("every entry note admits its estimated geometry", () => {
+    for (const [k, entry] of Object.entries(AIRFRAME_TABLE)) {
+      expect(entry.note, k).toMatch(/estimated from photos|approximated/);
+    }
+    expect(AIRFRAME_TABLE.E3TF!.note).toMatch(/approximated/);
+  });
+
   it("every merged spec keeps its span, engine and rotor self-consistent", () => {
     for (const [name, spec] of specs()) {
       if (spec.rotor) expect(spec.spanM, `${name} span = rotor diameter`).toBe(spec.rotor.diameterM);
@@ -178,4 +200,27 @@ describe("validateAirframeSpec rejects broken specs", () => {
   rejects((s) => {
     s.wing.sweepDeg = 95;
   }, "sweep angle outside the plausible range");
+  rejects((s) => {
+    (s.wing as { mount?: string }).mount = "upper";
+  }, "wing mount outside high|mid|low");
+  rejects((s) => {
+    (s.tail as { mount?: string }).mount = "top";
+  }, "tail mount outside high|mid|low");
+  rejects((s) => {
+    (s.fin as { count?: number }).count = 3;
+  }, "fin count outside 1|2");
+
+  it("accepts high/mid/low mounts and a twin fin", () => {
+    for (const mount of ["high", "mid", "low"] as const) {
+      const w = base();
+      w.wing.mount = mount;
+      expect(validateAirframeSpec(w)).toBeNull();
+      const t = base();
+      t.tail.mount = mount;
+      expect(validateAirframeSpec(t)).toBeNull();
+    }
+    const twin = base();
+    twin.fin.count = 2;
+    expect(validateAirframeSpec(twin)).toBeNull();
+  });
 });
