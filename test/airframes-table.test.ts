@@ -171,6 +171,19 @@ describe("airframe table entries", () => {
     for (const [k, n] of Object.entries(counts)) expect.soft(airframeFor(k)!.engines.count, k).toBe(n);
   });
 
+  it("engine counts: every GA piston and light-jet entry names the true count", () => {
+    const counts: Record<string, number> = {
+      C150: 1, C182: 1, C206: 1, C210: 1, PA22: 1, PA24: 1, PA32: 1, P32T: 1, PA46: 1,
+      BE36: 1, B35: 1, BL8: 1, ST75: 1, M20: 1, MUSK: 1, SR22: 1, RV9: 1, E300: 1, SONX: 1,
+      C310: 2, C402: 2, C441: 2, PA30: 2, PA31: 2, PA44: 2, D55: 2, DC3: 2, DO28: 2, BN2P: 2,
+      P68: 2, DA42: 2, AC90: 2,
+      SF25: 1,
+      C25B: 2, C560: 2, C750: 2, LJ35: 2, GIV: 2, P180: 2, FA7X: 2,
+    };
+    for (const [k, n] of Object.entries(counts)) expect.soft(airframeFor(k)!.engines.count, k).toBe(n);
+    expect(airframeFor("FA7X")!.engines.tailAux).toBe(1); // two wing pods + one S-duct
+  });
+
   it("turboprop empennage: the ATRs, 328 and 1900 are T-tails; Dash 8s and An-24s are not", () => {
     for (const k of ["AT45", "AT75", "D328", "B190"]) expect(airframeFor(k)!.tail.tTail, k).toBe(true);
     for (const k of ["DH8B", "DH8C", "A748", "AN24", "B200"]) expect(airframeFor(k)!.tail.tTail, k).toBe(false);
@@ -335,24 +348,22 @@ describe("validateAirframeSpec rejects broken specs", () => {
 
 // Every pack name the resolver can emit must resolve through airframeFor
 // (entry, alias, or family template). This list carries the names of the
-// not-yet-authored batches — GA piston, bizjets, helicopters and military
-// fighters/attack — and each batch removes its part as it lands; the last
+// not-yet-authored batches — helicopters and military fighters/attack —
+// and each batch removes its part as it lands; the last
 // batch empties it. DC10, MD11 and RJ85 landed with the S-duct tail-aux
 // engine rule. V22 fast (a tiltrotor) stays out by ruling: no fixed-wing
-// or rotorcraft spec can carry its planform.
+// or rotorcraft spec can carry its planform. ASK21 (a pure sailplane) stays
+// out by ruling: a zero-engine fixed-wing mesh fails the generator floor,
+// and an invented engine would misstate the airframe — the family fallback
+// renders it.
 export const MISSING_BY_DESIGN = new Set<string>([
-  "A109", "A119", "A139", "A169", "A37", "AC90",
-  "AS65", "ASK21", "B1 fast", "B214", "B29", "B35",
-  "B412", "B52", "BE36", "BL8", "BN2P", "C150",
-  "C182", "C206", "C210", "C25B", "C310", "C402",
-  "C441", "C560", "C750", "CH47", "D55", "DA42",
-  "DC3", "DO27", "DO28", "E300", "EC20", "EC35",
-  "EC45", "F15", "F18S", "F22", "F35", "F5",
-  "FA7X", "GIV", "HAWK", "HUNT", "LJ35", "LYNX",
-  "M20", "MI24", "MUSK", "NH90", "P180", "P32T",
-  "P68", "PA22", "PA24", "PA30", "PA31", "PA44",
-  "PA46", "RV9", "S61", "SB39", "SF25", "SONX",
-  "SR22", "ST75", "T38", "TOR fast", "UH1", "V22 fast",
+  "A109", "A119", "A139", "A169", "A37",
+  "AS65", "ASK21", "B1 fast", "B214", "B29", "B412",
+  "B52", "CH47", "EC20", "EC35", "EC45",
+  "F15", "F18S", "F22", "F35", "F5",
+  "HAWK", "HUNT", "LYNX", "MI24", "NH90",
+  "S61", "SB39", "T38", "TOR fast", "UH1",
+  "V22 fast",
 ]);
 
 const packNames = (): string[] => {
