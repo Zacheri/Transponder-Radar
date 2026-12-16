@@ -161,6 +161,16 @@ describe("airframe table entries", () => {
     }
   });
 
+  it("engine counts: every batch-B entry names the true count", () => {
+    const counts: Record<string, number> = {
+      DH8B: 2, DH8C: 2, DH8D: 2, B190: 2, B200: 2, AT45: 2, AT75: 2, TWEN: 2,
+      F406: 2, D228: 2, D328: 2, A748: 2, SF34: 2, AN24: 2, AN26: 2, AN28: 2,
+      C295: 2, P8: 2, KC2: 2, AN12: 4, IL76: 4, A400: 4, C5: 4, C17: 4,
+      P1: 4, P3: 4, E8: 4, B703: 4, SGUP: 4, PC6T: 1, PC9: 1, PC12: 1, U2: 1, Q4: 1,
+    };
+    for (const [k, n] of Object.entries(counts)) expect.soft(airframeFor(k)!.engines.count, k).toBe(n);
+  });
+
   it("turboprop empennage: the ATRs, 328 and 1900 are T-tails; Dash 8s and An-24s are not", () => {
     for (const k of ["AT45", "AT75", "D328", "B190"]) expect(airframeFor(k)!.tail.tTail, k).toBe(true);
     for (const k of ["DH8B", "DH8C", "A748", "AN24", "B200"]) expect(airframeFor(k)!.tail.tTail, k).toBe(false);
