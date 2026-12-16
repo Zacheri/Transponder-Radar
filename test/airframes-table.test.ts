@@ -156,8 +156,32 @@ describe("airframe table entries", () => {
     for (const k of Object.keys(AIRFRAME_TABLE)) {
       if (!["narrowbody", "widebody", "regionaljet"].includes(AIRFRAME_TABLE[k]!.family)) continue;
       if (k === "RJ85") continue; // the high-wing regional quad is the exception
+      if (k === "SGUP" || k === "IL76") continue; // high-wing widebody cargo types, not jetliners
       expect(airframeFor(k)!.wing.mount, k).toBe("low");
     }
+  });
+
+  it("turboprop empennage: the ATRs, 328 and 1900 are T-tails; Dash 8s and An-24s are not", () => {
+    for (const k of ["AT45", "AT75", "D328", "B190"]) expect(airframeFor(k)!.tail.tTail, k).toBe(true);
+    for (const k of ["DH8B", "DH8C", "A748", "AN24", "B200"]) expect(airframeFor(k)!.tail.tTail, k).toBe(false);
+  });
+
+  it("heavy transports stand high-wing T-tailed; C-17 and An-28 carry twin fins", () => {
+    for (const k of ["C5", "C17", "IL76", "A400"]) {
+      const m = airframeFor(k)!;
+      expect(m.wing.mount, k).toBe("high");
+      expect(m.tail.tTail, k).toBe(true);
+    }
+    expect(airframeFor("C17")!.fin.count).toBe(2);
+    expect(airframeFor("AN28")!.fin.count).toBe(2);
+  });
+
+  it("mission entries: E-8 rides the 707 dims under a rotodome, Q4 is extreme-aspect", () => {
+    expect(airframeFor("E8")!.rotodome!.diameterM).toBeGreaterThan(6);
+    expect(airframeFor("E8")!.lengthM).toBe(airframeFor("B703")!.lengthM);
+    const q4 = airframeFor("Q4")!;
+    expect(q4.spanM / q4.lengthM).toBeGreaterThan(2.5);
+    expect(q4.engines.count).toBe(1);
   });
 
   it("the A-10 carries a mirrored fin pair under a conventional tailplane", () => {
@@ -230,6 +254,9 @@ describe("validateAirframeSpec rejects broken specs", () => {
     s.engines.tailAux = 1;
   }, "engine total above 4");
   rejects((s) => {
+    s.engines.tailAux = 2;
+  }, "two centerline tail-duct engines");
+  rejects((s) => {
     s.engines.tailAux = -1;
   }, "negative tail aux");
   rejects((s) => {
@@ -298,30 +325,24 @@ describe("validateAirframeSpec rejects broken specs", () => {
 
 // Every pack name the resolver can emit must resolve through airframeFor
 // (entry, alias, or family template). This list carries the names of the
-// not-yet-authored batches — GA piston, turboprop/bizjet, helicopters and
-// military — and each batch removes its part as it lands; the last batch
-// empties it. Jetliner exclusion: B703 (author-cap overflow); DC10, MD11
-// and RJ85 landed with the S-duct tail-aux engine rule.
+// not-yet-authored batches — GA piston, bizjets, helicopters and military
+// fighters/attack — and each batch removes its part as it lands; the last
+// batch empties it. DC10, MD11 and RJ85 landed with the S-duct tail-aux
+// engine rule. V22 fast (a tiltrotor) stays out by ruling: no fixed-wing
+// or rotorcraft spec can carry its planform.
 export const MISSING_BY_DESIGN = new Set<string>([
-  "A109", "A119", "A139", "A169", "A37", "A400",
-  "A748", "AC90", "AN12", "AN24", "AN26", "AN28",
-  "AS65", "ASK21", "AT45", "AT75", "B1 fast", "B190",
-  "B190D", "B200", "B214", "B29", "B35", "B412",
-  "B52", "B703", "BE36", "BL8", "BN2P", "C130",
-  "C150", "C17", "C182", "C206", "C210", "C25B",
-  "C295", "C310", "C402", "C441", "C5", "C560",
-  "C750", "CH47", "D228", "D328", "D55", "DA42",
-  "DC3", "DH8B", "DH8C", "DO27", "DO28", "E300",
-  "E8", "EC20", "EC35", "EC45", "F15", "F18S",
-  "F22", "F35", "F406", "F5", "FA7X", "GIV",
-  "HAWK", "HUNT", "IL76", "K35E", "KC10", "KC2",
-  "KC46", "LJ35", "LYNX", "M20", "MI24", "MUSK",
-  "NH90", "P1", "P180", "P3", "P32T", "P68",
-  "P8", "PA22", "PA24", "PA30", "PA31", "PA44",
-  "PA46", "PC12", "PC6T", "PC9", "Q4", "R135",
-  "RV9", "S61", "SB39", "SF25", "SF34", "SGUP",
-  "SONX", "SR22", "ST75", "T38", "TOR fast", "TWEN",
-  "U2", "UH1", "V22 fast",
+  "A109", "A119", "A139", "A169", "A37", "AC90",
+  "AS65", "ASK21", "B1 fast", "B214", "B29", "B35",
+  "B412", "B52", "BE36", "BL8", "BN2P", "C150",
+  "C182", "C206", "C210", "C25B", "C310", "C402",
+  "C441", "C560", "C750", "CH47", "D55", "DA42",
+  "DC3", "DO27", "DO28", "E300", "EC20", "EC35",
+  "EC45", "F15", "F18S", "F22", "F35", "F5",
+  "FA7X", "GIV", "HAWK", "HUNT", "LJ35", "LYNX",
+  "M20", "MI24", "MUSK", "NH90", "P180", "P32T",
+  "P68", "PA22", "PA24", "PA30", "PA31", "PA44",
+  "PA46", "RV9", "S61", "SB39", "SF25", "SONX",
+  "SR22", "ST75", "T38", "TOR fast", "UH1", "V22 fast",
 ]);
 
 const packNames = (): string[] => {
