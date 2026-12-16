@@ -1050,7 +1050,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     family: "turboprop",
     spanM: 15.9,
     lengthM: 12.67,
-    heightM: 4.47,
+    heightM: 4.7,
     fuselageWidthM: 1.5,
     wing: { spanM: 15.9, posFwd: 0.42, rootChordM: 2.2, tipChordM: 1.3, sweepDeg: 0, dihedralDeg: 0, mount: "high" },
     tail: { spanM: 4.6, chordM: 1.3, sweepDeg: 22, posAft: 0.84, dihedralDeg: 0, tTail: false },
