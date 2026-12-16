@@ -706,7 +706,6 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     wing: { spanM: 15.3, posFwd: 0.45, rootChordM: 1.4, tipChordM: 0.5, sweepDeg: 0, dihedralDeg: 2, mount: "low" },
     tail: { spanM: 2.6, chordM: 0.7, sweepDeg: 20, posAft: 0.82, dihedralDeg: 0, tTail: false },
     fin: { heightM: 0.9, chordM: 0.8, sweepDeg: 25 },
-    engines: { count: 1, mount: "fuselage" },
     note: "Scheibe SF-25 Falke motor-glider published dimensions (nose tractor engine, conventional mid-set tail); chords/sweep/stations estimated from photos",
   },
   P68: {
@@ -757,8 +756,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 4.6,
     wing: { spanM: 15.9, posFwd: 0.36, sweepDeg: 0, dihedralDeg: 0, mount: "low" },
     tail: { posAft: 0.82 },
-    engines: { count: 2, mount: "wing" },
-    note: "Cessna Citation Ultra (Model 560) published dimensions (500-series nacelles hug the wing roots); chords/sweep/stations estimated from photos",
+    note: "Cessna Citation Ultra (Model 560) published dimensions (JT15D pair on the aft fuselage; clean wing); chords/sweep/stations estimated from photos",
   },
   C750: {
     family: "bizjet",

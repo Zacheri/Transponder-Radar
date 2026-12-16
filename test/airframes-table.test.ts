@@ -216,9 +216,13 @@ describe("airframe table entries", () => {
       expect.soft([s.spanM, s.lengthM, s.heightM], `${k} envelope`).toEqual(d);
     }
     // The 7X's engines are a rear-fuselage pair plus the S-duct, not pods;
-    // the 500-series Citations carry theirs at the wing roots.
-    const engMount: Record<string, string> = { FA7X: "tail", C560: "wing", AC90: "wing" };
+    // the Citation 500-family JT15Ds sit on the aft fuselage (clean wing);
+    // piston singles take the generator's nose-tractor station.
+    const engMount: Record<string, string> = { FA7X: "tail", C560: "fuselage", AC90: "wing", SF25: "wing" };
     for (const [k, m] of Object.entries(engMount)) expect.soft(airframeFor(k)!.engines.mount, `${k} engine mount`).toBe(m);
+    // Family and geometry facts the review round chased.
+    expect.soft(airframeFor("C441")!.family, "C441 family").toBe("turboprop");
+    expect.soft(airframeFor("C560")!.wing.sweepDeg, "C560 sweep").toBe(0);
     // The Cherokee Six is dead resolver data — the Saratoga entry carries it.
     expect.soft(airframeFor("PA32"), "PA32 is not resolver-emitted").toBeNull();
   });
