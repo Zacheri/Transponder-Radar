@@ -173,7 +173,7 @@ describe("airframe table entries", () => {
 
   it("engine counts: every GA piston and light-jet entry names the true count", () => {
     const counts: Record<string, number> = {
-      C150: 1, C182: 1, C206: 1, C210: 1, PA22: 1, PA24: 1, PA32: 1, P32T: 1, PA46: 1,
+      C150: 1, C182: 1, C206: 1, C210: 1, PA22: 1, PA24: 1, P32T: 1, PA46: 1,
       BE36: 1, B35: 1, BL8: 1, ST75: 1, M20: 1, MUSK: 1, SR22: 1, RV9: 1, E300: 1, SONX: 1,
       C310: 2, C402: 2, C441: 2, PA30: 2, PA31: 2, PA44: 2, D55: 2, DC3: 2, DO28: 2, BN2P: 2,
       P68: 2, DA42: 2, AC90: 2,
@@ -181,7 +181,46 @@ describe("airframe table entries", () => {
       C25B: 2, C560: 2, C750: 2, LJ35: 2, GIV: 2, P180: 2, FA7X: 2,
     };
     for (const [k, n] of Object.entries(counts)) expect.soft(airframeFor(k)!.engines.count, k).toBe(n);
-    expect(airframeFor("FA7X")!.engines.tailAux).toBe(1); // two wing pods + one S-duct
+    expect(airframeFor("FA7X")!.engines.tailAux).toBe(1); // center S-duct + rear-fuselage pair
+  });
+
+  it("tail config and wing posture: each batch C1 entry sits where the airframe sits", () => {
+    // T-tail truth per Jane's/SKYbrary: Learjets and Citations are T-tails;
+    // the Falcon 7X and P.180 are conventional; the Falke is mid-set
+    // conventional.
+    const tTail: Record<string, boolean> = {
+      LJ35: true, FA7X: false, C750: true, C560: true, C25B: true, GIV: true,
+      P180: false, SF25: false, DC3: false,
+    };
+    for (const [k, t] of Object.entries(tTail)) expect.soft(airframeFor(k)!.tail.tTail, `${k} T-tail`).toBe(t);
+    // AC90 (Aero Commander 500/690) is a LOW-wing twin; the Cessna singles
+    // and the strut-braced classics are high; the rest of the batch is low.
+    const mount: Record<string, string> = {
+      PA22: "high", BL8: "high", DO27: "high", DO28: "high", BN2P: "high",
+      C150: "high", C182: "high", C206: "high", C210: "high", AC90: "low",
+      DC3: "low", B35: "low", BE36: "low", D55: "low", MUSK: "low", M20: "low",
+      C310: "low", C402: "low", C441: "low", PA24: "low", PA30: "low",
+      PA31: "low", P32T: "low", PA44: "low", PA46: "low", SR22: "low",
+      RV9: "low", SONX: "low", E300: "low", ST75: "high", SF25: "low",
+      DA42: "low", P68: "low", C25B: "low", C560: "low", C750: "low",
+      LJ35: "low", GIV: "low", FA7X: "low", P180: "high",
+    };
+    for (const [k, w] of Object.entries(mount)) expect.soft(airframeFor(k)!.wing.mount, `${k} wing mount`).toBe(w);
+    // Envelopes that must match the published sheets.
+    const dims: Record<string, [number, number, number]> = {
+      PA22: [10.92, 7.29, 2.03], C210: [10.96, 8.58, 2.94], MUSK: [9.98, 7.82, 2.51],
+      C150: [10.01, 6.58, 2.59], B35: [10.21, 7.95, 2.62],
+    };
+    for (const [k, d] of Object.entries(dims)) {
+      const s = airframeFor(k)!;
+      expect.soft([s.spanM, s.lengthM, s.heightM], `${k} envelope`).toEqual(d);
+    }
+    // The 7X's engines are a rear-fuselage pair plus the S-duct, not pods;
+    // the 500-series Citations carry theirs at the wing roots.
+    const engMount: Record<string, string> = { FA7X: "tail", C560: "wing", AC90: "wing" };
+    for (const [k, m] of Object.entries(engMount)) expect.soft(airframeFor(k)!.engines.mount, `${k} engine mount`).toBe(m);
+    // The Cherokee Six is dead resolver data — the Saratoga entry carries it.
+    expect.soft(airframeFor("PA32"), "PA32 is not resolver-emitted").toBeNull();
   });
 
   it("turboprop empennage: the ATRs, 328 and 1900 are T-tails; Dash 8s and An-24s are not", () => {
