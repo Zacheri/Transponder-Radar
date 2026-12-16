@@ -998,7 +998,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     tail: { spanM: 7.4, chordM: 1.8, sweepDeg: 22, posAft: 0.85, dihedralDeg: 5, tTail: false },
     fin: { heightM: 5.1, chordM: 2.9, sweepDeg: 33 },
     engines: { count: 2, mount: "wing" },
-    note: "De Havilland Canada Dash 8-100/200 published dimensions; high wing, two PT6A; fuselage width estimated from the 2.52 m cabin; chords/sweep/stations estimated from photos",
+    note: "De Havilland Canada Dash 8-100/200 published dimensions; high wing, two engines; fuselage width estimated from the 2.52 m cabin; chords/sweep/stations estimated from photos",
   },
   DH8C: {
     family: "turboprop",
@@ -1010,7 +1010,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     tail: { spanM: 7.4, chordM: 1.8, sweepDeg: 22, posAft: 0.85, dihedralDeg: 5, tTail: false },
     fin: { heightM: 5.1, chordM: 2.9, sweepDeg: 33 },
     engines: { count: 2, mount: "wing" },
-    note: "De Havilland Canada Dash 8-300 published dimensions; high wing, two PT6A; fuselage width estimated from the 2.52 m cabin; chords/sweep/stations estimated from photos",
+    note: "De Havilland Canada Dash 8-300 published dimensions; high wing, two engines; fuselage width estimated from the 2.52 m cabin; chords/sweep/stations estimated from photos",
   },
   AT45: {
     family: "turboprop",
@@ -1049,13 +1049,14 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
   F406: {
     family: "turboprop",
     spanM: 15.9,
-    lengthM: 12.06,
+    lengthM: 12.67,
     heightM: 4.47,
     fuselageWidthM: 1.5,
     wing: { spanM: 15.9, posFwd: 0.42, rootChordM: 2.2, tipChordM: 1.3, sweepDeg: 0, dihedralDeg: 0, mount: "high" },
     tail: { spanM: 4.6, chordM: 1.3, sweepDeg: 22, posAft: 0.84, dihedralDeg: 0, tTail: false },
     fin: { heightM: 2.4, chordM: 1.6, sweepDeg: 30 },
-    note: "Gates Raytheon Ranger 400 Caravan II published dimensions (PT6A conversion of the Cessna 208B Grand Caravan tube; cf. the C208 entry); fuselage width estimated from the 208B tube; chords/sweep/stations estimated from photos",
+    engines: { count: 2, mount: "wing" },
+    note: "renders the Cessna 208B Grand Caravan per the resolver mapping (208B/408 model codes; cf. the C208 entry); for the record, the F406 pack name honors the Reims-Cessna Caravan II, a twin Cessna 404 derivative unrelated to the 208; Grand Caravan EX spec-sheet dimensions; chords/sweep/stations estimated from photos",
   },
   PC6T: {
     family: "turboprop",
