@@ -323,10 +323,10 @@ describe("createAirframeIconLoader", () => {
   it("builds each spec once: the ring cache survives a second color", async () => {
     const map = fakeMap();
     const rings = [Float32Array.from([0, 0, 1, 0, 1, 1])];
-    let builds = 0;
+    let loads = 0;
     const loader = createAirframeIconLoader(map as unknown as maplibregl.Map, {
       loadKernel: async () => {
-        builds++;
+        loads++;
         return {
           kernel: { build: () => ({ mesh: { positions: new Float32Array(), normals: new Float32Array(), indices: new Float32Array() }, plan: { rings } }) },
           encode: () => new Float64Array(28),
@@ -334,13 +334,33 @@ describe("createAirframeIconLoader", () => {
       },
       createCanvas: () => fakeCanvas(),
     });
-    // let the kernel promise settle before the first ensure
+    loader.ensure("af:B738", civ); // first raster need: fires + settles the load
     await Promise.resolve();
     await Promise.resolve();
-    loader.ensure("af:B738", civ);
-    loader.ensure("af:B738", "#ef5350");
-    expect(builds).toBe(1); // loadKernel called once per loader
+    loader.ensure("af:B738", "#ef5350"); // ring cache hit: nothing rebuilds
+    expect(loads).toBe(1); // loadKernel fires once per loader
     expect(map.addImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("creation alone never loads the kernel; first raster need fires it once", async () => {
+    const map = fakeMap();
+    let loads = 0;
+    const loader = createAirframeIconLoader(map as unknown as maplibregl.Map, {
+      loadKernel: async () => {
+        loads++;
+        return null;
+      },
+      createCanvas: () => fakeCanvas(),
+    });
+    expect(loads).toBe(0);
+    loader.ensure("af:NOT_A_TYPE", civ); // a pure miss rasterizes nothing
+    expect(loads).toBe(0);
+    loader.ensure("af:B738", civ);
+    expect(loads).toBe(1);
+    loader.ensure("af:B738", "#ef5350");
+    loader.ensure("af:C130", civ);
+    expect(loads).toBe(1);
+    await Promise.resolve();
   });
 
   it("an unknown key registers nothing and never throws", () => {

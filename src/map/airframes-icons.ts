@@ -15,9 +15,10 @@
 // failed-set retry: a key with no spec (or a kernel that cannot build it)
 // is a permanent miss, and features.ts falls back to the family raster.
 //
-// Emergency net: an unresolvable key whose name matches one of the retired
-// family SVGs rasterizes through the src/map/icons.ts pipeline instead —
-// those files stay on disk for exactly this.
+// Keys with no spec register NOTHING: the net is features.ts falling back
+// to the kind's procedural af:<family> raster, which main.refresh
+// pre-registers on every refresh. The family SVGs in src/assets/icons/
+// stay on disk as emergency hand-replacement art only.
 
 import { afIconName, airframeKeyFromIcon } from "../../shared/craft.js";
 import { airframeFor, type AirframeSpec } from "../../shared/airframes.js";
@@ -111,9 +112,17 @@ export function createAirframeIconLoader(
   // forever; undefined = still loading — the first frames use the reference,
   // which is bit-identical, so the bind is invisible).
   let kernelMod: KernelModule | null | undefined = undefined;
-  void (deps.loadKernel ?? loadKernelOnce)().then((mod) => {
-    kernelMod = mod;
-  });
+  let kernelStarted = false;
+  // First raster need fetches the kernel (window-guarded dynamic import,
+  // once per page) — loader creation, or a map that never shows air, never
+  // touches wasm.
+  function startKernel(): void {
+    if (kernelStarted) return;
+    kernelStarted = true;
+    void (deps.loadKernel ?? loadKernelOnce)().then((mod) => {
+      kernelMod = mod;
+    });
+  }
   // Plan rings per airframe key (null = no spec, a permanent miss); the
   // raster per key+color, so a kernel build never runs twice for one spec —
   // the kernel loader bump-allocates its input row on every build().
@@ -126,6 +135,7 @@ export function createAirframeIconLoader(
       ringCache.set(key, null);
       return null;
     }
+    startKernel();
     let rings: Float32Array[] | null = null;
     if (kernelMod) {
       const geom = kernelMod.kernel.build(kernelMod.encode(spec));

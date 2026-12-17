@@ -486,29 +486,13 @@ describe("procedural icon catalog route", () => {
   // pattern the pack fixture used, minus the pack.
   const appTmp = mkdtempSync(join(tmpdir(), "radar-airframe-cat-it-"));
   let server: Awaited<ReturnType<typeof buildApp>>;
+  let port: number;
 
   beforeAll(async () => {
     const store = new CraftStore();
-    const hub = new Hub({
-      store,
-      batchMs: 50,
-      aisFlushMs: 50,
-      statusPayload: () => ({
-        feeds: {
-          opensky: { lastOkAt: null, lastError: null, pollMs: 120000 },
-          ais: { connected: false, enabled: false, lastError: null, lastMessageAt: null, flushMs: 50, secondary: { enabled: false, connected: false, lastError: null, lastMessageAt: null, attributions: [] } },
-        },
-        history: { from: null, to: null, snapshots: 0, usedBytes: 0, pinnedBytes: 0, snapshotMs: 60000 },
-        settings: { storageCapGb: 10, ramCacheGb: 1, cacheUsedBytes: 0, homeRegion: null },
-        pins: [],
-        staleMs: 120000,
-        faa: { state: "loading", updatedAt: null, aircraft: 0, lastError: null },
-        icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
-        hotzones: [],
-      }),
-    });
     // Stub feed clients: pointing the real pollers anywhere would risk
-    // network access (hermetic test).
+    // network access (hermetic test). No hub injection: the server's own
+    // status payload is part of what this case pins.
     const noPoller = {
       feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
       setPollInterval: () => {},
@@ -521,7 +505,9 @@ describe("procedural icon catalog route", () => {
       start: () => {},
       stop: () => {},
     } as unknown as AisClient;
-    server = await buildApp({ store, hub, opensky: noPoller, ais: noAis, recorder: null, faa: null, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
+    server = await buildApp({ store, opensky: noPoller, ais: noAis, recorder: null, faa: null, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
+    await server.app.listen({ port: 0, host: "127.0.0.1" });
+    port = (server.app.server.address() as { port: number }).port;
   });
 
   afterAll(async () => {
@@ -542,6 +528,20 @@ describe("procedural icon catalog route", () => {
   it("the retired pack routes are gone", async () => {
     expect((await server.app.inject({ url: "/icons/list" })).statusCode).toBe(404);
     expect((await server.app.inject({ url: "/icons/rk%3ABAZ" })).statusCode).toBe(404);
+  });
+
+  it("the server's own status frame pins the retired-pack icons constant", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const messages: any[] = [];
+    ws.on("message", (d) => messages.push(JSON.parse(d.toString())));
+    await waitFor(() => messages.some((m) => m.type === "status"), 3000);
+    expect(messages.find((m) => m.type === "status").icons).toEqual({
+      state: "absent",
+      count: 0,
+      updatedAt: null,
+      lastError: null,
+    });
+    ws.close();
   });
 });
 

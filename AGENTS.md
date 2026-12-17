@@ -788,7 +788,8 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `airframeKeyFromIcon` (procedural `af:` naming).
   `shared/credits.ts` — the OpenSky `/states/*` credit law: `statesCallCost(w,h)` (≤25 sq°=1, ≤100=2, ≤400=3, else 4) + `creditsPerDay` — one table shared by the funding loop and the UI readouts; `shared/pack-transforms.ts` — pack silhouette transforms (line→fill,
   near‑white‑only recolor, image‑type sniff): pure string/byte surgery,
-  Node‑testable, shared by the catalog page and the browser loader.
+  Node‑testable, used by the catalog page (`PACK_COLORS`) and tests — the
+  pack's browser loader retired with wave 25.
   Sea icon names are 1:1 with kinds; air icon names are `af:<key>` with the
   kind's `af:<family>` fallback (see Aircraft icons; family emergency-net SVGs
   in `src/assets/icons/*.svg`, 24×24).
