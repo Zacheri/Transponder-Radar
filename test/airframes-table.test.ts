@@ -256,6 +256,74 @@ describe("airframe table entries", () => {
     expect(a10.tail.tTail).toBe(false);
   });
 
+  it("batch D rotorcraft: rotor present, heli-class family, published rotor diameters", () => {
+    const rotors: Record<string, number> = {
+      A109: 11.0, A119: 10.83, A139: 13.79, A169: 12.12, AS65: 11.94,
+      B214: 15.29, B412: 14.63, EC20: 10.0, EC35: 10.2, EC45: 11.0,
+      LYNX: 12.8, MI24: 17.3, NH90: 16.3, S61: 18.9, UH1: 14.63,
+    };
+    for (const [k, d] of Object.entries(rotors)) {
+      const s = airframeFor(k)!;
+      expect.soft(s.rotor?.diameterM, `${k} rotor diameter`).toBe(d);
+      expect(["bizheli", "heli", "milheli"], `${k} heli-class family`).toContain(s.family);
+    }
+  });
+
+  it("batch D fixed-wings: true engine counts and mounts", () => {
+    const eng: Record<string, [number, string]> = {
+      A37: [2, "fuselage"], "B1 fast": [4, "wing"], B29: [4, "wing"], B52: [4, "wing"],
+      F15: [2, "fuselage"], F18S: [2, "fuselage"], F22: [2, "fuselage"], F35: [1, "fuselage"],
+      F5: [2, "fuselage"], HAWK: [1, "fuselage"], HUNT: [1, "fuselage"], SB39: [1, "fuselage"],
+      T38: [2, "fuselage"], "TOR fast": [2, "fuselage"],
+    };
+    for (const [k, [n, m]] of Object.entries(eng)) {
+      expect.soft(airframeFor(k)!.engines.count, `${k} engine count`).toBe(n);
+      expect.soft(airframeFor(k)!.engines.mount, `${k} engine mount`).toBe(m);
+    }
+  });
+
+  it("batch D empennage: T-tail and fin truth per type", () => {
+    expect.soft(airframeFor("A37")!.tail.tTail, "A-37 T-tail").toBe(true);
+    expect.soft(airframeFor("B1 fast")!.tail.tTail, "B-1B T-tail").toBe(true);
+    for (const k of ["B29", "B52", "F15", "F18S", "F22", "F35", "F5", "HAWK", "HUNT", "SB39", "T38", "TOR fast"]) {
+      expect.soft(airframeFor(k)!.tail.tTail, `${k} conventional tail`).toBe(false);
+    }
+    for (const k of ["F15", "F18S", "F22", "F35"]) {
+      expect.soft(airframeFor(k)!.fin.count, `${k} canted twin fins`).toBe(2);
+    }
+    for (const k of ["A37", "B1 fast", "B29", "B52", "F5", "HAWK", "HUNT", "SB39", "T38", "TOR fast"]) {
+      expect.soft(airframeFor(k)!.fin.count, `${k} single fin`).toBe(1);
+    }
+  });
+
+  it("batch D wing posture: bombers and trainers sit where the wing sits", () => {
+    const mount: Record<string, string> = {
+      B29: "low", B52: "high", "B1 fast": "mid", A37: "low", HAWK: "low", HUNT: "low",
+    };
+    for (const [k, w] of Object.entries(mount)) {
+      expect.soft(airframeFor(k)!.wing.mount, `${k} wing mount`).toBe(w);
+    }
+  });
+
+  it("batch D envelopes: span/length/height match the published sheets", () => {
+    const dims: Record<string, [number, number, number]> = {
+      A109: [11.0, 13.04, 3.5], A119: [10.83, 12.92, 3.6], A139: [13.79, 16.66, 4.98],
+      A169: [12.12, 14.65, 4.5], AS65: [11.94, 13.73, 4.06], B214: [15.29, 18.35, 3.91],
+      B412: [14.63, 17.09, 4.32], EC20: [10.0, 11.52, 3.4], EC35: [10.2, 12.16, 3.51],
+      EC45: [11.0, 13.54, 3.45], S61: [18.9, 22.2, 5.32], UH1: [14.63, 17.62, 4.41],
+      LYNX: [12.8, 15.24, 3.73], MI24: [17.3, 21.35, 3.97], NH90: [16.3, 19.56, 5.31],
+      A37: [10.93, 8.61, 2.7], "B1 fast": [41.76, 44.81, 10.36], B29: [43.05, 30.18, 8.46],
+      B52: [56.39, 48.5, 12.4], F15: [13.05, 19.43, 5.64], F18S: [13.62, 18.31, 4.88],
+      F22: [13.56, 18.92, 5.08], F35: [10.67, 15.67, 4.39], F5: [8.13, 14.38, 4.08],
+      HAWK: [9.94, 12.43, 3.98], HUNT: [10.26, 13.98, 4.01], SB39: [8.4, 14.9, 4.5],
+      T38: [7.7, 14.13, 3.92], "TOR fast": [13.91, 16.72, 5.95],
+    };
+    for (const [k, d] of Object.entries(dims)) {
+      const s = airframeFor(k)!;
+      expect.soft([s.spanM, s.lengthM, s.heightM], `${k} envelope`).toEqual(d);
+    }
+  });
+
   it("every entry note admits its estimated geometry", () => {
     for (const [k, entry] of Object.entries(AIRFRAME_TABLE)) {
       expect(entry.note, k).toMatch(/estimated from photos|approximated/);
@@ -390,24 +458,13 @@ describe("validateAirframeSpec rejects broken specs", () => {
 });
 
 // Every pack name the resolver can emit must resolve through airframeFor
-// (entry, alias, or family template). This list carries the names of the
-// not-yet-authored batches — helicopters and military fighters/attack —
-// and each batch removes its part as it lands; the last
-// batch empties it. DC10, MD11 and RJ85 landed with the S-duct tail-aux
-// engine rule. V22 fast (a tiltrotor) stays out by ruling: no fixed-wing
-// or rotorcraft spec can carry its planform. ASK21 (a pure sailplane) stays
-// out by ruling: a zero-engine fixed-wing mesh fails the generator floor,
-// and an invented engine would misstate the airframe — the family fallback
-// renders it.
-export const MISSING_BY_DESIGN = new Set<string>([
-  "A109", "A119", "A139", "A169", "A37",
-  "AS65", "ASK21", "B1 fast", "B214", "B29", "B412",
-  "B52", "CH47", "EC20", "EC35", "EC45",
-  "F15", "F18S", "F22", "F35", "F5",
-  "HAWK", "HUNT", "LYNX", "MI24", "NH90",
-  "S61", "SB39", "T38", "TOR fast", "UH1",
-  "V22 fast",
-]);
+// (entry, alias, or family template). This list carries only the names that
+// stay out by ruling: V22 fast (a tiltrotor) and CH47 (a tandem rotor) carry
+// planforms no fixed-wing or single-rotor spec can express, and ASK21 (a pure
+// sailplane) fails the generator's engine floor — an invented engine would
+// misstate the airframe, so the family fallback renders it. DC10, MD11 and
+// RJ85 landed with the S-duct tail-aux engine rule.
+export const MISSING_BY_DESIGN = new Set<string>(["ASK21", "CH47", "V22 fast"]);
 
 const packNames = (): string[] => {
   const out = new Set<string>();
