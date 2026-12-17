@@ -36,5 +36,5 @@ coverage/
 # working docs (papertrails, research) — never commit
 /ML_Docs/
 
-# rust pilot build artifacts (the committed kernel lives at src/map/air3d_kernel.wasm)
-rust/air3d/target/
+# rust kernel build artifacts (the committed kernels live at src/map/*_kernel.wasm)
+rust/*/target/
