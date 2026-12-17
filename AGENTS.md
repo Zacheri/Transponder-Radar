@@ -13,7 +13,8 @@ procedurally-drawn model-driven plan-view aircraft icons (see Aircraft icons bel
 a tabbed settings modal (incl. the kind filters) opened from the
 control-row gear, live aircraft poll-rate slider, timeline rewind, a status
 HUD, a live traffic monitor panel, a globe/flat projection toggle, a
-globe-only 3D aircraft altitude view, and user-drawn ADS-B/AIS map
+globe-only 3D aircraft view (procedural meshes, plus an altitude mode), and
+user-drawn ADS-B/AIS map
 sections.
 
 ## Commands
@@ -24,9 +25,9 @@ sections.
 | `npm test` | Vitest, `test/**/*.test.ts` — **gate: all pass** |
 | `npm run typecheck` | `tsc --noEmit` — **gate: clean** |
 | `npm run build` | Vite build — **gate: succeeds** (maplibre-gl >500 kB chunk warning is an accepted exception) |
-| `npm run build:wasm` | Rebuild the Rust air-3d bake kernel (cargo) + refresh the committed `src/map/air3d_kernel.wasm` — only needed when `rust/` changes |
+| `npm run build:wasm` | Rebuild both Rust kernels (cargo: the air-3d bake + the wave-25 airframes geometry kernel) + refresh the committed `src/map/*_kernel.wasm` artifacts — only needed when `rust/` changes |
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
-| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels), `app` (boots the app; gear/modal, projection toggle under churn), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `texture` (getImage/uniform contracts); advisory `projection`. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
+| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels, incl. the wave-25 instanced mesh pass), `app` (boots the app; gear/modal, projection toggle under churn, mesh-hatch boot posture), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `walls` (section/hot-zone walls never occlude craft or trails), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `texture` (getImage/uniform contracts); advisory `projection`. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
 
 `npm run lint` is broken repo-wide (pre-existing: no eslint config). It is NOT
 part of the gate.
@@ -429,9 +430,11 @@ emitted value passes through the airframe table (rule `pack` → `af:<key>` when
 a spec exists, else `af:<rule family>`). Real-data traps unchanged (Cessna
 codes carry no C prefix; `F28F` mfr-decides; `S`-prefix needs mfr; `FALCON`
 needs DASSAULT; `B350` vs `B35`; `K120` but not `K1200`; `tanker_air` avoids
-the sea `tanker`). Colors stay domain-keyed (memory #16): civil `#4fc3f7`,
-military families `#ef5350`, baked at rasterization into the registration id
-`af:<key>@<hex>` — two colors of one silhouette are two images.
+the sea `tanker`). Color is the kind's map color (`KINDS[kind].color` with
+`radar.iconColors` overrides — `src/data/icon-colors.ts`), baked at
+rasterization into the registration id `af:<key>@<hex>` — two colors of one
+silhouette are two images (the domain pair civil `#4fc3f7`/military
+`#ef5350` now lives only in the catalog page, `PACK_COLORS`).
 
 **Legacy replay snapshots (hard invariant):** pre-wave-25 `icon` values —
 `pw:B737`, `rk:C130`, `pd:E3`, bare family names, or absent — must never blank.
@@ -639,10 +642,12 @@ Counting caveats (verified Nov 2026):
 - The device series is machine-wide by construction: other apps' traffic
   dilutes the radar-vs-device comparison (that is the point of the panel).
 
-## 3D aircraft view — wave 15 (`src/map/air3d.ts`, `src/map/air3d-wiring.ts`, `src/data/air3d-cfg.ts`)
+## 3D aircraft view — waves 15+25 (`src/map/air3d.ts`, `src/map/air3d-wiring.ts`, `src/data/air3d-cfg.ts`, `src/data/airframe-cfg.ts`)
 
-Globe-only altitude view. Settings modal (Map tab): "3D altitude view" checkbox
-(`radar.air3d`, default **off**) + exaggeration (`radar.air3dExag`: "auto"
+Globe-only 3D air rendering: ONE custom layer (`air-3d`) owns all globe air
+drawing in two placements (wave 25). The altitude view — Settings modal
+(Map tab): "3D altitude view" checkbox (`radar.air3d`, default **off**) +
+exaggeration (`radar.air3dExag`: "auto"
 — zoom-driven, targeting ≈40 px at FL350 at EVERY zoom (capped 20× low,
 compresses below 1× high so leader lines never ride off-screen — wave 22)
 — or manual 1–20). Icon
@@ -652,17 +657,37 @@ nominal world-span meters drew 2.4–3.8× too large — the perspective globe
 does not render at the nominal span); the whole pass draws depth-WRITE-OFF/
 test-ON (coplanar quads Z-fight otherwise; disabling the TEST instead drops
 far-side craft through the globe); bank/pitch ride EMA smoothers (α0.3) —
-raw per-frame Δheading/vertical-rate flicker with ADS-B noise. While on,
-the custom layer `air-3d` (renderingMode `"3d"`, anchored
+raw per-frame Δheading/vertical-rate flicker with ADS-B noise. In the
+altitude placement the layer (`air-3d`, renderingMode `"3d"`, anchored
 `addLayer(air3d, "craft-icons")`) draws air craft as altitude-placed
-silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
+silhouettes + leader lines (ground→altitude, 70 % kind color); silhouette
 art comes from a lazily rebuilt texture atlas packed from the exact
 `map.getImage(...)` rasters already registered (family net + procedural
 `af:` rasters, mixed 48/96 px — image registration has no events, so the diff sits at the
 settled `setCraft` seam; `resolveImageLike` unwraps the StyleImage ENTRY
 5.24.1's `getImage` actually returns — `{data, userImage}`, no top-level
 width/height — treating only the raw shape once emptied the atlas
-silently in-browser). The flat air subset hides via
+silently in-browser). Wave 25: the atlas quad pass is the RASTER half of
+both placements — gated only by the "Aircraft 3D models" hatch
+(`radar.airMesh3d`, default **ON**): `airMeshLOD()` partitions the feed
+every frame at `MESH_LOD_PX = 12` screen px, disjoint and total (no
+vanish, no double-draw at the boundary). Craft ≥ 12 px with an airframe
+spec draw as instanced meshes — flat-shaded triangle soup from
+`buildAirframe(spec).mesh` (JS reference via `meshGeometry()`; key from
+`meshKeyFor()`, which also absorbs legacy icon spellings), one static
+geometry VBO + instance buffer + VAO per type (`MESH_INSTANCE_ROWS` = 16
+rows/instance, **per-instance color rgb** — meshes need no `@hex`
+registration keying), one instanced draw per type; craft below the
+threshold, keys without a spec, or everything with the hatch off take the
+raster quads (with the hatch off AND altitude off the layer leaves the
+map and the native flat icons return). Surface placement forces
+pitch/roll to zero (top-down); altitude placement rides the full
+smoothed attitude; altitude wins the placement when both are on.
+`radar.iconScale` (50–200 %, Map tab "Icon size" slider + quick settings;
+corrupt → 100, `src/data/airframe-cfg.ts`) scales the flat `craft-icons`
+`icon-size` expression, the mesh world span, the LOD size decision and
+the pick radius. While the layer is live — layer presence decides, either
+placement — the flat air subset hides via
 `["!=",["get","domain"],"air"]` composed on top of the kind filter on
 **all three craft layers** — `craft-icons`, `craft-labels`,
 `craft-sublabels` (features carry `domain`; `air3d-wiring` is the sole
@@ -677,8 +702,14 @@ lifted silhouette is a visible artifact — wave 15 final review M-2).
 Altitude is feet end-to-end (geo-preferred,
 baro-fallback); the feet→meters conversion happens only inside the layer.
 On mercator the layer stays out of the style, flat icons keep the full set,
-and the controls render disabled with a "Switch to globe to enable" hint.
-Re-applied on every style build and every `projectiontransition`. Enabling
+and the 3D controls (altitude checkbox + exaggeration pair + models hatch)
+render disabled with a "Switch to globe to enable" hint.
+Re-applied on every style build and every `projectiontransition`; a mode
+flip that keeps the layer alive (altitude ↔ mesh-only, hatch while altitude
+runs) applies IN PLACE via `setPlacement`/`setMeshes` — same instance, no
+re-seed — and the projection flip is the only while-open teardown that
+disposes the instance (dispose is terminal: no stale GPU buffers after a
+flip). Enabling
 (or re-adding after a projection flip) while rewound seeds the layer from
 the LAST REPLAY FRAME, never the live store, and `refresh()` never feeds
 the 3D layer while rewound (spec §C). Hit
@@ -691,13 +722,16 @@ accepted). Draw order inside the layer: leader lines write NO depth
 — icons always sit atop the lines, and globe/wall occlusion is unaffected.
 Click/hover route through the 3D pick ahead of the flat
 query. A throwing `render()` self-disables with one `console.warn`: flat
-icons restore immediately, the checkbox mirrors reality, nothing persists —
-`radar.air3d` keeps the ON wish (settings = wish, restore = reality; a
-reload retries, one click revives). While a selection shows a recorded
-trail, the trail also draws LIFTED through the layer (own LINE_STRIP pass,
+icons restore immediately and the checkbox for the placement that died
+mirrors reality (altitude death flips the 3D row off, surface death the
+models hatch), nothing persists — both stored wishes survive a reload
+(settings = wish, restore = reality; a reload retries, one click revives).
+While a selection shows a recorded trail and altitude placement is live,
+the trail also draws LIFTED through the layer (own LINE_STRIP pass,
 trails read at `flight.track` feet alts × exaggeration; the native flat
-`flight-trail` layer is hidden while air-3d lives — the wiring's fourth
-map-side write, re-hidden after style rebuilds). Trail display trims to
+`flight-trail` layer yields to that lifted pass in altitude placement
+only — surface placement never lifts it — the wiring's fourth
+map-side write, re-synced after style rebuilds). Trail display trims to
 the CURRENT FLIGHT in both modes: `trimToCurrentFlight` drops through the
 last on-ground point at the single choke point (`applyTrailLayers`).
 Browser-pending: sphere placement,
@@ -783,13 +817,13 @@ the Rust-WASM kernel pilot lives in `rust/` +
   military, general; sea: cargo, tanker, passenger, military_vessel, fishing,
   sailing, pleasure, tug_work, service, other), `AIR_KINDS`/`SEA_KINDS`,
   `Craft.icon?` (MapLibre image name), `AirKind`, `KIND_FALLBACK_ICON`,
-  `PACK_NAME_PREFIXES`/`isPackIconName` (legacy pack-name registry — replay
-  snapshots), `AF_PREFIX`/`afIconName`/`isAirframeIconName`/
-  `airframeKeyFromIcon` (procedural `af:` naming).
+  `AF_PREFIX`/`afIconName`/`isAirframeIconName`/
+  `airframeKeyFromIcon` (procedural `af:` naming, legacy pack-prefix stripping).
   `shared/credits.ts` — the OpenSky `/states/*` credit law: `statesCallCost(w,h)` (≤25 sq°=1, ≤100=2, ≤400=3, else 4) + `creditsPerDay` — one table shared by the funding loop and the UI readouts; `shared/pack-transforms.ts` — pack silhouette transforms (line→fill,
   near‑white‑only recolor, image‑type sniff): pure string/byte surgery,
-  Node‑testable, used by the catalog page (`PACK_COLORS`) and tests — the
-  pack's browser loader retired with wave 25.
+  Node‑testable; the catalog page consumes only `PACK_COLORS` (its
+  civil/military pair), the transforms stay pinned by tests — the pack's
+  browser loader retired with wave 25.
   Sea icon names are 1:1 with kinds; air icon names are `af:<key>` with the
   kind's `af:<family>` fallback (see Aircraft icons; family emergency-net SVGs
   in `src/assets/icons/*.svg`, 24×24).
@@ -906,11 +940,15 @@ the Rust-WASM kernel pilot lives in `rust/` +
   a `move` listener re-bakes only on cull-cell crossings; measured z7:
   23,623 → 1,261 source features), the Motion
   checkbox flips
-  the flag + persists + rebuilds immediately; 3D altitude view (wave 15) —
-  restores `radar.air3d`/`radar.air3dExag` at boot, re-runs `applyAir3d`
+  the flag + persists + rebuilds immediately; 3D altitude view (wave 15) +
+  wave-25 mesh hatch + icon scale — restores `radar.air3d`/`radar.air3dExag`/
+  `radar.airMesh3d`/`radar.iconScale` at boot, re-runs `applyAir3d`
   on every style build + `projectiontransition`, feeds the layer from both
-  settled seams, routes click/hover through the 3D pick while live, and a
-  self-disable flips the checkbox without persisting),
+  settled seams, routes click/hover through the 3D pick while live, the
+  icon-size slider re-writes the `craft-icons` `icon-size` expression
+  (`iconSizeExpr`) + forwards `setIconScale` to the layer, and a
+  self-disable mirrors the checkbox of the placement that died without
+  persisting),
   `map/` (basemap probe, map creation, icon rasterization, `icon-urls.ts` =
   10 sea SVG imports (`ICON_URLS`, eager) + 13 air family emergency-net SVGs
   (`FAMILY_SVG_URLS`), `airframes-icons.ts` = procedural airframe loader
@@ -929,9 +967,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `craft-icons`),
   `motion.ts` = dead-reckoning `effectivePosition` (air-only, 150 s cap,
   exclusions pass the raw fix) + `startMotionTick` throw-giving loop,
-  `air3d.ts` = the wave 15 3D altitude engine (custom layer `air-3d` — see
-  3D aircraft view above) + `air3d-wiring.ts` = its map glue (enable /
-  globe gating / craft-icons filter composition / hit test; no GL),
+  `air3d.ts` = the wave 15 3D altitude engine + wave-25 instanced-mesh pass
+  (custom layer `air-3d` — see
+  3D aircraft view above) + `air3d-wiring.ts` = its map glue (altitude/mesh-hatch
+  enable / globe gating / craft-icons filter composition / hit test; no GL),
   `regions.ts` = user-region fill/outline + preview layers
   + `region-walls` (fill-extrusion rings to 50 km — `wallRing` pure math:
   outer + inset hole, degenerate→footprint — on a dedicated
@@ -948,6 +987,9 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `radar.motion` load/save ("1"/"0"; absent/corrupt/throw → on),
   `air3d-cfg.ts` = `radar.air3d` ("1"/"0", default off) + `radar.air3dExag`
   ("auto" | number clamped [1,20]; corrupt/throw → default),
+  `airframe-cfg.ts` = `radar.iconScale` (50–200, step 5; corrupt/out-of-range/
+  off-grid → 100) + `radar.airMesh3d` (only the literal "0" reads as off —
+  default ON),
   `browser-tx.ts` = 5 s resource-timing harvest of external-origin WAN
   downloads (transferSize only, name+startTime dedupe) reported via
   `traffic.report`), `ui/` (panel (FAA info
@@ -988,9 +1030,12 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `createFeedRate` sliders via the `feedRates` element (main appends them);
   the Sections tab has the "AIS fill" home-tile park/clear control (posts
   `settings.update {homeRegion}`); the Map tab holds the "Map display"
-  group, the "Smooth motion" checkbox (→ `opts.setMotion`) + the wave 15
+  group, the "Smooth motion" checkbox (→ `opts.setMotion`), the wave-25
+  "Icon size" slider (50–200 %, → `opts.setIconScale`), the wave 15
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
-  `opts.setAir3d`/`setAir3dExag` — all disabled with the hint on mercator,
+  `opts.setAir3d`/`setAir3dExag`) and the wave-25 "Aircraft 3D models"
+  hatch (default on → `opts.setAirMesh3d`) — all the 3D rows disabled with
+  the hint on mercator,
   the exaggeration pair also while 3D is off); the Data tab owns storage/
   RAM caps, pins and the usage lines, plus the API keys group (masked
   write-only rows — presence GET at boot labels the placeholders
@@ -1018,8 +1063,9 @@ the Rust-WASM kernel pilot lives in `rust/` +
   the modal scrim): gear button, hover-opens (click toggles on coarse
   pointers and keyboards), closes on pointer-leave with a 300 ms grace /
   control re-click / outside click / Escape (focus returns); rows mirror the
-  Settings Map tab (basemap, satellite date + Update imagery, blend, the 3D
-  rows with mercator gating, smooth motion), labels imported from settings.ts
+  Settings Map tab (basemap, satellite date + Update imagery, blend, icon
+  size, the 3D rows incl. the models hatch, with mercator gating, smooth
+  motion), labels imported from settings.ts
   so they can't drift — in the 280px panel the satellite-date row stacks its
   label over the controls (`settings-date-row`, style.css panel-scoped; the
   shrinkable label used to ride squished beside the date input) — writes go
@@ -1072,7 +1118,9 @@ the Rust-WASM kernel pilot lives in `rust/` +
   (craft objects carry an optional `icon` — air shape family / sea kind /
   absent in pre-icon snapshots),
   `{type:"status",feeds:{opensky:{lastOkAt,lastError,pollMs,boost?},ais:{connected,enabled,lastError,lastMessageAt,flushMs,secondary:{enabled,connected,lastError,lastMessageAt,attributions,boxes?}},adsblol?,adsbfi?},settings:{storageCapGb,ramCacheGb,cacheUsedBytes,homeRegion},history:{from,to,snapshots},faa:{state,updatedAt,aircraft,lastError},icons:{state,count,updatedAt,lastError},tiles?,sources?,hotzones,serverTime}`
-  (icons.state: ready|downloading|failed|absent; `secondary` is non-nullable —
+  (icons is the constant `{state:"absent",count:0,updatedAt:null,lastError:null}`
+  since wave 25 — kept so the frame shape stays pinned, no UI consumer (the
+  HUD's pack-status row retired with the pack); `secondary` is non-nullable —
   disabled = `enabled:false` zeroed, never null; `adsblol`/`adsbfi` (wave 22)
   = `AdsbFillStatus {enabled,provider,lastOkAt,lastError,pollMs,dayCount,
   dayBudget,paused}` — disabled = `enabled:false` zeroed, absent on legacy
@@ -1112,6 +1160,6 @@ the Rust-WASM kernel pilot lives in `rust/` +
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 79 files, 3396 tests. Node-environment Vitest; browser-only code
+- `test/` — 79 files, 3430 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.

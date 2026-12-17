@@ -1,9 +1,9 @@
 import { AIR_KINDS, type AirKind } from "./craft.js";
 
-// Shared silhouette transforms for the vendored aircraft icon pack (pw / rk
-// SVGs under data/icons/). Consumed by the server-side icon catalog and the
-// browser icon loader — pure string/byte surgery (no DOM, no XML parser), so
-// it is Node-testable.
+// Pack-era silhouette transforms kept for the icon catalog: PACK_COLORS is
+// the live consumer (the catalog's civil/military pair), the transforms stay
+// as pure string/byte surgery (no DOM, no XML parser), so they are
+// Node-testable. The pack runtime itself is retired.
 
 export const PACK_COLORS = { military: "#ef5350", civil: "#4fc3f7" } as const;
 

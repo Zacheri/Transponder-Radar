@@ -166,7 +166,7 @@ describe("civil resolver af: emission (curation lock)", () => {
     ["GVII(G600)", "GULFSTREAM AEROSPACE CORP", "af:GLEX"],
     ["GVIII(G700)", "GULFSTREAM AEROSPACE CORP", "af:GLEX"],
     ["G200", "GULFSTREAM", "af:GLEX"],
-    ["G280", "IAI LTD", "af:bizjet"], // family until dedicated art (OmittedModels)
+    ["G280", "IAI LTD", "af:bizjet"], // family until the airframe table carries one
     ["P-180", "PIAGGIO", "af:P180"],
     ["560XL", "CESSNA AIRCRAFT CO", "af:C560"],
     // helis
@@ -244,7 +244,7 @@ describe("civil resolver af: emission (curation lock)", () => {
     ["G-IV", "GULFSTREAM", "af:GIV"], // G-IV/IV-SP (52'8" span, verified on-sheet)
     ["G-IV SP", "GULFSTREAM", "af:GIV"],
     ["G-IV (G400)", "GULFSTREAM", "af:GIV"],
-    ["G550", "GULFSTREAM", "af:bizjet"], // no dedicated art (thin-line SVG only — OmittedModels)
+    ["G550", "GULFSTREAM", "af:bizjet"], // no airframe-table spec (thin-line SVG only)
     // E33 art serves the classic 33/35 V-tail family (same airframe)
     ["E33", "BEECH", "af:B35"],
     ["G35", "BEECHCRAFT", "af:B35"],
@@ -293,7 +293,7 @@ describe("civil resolver af: emission (curation lock)", () => {
     // Bombardier Global/Challenger (2026-11-09 wave): BD-100 = Global Express
     // family (generic Global silhouette); BD-700 = Challenger 300/350 — the
     // pre-wave rules pointed at Global art, wrong airframe (family until
-    // Challenger art is curated; OmittedModels)
+    // Challenger art is curated; airframe table)
     ["BD-100-1A10", "BOMBARDIER INC", "af:GLEX"],
     ["BD-700-1A10", "BOMBARDIER INC", "af:narrowbody"],
     ["BD-700-2A12", "BOMBARDIER INC", "af:narrowbody"],
@@ -310,8 +310,8 @@ describe("civil resolver af: emission (curation lock)", () => {
     ["95-B55", "BEECH", "af:D55"],
     ["B350", "BEECH", "af:B350"], // King Air 350 — must not fall to the Bonanza 35 rule
     // no-art controls (family layer must stay put)
-    ["CL-600-2B16", "BOMBARDIER INC", "af:bizjet"], // Challenger 600 — no art (OmittedModels)
-    ["DC-9-30", "MCDONNELL DOUGLAS", "af:narrowbody"], // true DC-9 series — no top-view art (OmittedModels)
+    ["CL-600-2B16", "BOMBARDIER INC", "af:bizjet"], // Challenger 600 — no airframe-table spec
+    ["DC-9-30", "MCDONNELL DOUGLAS", "af:narrowbody"], // true DC-9 series — no top-view spec in the airframe table
     ["B206", "BELL", "af:heli"], // custom B-prefixed name
     // wrong-family routing fixes (2026-11-19 fleet sweep)
     ["45", "LEARJET INC", "af:bizjet"], // Learjet 23/24/25/28/31/36/40/45/55/60/70/75/142 bare codes

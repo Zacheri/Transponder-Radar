@@ -41,7 +41,7 @@ export interface CivilRule {
 // TACAMO→707 (E-6 airframe)). The 2026-11-18 crop audit vetoed the curated
 // CH53/MQ9/C141 entries — those tokens fall back to family. Uncovered designators:
 // B2, F14, F117, E4. GRIFIN stays family-only: the RQ-4 art is a different
-// airframe than the MQ-4C Triton (OmittedModels.md).
+// airframe than the MQ-4C Triton (no airframe-table spec).
 
 export const MILITARY_RULES: MilitaryRule[] = [
   // ── tanker_air ─────────────────────────────────────────────────────────
@@ -52,7 +52,7 @@ export const MILITARY_RULES: MilitaryRule[] = [
   { re: /\bK35E\w*\b/, anchor: "word", pack: "rk:K35E", family: "tanker_air" }, // gapTarget K35E (KC-135E); KC135\w* already covers "KC135E" callsigns
   // ── milheli ────────────────────────────────────────────────────────────
   { re: /\bCH47\w*\b/, anchor: "word", pack: "pd:CH47", family: "milheli" },
-  { re: /\bCH53\w*\b/, anchor: "word", family: "milheli" }, // vetoed: line art too thin at icon size (OmittedModels)
+  { re: /\bCH53\w*\b/, anchor: "word", family: "milheli" }, // vetoed: line art too thin at icon size (no airframe-table spec)
   { re: /\bUH60\w*\b/, anchor: "word", pack: "rk:H60", family: "milheli" },
   { re: /\bUH6\w*\b/, anchor: "word", pack: "rk:H60", family: "milheli" },
   { re: /\bMH60\w*\b/, anchor: "word", pack: "rk:H60", family: "milheli" },
@@ -82,7 +82,7 @@ export const MILITARY_RULES: MilitaryRule[] = [
   { re: /\bVC25\w*\b/, anchor: "word", pack: "rk:B748", family: "transport" }, // VC-25A = 747-8F airframe
   { re: /\bC40\w*\b/, anchor: "word", pack: "rk:B737", family: "transport" }, // C-40 = 737-based
   { re: /\bKC2\w*\b/, anchor: "word", pack: "rk:KC2", family: "transport" }, // Kawasaki C-2
-  { re: /\bC141\w*\b/, anchor: "word", family: "transport" }, // vetoed: sheet top view is drawn diagonal (OmittedModels)
+  { re: /\bC141\w*\b/, anchor: "word", family: "transport" }, // vetoed: sheet top view is drawn diagonal (no airframe-table spec)
   // The pack has no bare rk:V22 — only "V22 fast"/"V22 slow" rotor variants;
   // "fast" (in-flight depiction) fits the live map.
   { re: /\bV22\w*\b/, anchor: "word", pack: "rk:V22 fast", family: "transport" },
@@ -91,9 +91,9 @@ export const MILITARY_RULES: MilitaryRule[] = [
   { re: /\bEP3\w*\b/, anchor: "word", pack: "rk:P3", family: "isr" }, // EP-3E = P-3C airframe
   { re: /\bTACAMO\w*\b/, anchor: "word", pack: "rk:B703", family: "isr" }, // TACAMO = E-6 callsign (707-300 airframe; no free rotodome drawing)
   { re: /\bAWACS\w*\b/, anchor: "word", pack: "rk:E3TF", family: "isr" }, // E-3 — same art as the E3 token
-  { re: /\bGRIFIN\w*\b/, anchor: "word", family: "isr" }, // MQ-4C Triton — RQ-4 art is a different airframe (OmittedModels)
-  { re: /\bREAPER\w*\b/, anchor: "word", family: "isr" }, // vetoed: no clean top-view crop (OmittedModels)
-  { re: /\bMQ9\w*\b/, anchor: "word", family: "isr" }, // vetoed: no clean top-view crop (OmittedModels)
+  { re: /\bGRIFIN\w*\b/, anchor: "word", family: "isr" }, // MQ-4C Triton — RQ-4 art is a different airframe (no airframe-table spec)
+  { re: /\bREAPER\w*\b/, anchor: "word", family: "isr" }, // vetoed: no clean top-view crop (no airframe-table spec)
+  { re: /\bMQ9\w*\b/, anchor: "word", family: "isr" }, // vetoed: no clean top-view crop (no airframe-table spec)
   { re: /\bRQ4\w*\b/, anchor: "word", pack: "rk:Q4", family: "isr" }, // gapTarget Q4 (Global Hawk)
   { re: /\bP1\b/, anchor: "word", pack: "rk:P1", family: "isr" }, // strict: P1\w* would swallow P180 (Piaggio P-180 — different aircraft, own art)
   { re: /\bP8\w*\b/, anchor: "word", pack: "rk:P8", family: "isr" },
@@ -142,8 +142,8 @@ export const MILITARY_RULES: MilitaryRule[] = [
 // (marked "catch") that they refine; a rule whose pack type the pack lacks
 // stays family-only. Curated 2026-11-06: 737-600 (pd:737C), MD-8x/9x
 // (pd:MD8), ATR-72 (rk:AT75 — the 72-2xx pd scan was unusable), King Air
-// 200/300 (pd:B200), C-295 (rk:C295). Standing no-art gap list (tracked in
-// OmittedModels.md): 737 MAX
+// 200/300 (pd:B200), C-295 (rk:C295). Standing no-art gap list (no spec in
+// the airframe table): 737 MAX
 // 7, Challenger 600/604/605 (CL600-2B16), true DC-9 series, ATR-42, L-410,
 // King Air 360 (no B360 code in the registry).
 
@@ -228,7 +228,7 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["BOMBARDIER"], re: /^BD100/, pack: "pw:GLEX", family: "narrowbody" },
   // BD-700 = Challenger 300/350 — the pre-wave rules pointed these at
   // Global Express art (rk:GL5T / pw:GLEX), the wrong airframe. Family
-  // until Challenger art is curated (OmittedModels).
+  // until Challenger art is curated (airframe table).
   { mfr: ["BOMBARDIER"], re: /^BD700/, family: "narrowbody" },
   { mfr: ["BOMBARDIER", "CANADAIR"], re: /^CL6/, family: "bizjet" }, // CL600-2B16 Challenger 600 — no art
   { mfr: ["DASSAULT"], re: /^FALCON7X|^F7X/, pack: "rk:FA7X", family: "bizjet" },
@@ -294,7 +294,7 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["BOEING"], re: /^7374/, pack: "rk:B734", family: "narrowbody" },
   { mfr: ["BOEING"], re: /^7375/, pack: "rk:B735", family: "narrowbody" },
   { mfr: ["BOEING"], re: /^7376/, pack: "pd:737C", family: "narrowbody" }, // 737-600 — Classic silhouette (737-300 art, same family)
-  { mfr: ["BOEING"], re: /^7377[A-Z0-9]*M/, family: "narrowbody" }, // MAX 7: no art — guard before B737 (OmittedModels)
+  { mfr: ["BOEING"], re: /^7377[A-Z0-9]*M/, family: "narrowbody" }, // MAX 7: no airframe-table spec — guard before B737
   { mfr: ["BOEING"], re: /^7377/, pack: "rk:B737", family: "narrowbody" },
   { mfr: ["BOEING"], re: /^7378200/, pack: "pw:B38M", family: "narrowbody" },
   { mfr: ["BOEING"], re: /^7378[A-Z0-9]*M/, pack: "pw:B38M", family: "narrowbody" },
@@ -332,7 +332,7 @@ export const CIVIL_RULES: CivilRule[] = [
   // MD-8x/9x: the registry codes are "DC-9-8x(MD-8x)" (MCDONNELL DOUGLAS /
   // DOUGLAS / BOEING) and "MD-90-30" (BOEING) — two rules cover both forms;
   // one art (the MD-8x top view) fits the whole family (the MD-90 shares the
-  // airframe). True DC-9 series (DC-9-10/30) stays family-only (OmittedModels).
+  // airframe). True DC-9 series (DC-9-10/30) stays family-only (no airframe-table spec).
   { mfr: ["MCDONNELL", "DOUGLAS", "BOEING"], re: /^DC9[89]\d/, pack: "pd:MD8", family: "narrowbody" },
   { mfr: ["MCDONNELL", "DOUGLAS", "BOEING"], re: /^MD(8\d|9\d)/, pack: "pd:MD8", family: "narrowbody" },
   { mfr: ["DOUGLAS", "BOEING", "MCDONNELL"], re: /^DC9/, family: "narrowbody" }, // catch (true DC-9 — no top-view art)
@@ -383,7 +383,7 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}206/, pack: "pw:C206", family: "piston" },
   { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}210(?!\d)/, pack: "pw:C210", family: "piston" }, // 2105 = registry 205 mislabel, not a 210
   { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}150/, pack: "pd:C150", family: "piston" },
-  { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}177/, family: "piston" }, // vetoed: banner text inside top view (OmittedModels)
+  { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}177/, family: "piston" }, // vetoed: banner text inside top view (no airframe-table spec)
   { mfr: ["CESSNA", "TEXTRON"], re: /^(L27|310)/, pack: "pd:C310", family: "piston" }, // L-27A = C-310 art
   { mfr: ["CESSNA", "TEXTRON"], re: /^(A37|C37)/, pack: "pd:A37", family: "piston" }, // A-37 = C-37 Airmaster airframe
   { mfr: ["CESSNA"], re: /^40[12]/, pack: "pw:C402", family: "piston" },

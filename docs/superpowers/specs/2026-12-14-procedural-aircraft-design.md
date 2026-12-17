@@ -238,3 +238,39 @@ Cockpit view: on select, camera to the pilot's seat; procedural instrument
 panel per model archetypes (GA steam / glass PFD-ND / military), instruments
 driven by the poll cadence (speed, altitude, roll, pitch, heading, vertical
 rate). MapLibre's camera has no roll — the wave-26 design starts there.
+
+## Implementation deviations (2026-12-17)
+
+- **Task fold**: Task 8's retirement sweep executed inside Task 5
+  (`99e6d93` deleted `server/iconpack.ts`, `src/map/pack-icons.ts`, the
+  `icons:setup`/`icons:repin` scripts, `/icons/list` + `/icons/:name`, and
+  the IndexedDB pack cache together with the loader swap). Task 8 shipped
+  as the residual audit: docs truth, the `isPackIconName`/
+  `PACK_NAME_PREFIXES` export deletion (stripping lives only in
+  `airframeKeyFromIcon`), and the HUD's dead pack-status row (the status
+  frame keeps its `icons` block as a constant `absent`).
+- **Kernel fire**: the airframes wasm kernel loads lazily at first raster
+  need (the §2 loader idiom, as specced), but it feeds only the flat
+  rasterizer; the globe mesh path builds geometry from the JS reference
+  `buildAirframe` directly (`meshGeometry()`), so the kernel is never on
+  the mesh critical path.
+- **Altitude-mode atlas kept**: plan step 6 ("air-3d atlas-billboard path
+  removed") did not remove it — the atlas quad pass is the raster LOD half
+  in BOTH placements (below 12 px, keys without a spec, or hatch off);
+  only its exclusivity ended.
+- **Surface-mode labels**: §5 kept `craft-labels`/`craft-sublabels` visible
+  on the globe; the implementation hides air on all three craft layers
+  whenever the layer is live — surface placement renders top-down icons
+  with the same double-draw rationale as the icons.
+- **Colors**: §"Rulings" said the domain pair stays; air craft render in
+  the KIND's map color (`KINDS[kind].color`, `radar.iconColors` overrides).
+  The domain pair survives only in the catalog page (`PACK_COLORS`).
+  Mesh instances carry per-instance color rgb (no `@hex` keying).
+- **Coverage**: three table-era names stay on family fallback by design
+  (`MISSING_BY_DESIGN` in `test/airframes-table.test.ts`): ASK21 (0-engine
+  sailplane mesh breaks the 150-tri generator invariant), CH47 (tandem
+  rotor unrepresentable in the single-disc rotor spec), V22 fast (tiltrotor
+  matches neither template).
+- **Spec-field extensions** to `AirframeSpec` beyond §1: `fin.count` (1|2),
+  `wing.mount`/`tail.mount` (high/mid/low), `rotodome` (ISR disc),
+  `engines.tailAux` (fin-root S-duct pod count).
