@@ -269,8 +269,6 @@ describe("air3d layer with kernel loading wired in", () => {
     },
   });
 
-  const settle = () => new Promise((r) => setTimeout(r, 10));
-
   it("renders via the JS bake and warns once when the kernel cannot load", async () => {
     vi.resetModules();
     (globalThis as Record<string, unknown>).window = {};
@@ -282,7 +280,7 @@ describe("air3d layer with kernel loading wired in", () => {
     const calls: string[] = [];
     const gl = stubGl(calls);
     layer.onAdd(fakeMap(), gl);
-    await settle();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
     layer.setCraft(makeCraft(12));
     layer.render(gl, renderOptions());
     expect(warn).toHaveBeenCalledTimes(1); // the one loader line

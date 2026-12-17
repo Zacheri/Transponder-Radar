@@ -203,8 +203,8 @@ describe("buildAirframe invariants (every template and table entry)", () => {
 
   it("never mutates the spec (deep-frozen inputs)", () => {
     for (const [, spec] of SPECS) {
-      deepFreeze(structuredClone(spec));
-      expect(() => buildAirframe(deepFreeze(structuredClone(spec)))).not.toThrow();
+      const frozen = deepFreeze(structuredClone(spec));
+      expect(() => buildAirframe(frozen)).not.toThrow();
     }
   });
 });

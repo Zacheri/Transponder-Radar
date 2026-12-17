@@ -590,6 +590,7 @@ export function createSettings(
   iconScaleRow.className = "settings-row";
   const iconScaleLabel = document.createElement("label");
   iconScaleLabel.textContent = ICON_SCALE_LABEL;
+  iconScaleLabel.title = "Scales aircraft icons on the map (50–200 %). Ships keep the default size.";
   const iconScaleInput = document.createElement("input");
   iconScaleInput.type = "range";
   iconScaleInput.min = String(ICON_SCALE_MIN);

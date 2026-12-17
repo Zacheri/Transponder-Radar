@@ -676,7 +676,7 @@ spec draw as instanced meshes — flat-shaded triangle soup from
 `buildAirframe(spec).mesh` (JS reference via `meshGeometry()`; key from
 `meshKeyFor()`, which also absorbs legacy icon spellings), one static
 geometry VBO + instance buffer + VAO per type (`MESH_INSTANCE_ROWS` = 16
-rows/instance, **per-instance color rgb** — meshes need no `@hex`
+floats/instance, **per-instance color rgb** — meshes need no `@hex`
 registration keying), one instanced draw per type; craft below the
 threshold, keys without a spec, or everything with the hatch off take the
 raster quads (with the hatch off AND altitude off the layer leaves the

@@ -274,3 +274,8 @@ rate). MapLibre's camera has no roll — the wave-26 design starts there.
 - **Spec-field extensions** to `AirframeSpec` beyond §1: `fin.count` (1|2),
   `wing.mount`/`tail.mount` (high/mid/low), `rotodome` (ISR disc),
   `engines.tailAux` (fin-root S-duct pod count).
+- **LOD boundary**: §5's letter said "at or below 12 px" a craft switches to
+  the quad; the implementation partitions ≥ 12 px → mesh, < 12 px → raster
+  (inclusive-to-mesh). Disjoint and total either way — every craft draws
+  exactly one art form per frame, no boundary vanish or double-draw; only
+  the exact-12 px case picks mesh where the letter said quad.

@@ -31,7 +31,7 @@ const PIXEL_RATIO = 2;
 
 export interface AirframeIconLoader {
   /** Register `af:<key>@<hex>` for an air icon value (any spelling).
-   *  No-op when already registered; async only on the emergency-net path. */
+   *  No-op when already registered. */
   ensure(icon: string, hex: string): void;
   /** Raster keys (`af:<key>@<hex>`) registered so far — the same key space
    *  buildFeatureCollection checks. */

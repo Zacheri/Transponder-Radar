@@ -1,6 +1,6 @@
 // Parametric airframe generator: one AirframeSpec in, a triangle mesh and
 // orthographic plan-view rings out. The JS reference implementation — the
-// WASM port must be byte-identical, and task 5 fills the plan rings on a
+// WASM port must be byte-identical, and the icon rasterizer fills the plan rings on a
 // canvas in the pinned part order (wings, fuselage, nacelles, tail, one fin
 // ring per fin, mast, disc). Conventions: nose +y, up +z, meters, origin at
 // the fuselage mid-length at shear-center height. Pure, Node-testable, no
