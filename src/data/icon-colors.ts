@@ -1,6 +1,6 @@
 import { KINDS, type CraftKind } from "../../shared/craft.js";
 
-// Per-category map icon colors (phase 2 of the iconpack gap curation). The
+// Per-category map icon colors. The
 // user's overrides live in localStorage under radar.iconColors; anything
 // absent falls back to the kind's default (KINDS[kind].color). The state is
 // a plain object and every function is pure over it (storage injected) so

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { buildFeatureCollection, cullingBox } from "../src/data/features.js";
 import { buildIconFilter } from "../src/data/filter.js";
 import type { Craft, CraftKind } from "../shared/craft.js";
-import { KINDS, KIND_FALLBACK_ICON, colorKey } from "../shared/craft.js";
+import { KINDS, colorKey } from "../shared/craft.js";
 
 function air(over: Partial<Craft> = {}): Craft {
   return {
@@ -64,41 +64,41 @@ describe("buildIconFilter", () => {
 describe("icon property", () => {
   it("uses the server-set icon when present", () => {
     const fc = buildFeatureCollection([air({ icon: "widebody" }), sea({ icon: "passenger" })]);
-    expect(fc.features[0].properties.icon).toBe("widebody");
+    expect(fc.features[0].properties.icon).toBe("af:widebody");
     expect(fc.features[1].properties.icon).toBe("passenger");
   });
 
   it("falls back per kind when icon is absent (air → family, sea → kind)", () => {
     const fc = buildFeatureCollection([air(), air({ kind: "business" }), sea({ kind: "sailing" })]);
-    expect(fc.features[0].properties.icon).toBe(KIND_FALLBACK_ICON.commercial); // "narrowbody"
-    expect(fc.features[1].properties.icon).toBe(KIND_FALLBACK_ICON.business); // "bizjet"
+    expect(fc.features[0].properties.icon).toBe("af:narrowbody"); // air family fallback, af:-namespaced
+    expect(fc.features[1].properties.icon).toBe("af:bizjet");
     expect(fc.features[2].properties.icon).toBe("sailing");
   });
 });
 
-describe("icon property with iconRegistered (pack loader)", () => {
-  it("pack icon registered → passes through", () => {
-    const fc = buildFeatureCollection([air({ icon: "rk:C130" })], { iconRegistered: new Set(["rk:C130"]) });
-    expect(fc.features[0].properties.icon).toBe("rk:C130");
+describe("icon property with iconRegistered (procedural loader)", () => {
+  it("airframe icon registered → passes through (any spelling)", () => {
+    const fc = buildFeatureCollection([air({ icon: "rk:C130" })], { iconRegistered: new Set(["af:C130"]) });
+    expect(fc.features[0].properties.icon).toBe("af:C130");
   });
 
-  it("pack icon not registered → family fallback (Review Focus #4)", () => {
+  it("unregistered airframe → af: family fallback (Review Focus #4)", () => {
     const fc = buildFeatureCollection([air({ icon: "rk:C130", kind: "military" })], { iconRegistered: new Set() });
-    expect(fc.features[0].properties.icon).toBe("fighter");
+    expect(fc.features[0].properties.icon).toBe("af:fighter");
   });
 
   it("opt omitted → pack names pass through (back-compat)", () => {
     const fc = buildFeatureCollection([air({ icon: "pw:B737" })]);
-    expect(fc.features[0].properties.icon).toBe("pw:B737");
+    expect(fc.features[0].properties.icon).toBe("af:B737"); // namespaced, legacy spelling normalized
   });
 
-  it("non-pack icons and sea craft unaffected by the opt", () => {
+  it("bare family names and sea craft survive the opt", () => {
     const fc = buildFeatureCollection(
       [air({ icon: "narrowbody" }), air({ kind: "business", icon: undefined }), sea({ icon: "cargo" })],
       { iconRegistered: new Set() },
     );
-    expect(fc.features[0].properties.icon).toBe("narrowbody"); // family name passes
-    expect(fc.features[1].properties.icon).toBe("bizjet"); // air kind fallback
+    expect(fc.features[0].properties.icon).toBe("af:narrowbody"); // family name, namespaced
+    expect(fc.features[1].properties.icon).toBe("af:bizjet"); // air kind fallback
     expect(fc.features[2].properties.icon).toBe("cargo"); // sea kind passes
   });
 });
@@ -108,22 +108,22 @@ describe("icon property with colorFor (per-category color picker)", () => {
 
   it("keys every icon name by the kind's color (air + sea)", () => {
     const fc = buildFeatureCollection([air(), sea({ kind: "cargo" })], { colorFor });
-    expect(fc.features[0].properties.icon).toBe(colorKey("narrowbody", "#ffd500"));
+    expect(fc.features[0].properties.icon).toBe(colorKey("af:narrowbody", "#ffd500"));
     expect(fc.features[1].properties.icon).toBe(colorKey("cargo", "#ffb74d"));
   });
 
-  it("server-set pack icons are keyed too; registered set is checked by key", () => {
-    const key = colorKey("rk:C130", "#ef5350");
+  it("server-set airframe icons are keyed too; registered set is checked by af: key", () => {
+    const key = colorKey("af:C130", "#ef5350");
     const ok = buildFeatureCollection([air({ icon: "rk:C130", kind: "military" })], { iconRegistered: new Set([key]), colorFor });
     expect(ok.features[0].properties.icon).toBe(key);
     const miss = buildFeatureCollection([air({ icon: "rk:C130", kind: "military" })], { iconRegistered: new Set(), colorFor });
-    expect(miss.features[0].properties.icon).toBe(colorKey("fighter", "#ef5350")); // family fallback, keyed
+    expect(miss.features[0].properties.icon).toBe(colorKey("af:fighter", "#ef5350")); // family fallback, keyed
   });
 
   it("a user override changes the key without changing the base", () => {
     const custom = (k: CraftKind): string => (k === "commercial" ? "#00ff00" : KINDS[k].color);
     const fc = buildFeatureCollection([air({ icon: "widebody" })], { colorFor: custom });
-    expect(fc.features[0].properties.icon).toBe(colorKey("widebody", "#00ff00"));
+    expect(fc.features[0].properties.icon).toBe(colorKey("af:widebody", "#00ff00"));
   });
 });
 

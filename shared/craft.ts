@@ -112,6 +112,23 @@ export function isPackIconName(name: string): boolean {
   return PACK_NAME_PREFIXES.some((p) => name.startsWith(p));
 }
 
+// Procedural airframe icons (shared/airframes.ts): the air icon-image value
+// is `af:<airframe key>` — a type key or a family name. The pack prefixes
+// above stay resolvable: history snapshots predate this wave and carry them.
+export const AF_PREFIX = "af:";
+export const isAirframeIconName = (name: string): boolean => name.startsWith(AF_PREFIX);
+export const afIconName = (base: string): string =>
+  base.startsWith(AF_PREFIX) ? base : AF_PREFIX + base;
+/** The airframe key an air icon value names: strips the `af:` namespace and
+ *  the legacy pack prefixes; bare family names pass through. */
+export function airframeKeyFromIcon(icon: string): string {
+  if (icon.startsWith(AF_PREFIX)) return icon.slice(AF_PREFIX.length);
+  for (const p of PACK_NAME_PREFIXES) {
+    if (icon.startsWith(p)) return icon.slice(p.length);
+  }
+  return icon;
+}
+
 // Map icons are pre-rasterized with color baked in, so a per-category color
 // cannot repaint an existing registration — the color travels in the image
 // NAME. One silhouette base can serve two kinds at different colors

@@ -25,7 +25,7 @@ async function rasterizeSvg(url: string): Promise<ImageData> {
 // `base@hex` and tinted at registration. The family/sea silhouettes are one
 // body fill + optional dark detail (e.g. the tanker's black portholes), so
 // the tint repays every non-dark alpha pixel to the exact hex and keeps the
-// dark detail (same lum<128 rule as the gapfill pass in pack-icons.ts).
+// dark detail (same lum<128 rule as the recolor pass in airframes-icons.ts).
 
 const precolorCache = new Map<string, ImageData>(); // base → raster before tint
 
@@ -50,10 +50,10 @@ function tint(data: ImageData, hex: string): ImageData {
 
 export interface KindIconRegistrar {
   /**
-   * Register the given COLOR-KEYED family/sea names (`base@hex`). Pack
-   * names (pw:/rk:/pd:) are ignored — they register via the pack loader.
-   * Resolves to the set of successfully registered keys; never rejects
-   * (per-key decode failures are swallowed, same as the pack loader).
+   * Register the given COLOR-KEYED sea-kind names (`base@hex`). `af:`-
+   * namespaced air names are ignored — they register via the procedural
+   * airframe loader. Resolves to the set of successfully registered keys;
+   * never rejects (per-key decode failures are swallowed).
    */
   ensure(keys: Iterable<string>): Promise<ReadonlySet<string>>;
 }

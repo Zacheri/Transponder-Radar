@@ -327,7 +327,7 @@ describe("timeline.seek seq echo", () => {
     const opensky = new OpenSkyPoller({ url: "http://127.0.0.1:1/states/all", pollMs: 600000, graceMs: 30000, store });
     const ais = new AisClient({ url: "ws://127.0.0.1:1", apiKey: "test", store });
     const app = await buildApp({
-      store, opensky, ais, recorder, faa: null, iconPack: null,
+      store, opensky, ais, recorder, faa: null,
       fetchImpl: async () => {
         throw new Error("offline test");
       },

@@ -6,7 +6,7 @@ import { createAir3dLayer } from "../../../src/map/air3d.js";
 // which is why it imports maplibre and the app's own engine module on the
 // exact same module graph the app uses. It builds a scratch globe map (inline
 // empty style — no tiles, no network), registers a test raster through
-// map.addImage exactly like pack-icons.ts, feeds two aircraft, and wraps
+// map.addImage exactly like airframes-icons.ts, feeds two aircraft, and wraps
 // layer.render BEFORE addLayer so the painter's real GL context arrives
 // through an instrumenting Proxy. The audit records shader sources, compile/
 // link logs, uniform values, buffer/attrib wiring, texture uploads (with an

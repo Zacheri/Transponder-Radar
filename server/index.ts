@@ -1,7 +1,6 @@
 import { pathToFileURL } from "node:url";
-import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
@@ -30,15 +29,13 @@ import { createAirports } from "./airports.js";
 import { createRoutes, type FlightRoute } from "./routes.js";
 import { createTracks } from "./tracks.js";
 import { resolveAirIcon } from "./icons.js";
-import { IconPack } from "./iconpack.js";
-import { loadIconSources } from "./iconpack-sources.js";
 import { createTrafficMonitor, type TrafficMonitor } from "./traffic.js";
 import { createComposer } from "./compose.js";
 import { createAdsbFill, type AdsbPoint } from "./adsb-fill.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { createKeysStore, registerKeyRoutes } from "./keys.js";
-import { coveredDesignators, packColor, renderCatalog, type CatalogCell } from "./icons-catalog.js";
+import { renderCatalog } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
 
 export interface ServerDeps {
@@ -49,10 +46,6 @@ export interface ServerDeps {
   aiscast?: AisClient;
   recorder?: HistoryRecorder | null;
   faa?: FaaProvider | null;
-  // Icon pack: undefined → default construction (data/icons + pinned sources)
-  // + fire-and-forget init(); null → disabled (family icons only; /icons
-  // routes return empty). Same idiom as recorder/faa.
-  iconPack?: IconPack | null;
   // Defaults point at the live data/ dir; tests pass tmp paths (hermetic).
   settingsFile?: string;
   pinFile?: string;
@@ -109,17 +102,6 @@ export async function buildApp(deps: ServerDeps = {}) {
           maxBytes: config.RAW_JOURNAL_MAX_BYTES,
           log,
         });
-  let iconPack: IconPack | null;
-  if (deps.iconPack === undefined) {
-    iconPack = new IconPack({ dir: resolve(process.cwd(), "data/icons"), sources: loadIconSources(), log, traffic });
-    // init() itself never throws (the catch below is defensive). Note that
-    // loadIconSources() on the line above is intentionally NOT guarded: a
-    // corrupt committed manifest fails the boot on purpose (fail-loud — the
-    // file is committed and shape-tested).
-    void iconPack.init().catch((e) => log(`iconpack: init failed — family icons only (${e instanceof Error ? e.message : String(e)})`));
-  } else {
-    iconPack = deps.iconPack;
-  }
   const store = deps.store ?? new CraftStore();
   // Multi-source composition (spec 2026-12-08 §2): feeds write tagged views;
   // the composite lands in the store newest-wins, others act as redundancy.
@@ -136,26 +118,8 @@ export async function buildApp(deps: ServerDeps = {}) {
       callsign: c.callsign,
       faaModel: rec?.model ?? null,
       faaMfr: rec?.mfr ?? null,
-      pack: iconPack?.names(),
     });
   };
-  // Aircraft polled while the pack was still downloading carry the family
-  // fallback; once it turns ready, re-run the same resolution over the store
-  // and upsert the changed ones so the hub's batching pushes update frames.
-  // Craft with no icon were never stamped by this resolver (e.g. no FAA
-  // provider) — leave them for the client's kind fallback.
-  iconPack?.onReady(() => {
-    const changed: Craft[] = [];
-    for (const c of store.all()) {
-      if (c.domain !== "air" || c.icon === undefined) continue;
-      const icon = resolveCraftIcon(c);
-      if (icon !== c.icon) changed.push({ ...c, icon });
-    }
-    if (changed.length > 0) {
-      store.upsert(changed, Date.now());
-      log(`iconpack: re-stamped ${changed.length} aircraft with pack icons`);
-    }
-  });
   const fetchImpl = deps.fetchImpl ?? fetch;
   // One token provider for the poller, the routes fallback (/flights/all)
   // and the track fetch (/tracks/all) — different credit buckets, same token.
@@ -413,7 +377,7 @@ export async function buildApp(deps: ServerDeps = {}) {
         pins: pinStore.all(),
         staleMs: config.STALE_MS,
         faa: faa?.status() ?? { state: "loading", updatedAt: null, aircraft: 0, lastError: null },
-        icons: iconPack ? iconPack.status() : { state: "absent", count: 0, updatedAt: null, lastError: null },
+        icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
         // Zero-value when the cache is disabled (legacy-frame rule applies:
         // the field is optional and has no client consumer yet).
         tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0, routes: { attempts: 0, hits: 0, misses: 0 } },
@@ -664,94 +628,12 @@ export async function buildApp(deps: ServerDeps = {}) {
     clients: hub.clientCount,
   }));
 
-  // Icon-pack routes — registered before the fastifyStatic dist fallback
-  // below so /icons/* is always answered by the API (pack disabled included),
-  // not by the SPA shell's static fallback.
-  // Resolvable names only (index minus vetoed) — the client loader uses this
-  // to decide what to fetch; a vetoed name would 404 on /icons/:name. The
-  // catalog route keeps the full index (vetoed cells stay visible there).
-  app.get("/icons/list", async () => {
-    const s = iconPack?.status();
-    return {
-      // Client raster-cache key: stable while the pack is unchanged, new on
-      // every (re)download/repin (updatedAt bumps) and on veto count shifts.
-      version: `${s?.updatedAt ?? 0}:${s?.count ?? 0}`,
-      entries: (iconPack?.entries() ?? [])
-        .filter((e) => iconPack && !iconPack.isVetoed(e.name))
-        .map((e) => ({
-          name: e.name,
-          style: e.style,
-          crop: e.crop,
-          rot: e.rot,
-          th: e.th,
-          color: packColor(e.name, e.source),
-        })),
-    };
-  });
-
+  // Procedural airframe catalog — served from the shared spec table at
+  // request time (no pack, no files): the eyeball surface for the accuracy
+  // bar. Registered before the fastifyStatic dist fallback below so
+  // /icons/* is always answered by the API.
   app.get("/icons/catalog", async (_req, reply) => {
-    const pack = iconPack;
-    const cells: CatalogCell[] = (pack?.entries() ?? []).map((e) => {
-      const cell: CatalogCell = {
-        name: e.name,
-        title: e.title,
-        license: e.license,
-        style: e.style,
-        color: packColor(e.name, e.source),
-        vetoed: pack?.isVetoed(e.name) ?? false,
-        crop: e.crop,
-        rot: e.rot,
-      };
-      const f = pack?.fileBytes(e.name);
-      if (f) {
-        if (e.style === "gapfill") cell.pngDataUrl = `data:${f.contentType};base64,${f.bytes.toString("base64")}`;
-        else cell.svg = f.bytes.toString("utf8");
-      }
-      return cell;
-    });
-    let staticIcons: { name: string; svg: string; color: string | null }[] = [];
-    try {
-      const staticDir = resolve(process.cwd(), "src", "assets", "icons");
-      staticIcons = readdirSync(staticDir)
-        .filter((f) => f.endsWith(".svg"))
-        .sort()
-        .map((f) => {
-          const svg = readFileSync(join(staticDir, f), "utf8");
-          const m = /fill="#([0-9a-fA-F]{6})"/.exec(svg);
-          return { name: f.slice(0, -4), svg, color: m ? `#${m[1]}` : null };
-        });
-    } catch {
-      staticIcons = [];
-    }
-    let gaps: { designator: string; title: string }[] = [];
-    try {
-      // Resolver-based coverage: a gapTarget is covered when a rule from
-      // EITHER table points at a pack name present in the index.
-      const covered = coveredDesignators(new Set(pack?.names() ?? []));
-      gaps = loadIconSources().gapTargets.filter((g) => !covered.has(g.designator));
-    } catch (e) {
-      log(`iconpack: catalog gap list unavailable (${e instanceof Error ? e.message : String(e)})`);
-    }
-    return reply.type("text/html").send(renderCatalog({ cells, staticIcons, gaps }));
-  });
-
-  // Pack files are immutable while the process runs, so a per-name etag
-  // (sha256 of the served bytes) can be memoized forever.
-  const iconEtags = new Map<string, string>();
-  app.get("/icons/:name", async (req, reply) => {
-    const name = String((req.params as { name: string }).name);
-    const f = iconPack?.fileBytes(name);
-    if (!f) return reply.code(404).send({ error: "unknown icon" });
-    let etag = iconEtags.get(name);
-    if (etag === undefined) {
-      etag = `"${createHash("sha256").update(f.bytes).digest("hex")}"`;
-      iconEtags.set(name, etag);
-    }
-    reply.header("ETag", etag);
-    reply.header("Cache-Control", "public, max-age=86400");
-    const inm = req.headers["if-none-match"];
-    if (inm !== undefined && inm.split(",").some((t) => t.trim() === etag)) return reply.code(304).send();
-    return reply.type(f.contentType).send(f.bytes);
+    return reply.type("text/html").send(renderCatalog());
   });
 
   // API keys (Settings Data tab, 2026-12-09): presence + in-place .env edits.

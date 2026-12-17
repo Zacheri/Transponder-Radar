@@ -22,7 +22,27 @@ import tug_work from "../assets/icons/tug_work.svg";
 import service from "../assets/icons/service.svg";
 import other from "../assets/icons/other.svg";
 
+// Sea craft art, 1:1 with kind (the eager set the server icon registry
+// lists and the kind registrar rasterizes). Air craft render procedurally
+// (src/map/airframes-icons.ts); the family SVGs below stay only as that
+// loader's emergency net.
 export const ICON_URLS: Record<string, string> = {
+  cargo,
+  tanker,
+  passenger,
+  military_vessel,
+  fishing,
+  sailing,
+  pleasure,
+  tug_work,
+  service,
+  other,
+};
+
+// Emergency hand-replacement art only — the runtime never loads these;
+// aircraft render through the procedural loader, whose fallback is the
+// kind's af:<family> procedural raster (a spec exists for all 13 families).
+export const FAMILY_SVG_URLS: Record<string, string> = {
   narrowbody,
   widebody,
   turboprop,
@@ -36,16 +56,6 @@ export const ICON_URLS: Record<string, string> = {
   tanker_air,
   isr,
   milheli,
-  cargo,
-  tanker,
-  passenger,
-  military_vessel,
-  fishing,
-  sailing,
-  pleasure,
-  tug_work,
-  service,
-  other,
 };
 
 export const ICON_NAMES: string[] = Object.keys(ICON_URLS);

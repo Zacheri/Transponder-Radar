@@ -789,7 +789,6 @@ async function bootTrafficApp(traffic: TrafficMonitor) {
     ais: noAis,
     recorder: null,
     faa: null,
-    iconPack: null,
     fetchImpl: async () => {
       throw new Error("offline test");
     },

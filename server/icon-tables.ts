@@ -1,22 +1,23 @@
 // Icon resolution tables for resolveAirIcon (server/icons.ts). Moved here
-// from server/icons.ts so the vendored-pack curation can
-// live beside its consumer's resolution rule; both tables gain an optional
-// `pack` name per entry (pw:/rk:/pd: — see shared/craft.ts PACK_NAME_PREFIXES).
+// from server/icons.ts so the pack-name curation can
+// live beside its consumer's resolution rule; both tables carry an optional
+// `pack` name per entry — its suffix is the procedural airframe type key
+// (shared/airframes.ts; the pw:/rk:/pd: prefixes are historical).
 //
-// Resolution rule (in icons.ts): entry.pack present in the caller's pack set
-// → emit entry.pack; else emit entry.family (identical to pre-pack behavior).
+// Resolution rule (in icons.ts): entry.pack whose key has an airframe spec
+// → `af:<key>`; else `af:` + entry.family.
 
 export interface MilitaryRule {
   re: RegExp; // tested against the uppercased callsign
   anchor: "word" | "prefix"; // word: \b on the leading edge (and trailing for base-only); prefix: leading \b only
-  pack?: string; // pack name emitted when present in the caller's pack set
+  pack?: string; // pack name; suffix is the procedural airframe type key
   family: string; // MapLibre air-family image name (fallback)
 }
 
 export interface CivilRule {
   mfr?: string[]; // normalized (uppercased) MFR must contain at least one of these substrings
   re: RegExp; // tested against the normalized model (uppercase, no spaces/hyphens)
-  pack?: string; // pack name emitted when present in the caller's pack set (data-driven curation vs ACFTREF)
+  pack?: string; // pack name; suffix is the procedural airframe type key
   family: string;
 }
 
@@ -31,16 +32,14 @@ export interface CivilRule {
 // U-28) keep the leading boundary only — hence anchor "prefix". No table hit
 // → fighter fallback.
 //
-// Pack curation is designator-driven: every covered gapTargets
-// designator (server/iconpack-sources.json, checked against
-// data/icons/index.json) gets its pack name on the matching token entry; new
-// entries were added where the token table had none (K35E, S61, UH1, NH90,
-// MI24, B52, KC2, C141, V22, P1, P8, E8, SB39, B1, F5E, T38, TOR/TORNADO,
-// HAWK, LYNX). The 2026-11-06 gap curation wired the remaining tokens to
-// existing art (KCTC→RC-135, C21/C40→737-700, VC25→747-8, EP3→P-3,
+// Wave 25: `pack` names are the procedural airframe type keys (shared/
+// airframes.ts) — the suffix resolves to af:<key>, and a key without a spec
+// renders af:<family>. The curation history below still describes the
+// routing: which token entries carry a designator and which stay family-only.
+// The 2026-11-06 gap curation wired the remaining tokens to
+// existing designators (KCTC→RC-135, C21/C40→737-700, VC25→747-8, EP3→P-3,
 // TACAMO→707 (E-6 airframe)). The 2026-11-18 crop audit vetoed the curated
-// CH53/MQ9/C141 entries (no clean or usable art at icon size) — those tokens
-// fall back to family, tracked in OmittedModels.md. Uncovered designators:
+// CH53/MQ9/C141 entries — those tokens fall back to family. Uncovered designators:
 // B2, F14, F117, E4. GRIFIN stays family-only: the RQ-4 art is a different
 // airframe than the MQ-4C Triton (OmittedModels.md).
 
@@ -323,7 +322,7 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["EMBRAER"], re: /^ERJ1[234]|^EMB1[234]/, pack: "rk:E35L", family: "narrowbody" },
   { mfr: ["EMBRAER"], re: /^EMB820/, pack: "pw:PA31", family: "piston" }, // EMB-820 = PA-31 Navajo
   { mfr: ["EMBRAER"], re: /^EMB-?50[05]/, family: "bizjet" }, // Phenom 100/300 — light jets, not E-Jets
-  { re: /^RJ85/, pack: "rk:RJ85", family: "narrowbody" }, // Fokker 50
+  { re: /^RJ85/, pack: "rk:RJ85", family: "narrowbody" }, // Avro RJ85 (BAe 146-family quad jet)
   { mfr: ["FOKKER"], re: /^F\.?28/, pack: "pw:F28", family: "narrowbody" },
   { mfr: ["SAAB"], re: /^SF340/, pack: "pw:SF34", family: "narrowbody" }, // SF340A/B codes
   { mfr: ["BOEING"], re: /^(737|757|717|B717)/, family: "narrowbody" }, // catch
@@ -388,7 +387,7 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["CESSNA", "TEXTRON"], re: /^(L27|310)/, pack: "pd:C310", family: "piston" }, // L-27A = C-310 art
   { mfr: ["CESSNA", "TEXTRON"], re: /^(A37|C37)/, pack: "pd:A37", family: "piston" }, // A-37 = C-37 Airmaster airframe
   { mfr: ["CESSNA"], re: /^40[12]/, pack: "pw:C402", family: "piston" },
-  { mfr: ["CESSNA"], re: /^441/, pack: "pw:C441", family: "piston" },
+  { mfr: ["CESSNA"], re: /^441/, pack: "pw:C441", family: "turboprop" }, // Conquest II (turboprop)
   { mfr: ["MOONEY"], re: /^M20/, pack: "pd:M20", family: "piston" },
   // Bonanza A36 — 445 ac are registered under RAYTHEON AIRCRAFT COMPANY
   // (Beech's parent); NORTH AMERICAN A36A is the vintage Navy 36 (excluded)
@@ -419,11 +418,11 @@ export const CIVIL_RULES: CivilRule[] = [
   { mfr: ["EXTRA"], re: /^EA300/, pack: "rk:E300", family: "piston" },
   { mfr: ["PARTENAVIA"], re: /^P\.?68/, pack: "pw:P68", family: "piston" },
   { re: /^BN2/, pack: "rk:BN2P", family: "piston" }, // BN-2 Islander
-  { mfr: ["ROCKWELL", "COMMANDER"], re: /^690|^840|^900/, pack: "pw:AC90", family: "piston" }, // Turbo Commander
+  { mfr: ["ROCKWELL", "COMMANDER"], re: /^690|^840|^900/, pack: "pw:AC90", family: "turboprop" }, // Turbo Commander
   { mfr: ["BELLANCA", "CHAMPION", "CAMPION"], re: /^8[A-Z0-9]*/, pack: "pw:BL8", family: "piston" },
   { mfr: ["BOEING"], re: /^B29/, pack: "rk:B29", family: "piston" },
   { mfr: ["DOUGLAS"], re: /^DC3[A-Z0-9]*|^C47[A-Z0-9]*/, pack: "rk:DC3", family: "piston" },
-  { mfr: ["DOUGLAS", "MCDONNELL"], re: /^DC87/, pack: "rk:DC87", family: "piston" },
+  { mfr: ["DOUGLAS", "MCDONNELL"], re: /^DC87/, pack: "rk:DC87", family: "narrowbody" }, // DC-8 jetliner
   { mfr: ["DORNIER"], re: /^DO27/, pack: "rk:DO27", family: "piston" },
   { mfr: ["DORNIER"], re: /^D?O28/, pack: "rk:DO28", family: "piston" },
   { mfr: ["CESSNA", "TEXTRON"], re: /^[A-Z]{0,2}[1-7]\d\d(?!\d)/, family: "piston" }, // catch — 150H, 310, T337HSP… (208 → turboprop above)

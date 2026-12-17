@@ -67,7 +67,7 @@ export interface FaaStatus {
   lastError: string | null;
 }
 
-// Mirror of server/iconpack.ts IconStatus — redeclared (client never
+// Mirror of server/icons.ts IconStatus — redeclared (client never
 // imports server code); keep in sync by hand.
 export interface IconStatus {
   state: "absent" | "downloading" | "ready" | "failed";

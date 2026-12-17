@@ -1,6 +1,6 @@
 import { createMap } from "./map/map.js";
 import { createKindIconRegistrar } from "./map/icons.js";
-import { createPackIconLoader } from "./map/pack-icons.js";
+import { createAirframeIconLoader } from "./map/airframes-icons.js";
 import { addCraftSource, addCraftLayers, iconSizeExpr, setCraftData, setPlaybackMode } from "./map/layers.js";
 import {
   addTrackLayers,
@@ -23,12 +23,12 @@ import { startMotionTick } from "./map/motion.js";
 import { ClientStore } from "./data/store.js";
 import { RadarSocket } from "./data/ws.js";
 import type { AircraftInfo, FlightRoute, TrackPoint } from "./data/ws.js";
-import { buildFeatureCollection, cullingBox, type FeatureBuildOpts } from "./data/features.js";
+import { buildFeatureCollection, airframeIconBase, cullingBox, type FeatureBuildOpts } from "./data/features.js";
 import { buildIconFilter } from "./data/filter.js";
 import { createCoalescedRun } from "./data/coalesce.js";
 import { decodeSupported, createDecodePool } from "./data/decode.js";
 import { createPlaybackEngine, playbackRenderCap, type PlaybackApi } from "./data/playback.js";
-import { AIR_KINDS, SEA_KINDS, KIND_FALLBACK_ICON, colorKey } from "../shared/craft.js";
+import { AIR_KINDS, SEA_KINDS, KIND_FALLBACK_ICON, afIconName, colorKey } from "../shared/craft.js";
 import type { AirKind, Craft, CraftKind } from "../shared/craft.js";
 import { greatCircle, destinationPoint } from "../shared/geo.js";
 import type { LonLat } from "../shared/geo.js";
@@ -454,7 +454,7 @@ const applySatelliteDateHint = (hint: SatelliteDateHint): void => {
 // kept from the 4.x full-rebuild era; the v5 in-place toggle no longer
 // loses craft art.
 const kindRegistrar = createKindIconRegistrar(map);
-const packLoader = createPackIconLoader(map);
+const afLoader = createAirframeIconLoader(map);
 // Color-keyed names registered on the map by the last refresh(); playback
 // frames reuse it instead of touching the store.
 let lastRegistered: ReadonlySet<string> | undefined;
@@ -620,17 +620,23 @@ let lastStats: SettingsStats = {
 
 async function refresh(): Promise<void> {
   const crafts = store.all();
-  // Lazy registration: only names on the map are fetched. Unregistered pack
-  // names fall back to the family silhouette inside buildFeatureCollection.
-  // Both registrars get the same color-keyed set (each ignores the other's
-  // names); the combined ok-set is the registered set for feature building.
-  const keys = new Set<string>();
+  // Lazy registration: only names on the map are rasterized. Air craft get
+  // the procedural airframe raster (sync), plus their kind's family raster
+  // so the unresolvable-key fallback has art ready; sea craft are the
+  // color-keyed kind rasters the kind registrar serves; the combined set is
+  // the registered set for feature building.
+  const kindKeys = new Set<string>();
   for (const c of crafts) {
-    const base = c.icon ?? (c.domain === "air" ? KIND_FALLBACK_ICON[c.kind as AirKind] : c.kind);
-    keys.add(colorKey(base, iconColorFor(c.kind)));
+    const hex = iconColorFor(c.kind);
+    if (c.domain === "air") {
+      afLoader.ensure(airframeIconBase(c), hex);
+      afLoader.ensure(afIconName(KIND_FALLBACK_ICON[c.kind as AirKind]), hex);
+    } else {
+      kindKeys.add(colorKey(c.icon ?? c.kind, hex));
+    }
   }
-  const [packKeys, kindKeys] = await Promise.all([packLoader.ensure(keys), kindRegistrar.ensure(keys)]);
-  const registered = new Set([...packKeys, ...kindKeys]);
+  const ok = await kindRegistrar.ensure(kindKeys);
+  const registered = new Set([...afLoader.registered(), ...ok]);
   lastRegistered = registered;
   const opts: FeatureBuildOpts = { iconRegistered: registered, colorFor: iconColorFor };
   // Motion on live frames only (gated in rewind); one shared nowMs per pass.

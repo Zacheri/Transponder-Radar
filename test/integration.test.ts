@@ -1,11 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
-import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { buildApp } from "../server/index.js";
 import { CraftStore } from "../server/store.js";
@@ -16,11 +15,8 @@ import { HistoryRecorder } from "../server/history.js";
 import type { FaaProvider } from "../server/faa.js";
 import { boxesFor, type BoundingBoxes } from "../server/ais-tiles.js";
 import { resolveAirIcon } from "../server/icons.js";
-import { IconPack } from "../server/iconpack.js";
-import type { IconSources } from "../server/iconpack-sources.js";
 import type { AirKind } from "../shared/craft.js";
 import type { Craft } from "../shared/craft.js";
-import { PACK_COLORS } from "../shared/pack-transforms.js";
 import { sleep, waitFor } from "./util.js";
 
 const PLANE: (string | number | boolean | null)[] = [
@@ -139,7 +135,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
       }),
     });
 
-    server = await buildApp({ store, hub, opensky, ais, recorder: null, faa: fakeFaa, iconPack: null, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
+    server = await buildApp({ store, hub, opensky, ais, recorder: null, faa: fakeFaa, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
     await server.app.listen({ port: 0, host: "127.0.0.1" });
     port = (server.app.server.address() as { port: number }).port;
   });
@@ -185,7 +181,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
     expect(ship.domain).toBe("sea");
     expect(ship.kind).toBe("cargo");
     expect(ship.shipName).toBe("PIPELINE SHIP");
-    expect(plane.icon).toBe("narrowbody"); // fakeFaa: 737-8DR / BOEING
+    expect(plane.icon).toBe("af:B738"); // fakeFaa: 737-8DR / BOEING
     expect(ship.icon).toBeUndefined(); // AIS sets no icon — client falls back
     ws.close();
   });
@@ -247,7 +243,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
     const ais = new AisClient({ url: `ws://127.0.0.1:${wport}`, apiKey: "test", store });
     // Hermetic: settings + pins files share the tmp history dir (the
     // recorder's init() ignores non-snapshot files; the dir is removed below).
-    const app2 = await buildApp({ store, hub, opensky, ais, recorder, faa: fakeFaa, iconPack: null, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
+    const app2 = await buildApp({ store, hub, opensky, ais, recorder, faa: fakeFaa, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
     await app2.app.listen({ port: 0, host: "127.0.0.1" });
     const port2 = (app2.app.server.address() as { port: number }).port;
 
@@ -312,7 +308,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
       store,
     });
     const ais = new AisClient({ url: `ws://127.0.0.1:${wport}`, apiKey: "test", store });
-    const app2 = await buildApp({ store, opensky, ais, recorder, faa: fakeFaa, iconPack: null, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
+    const app2 = await buildApp({ store, opensky, ais, recorder, faa: fakeFaa, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
     await app2.app.listen({ port: 0, host: "127.0.0.1" });
     const port2 = (app2.app.server.address() as { port: number }).port;
 
@@ -354,7 +350,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
       store,
     });
     const ais = new AisClient({ url: `ws://127.0.0.1:${wport}`, apiKey: "test", store });
-    const app2 = await buildApp({ store, opensky, ais, recorder: null, faa: fakeFaa, iconPack: null, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
+    const app2 = await buildApp({ store, opensky, ais, recorder: null, faa: fakeFaa, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
     await app2.app.listen({ port: 0, host: "127.0.0.1" });
     const port2 = (app2.app.server.address() as { port: number }).port;
 
@@ -427,7 +423,7 @@ describe("full pipeline (stub feeds -> hub)", () => {
       store,
     });
     const ais = new AisClient({ url: `ws://127.0.0.1:${wport}`, apiKey: "test", store });
-    const app2 = await buildApp({ store, opensky, ais, recorder, faa: fakeFaa, iconPack: null, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
+    const app2 = await buildApp({ store, opensky, ais, recorder, faa: fakeFaa, fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json") });
     await app2.app.listen({ port: 0, host: "127.0.0.1" });
     const port2 = (app2.app.server.address() as { port: number }).port;
 
@@ -484,91 +480,19 @@ describe("full pipeline (stub feeds -> hub)", () => {
   });
 });
 
-describe("icon pack routes (fixture pack)", () => {
-  // Same fixture-dir pattern as test/iconpack.test.ts, with one extra rk
-  // silhouette (BAZ) so /icons/:name and the catalog have a line cell.
-  const PW_SHA = "3d41c9a2f7e6b8d0a1c2b3d4e5f60718293a4b5c"; // 40-hex fixture sha
-  const RK_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"; // 40-hex fixture sha
-  const QUX_BYTES = Buffer.from("qux-png-bytes\n");
-  const QUX_SHA = createHash("sha256").update(QUX_BYTES).digest("hex");
-  const FIXTURE_SOURCES: IconSources = {
-    pw: { repo: "plane-watch/pw-silhouettes", sha: PW_SHA, license: "pw license", attribution: "pw attribution" },
-    rk: { repo: "RexKramer1/AircraftShapesSVG", sha: RK_SHA, license: "rk license", attribution: "rk attribution" },
-    pd: [
-      {
-        name: "pd:QUX",
-        file: "pd/QUX.png",
-        url: "https://example.com/QUX.png",
-        sha256: QUX_SHA,
-        title: "Qux Aircraft",
-        license: "Public Domain (US Government work)",
-        attribution: "Test Author",
-        cropTopRatio: 0.5,
-        th: 200,
-      },
-      {
-        name: "pd:WUZ",
-        file: "pd/WUZ.png",
-        url: "https://example.com/WUZ.png",
-        sha256: QUX_SHA,
-        title: "Wuz Aircraft",
-        license: "Public Domain (US Government work)",
-        attribution: "Test Author",
-        crop: { x: 0.5, y: 0, w: 0.5, h: 0.6 },
-      },
-    ],
-    gapTargets: [],
-  };
-
-  let fix: string;
-  let dir: string;
-  let appTmp: string;
-  let fixturePack: IconPack;
+describe("procedural icon catalog route", () => {
+  // Wave 25 retired the icon pack: /icons/list + /icons/:name are gone and
+  // /icons/catalog renders the shared airframe table. Same hermetic stub
+  // pattern the pack fixture used, minus the pack.
+  const appTmp = mkdtempSync(join(tmpdir(), "radar-airframe-cat-it-"));
   let server: Awaited<ReturnType<typeof buildApp>>;
-  let port: number;
 
   beforeAll(async () => {
-    // Hermetic: settings + pins files live in a tmp dir, never the live data/.
-    appTmp = mkdtempSync(join(tmpdir(), "radar-iconpack-it-app-"));
-    fix = mkdtempSync(join(tmpdir(), "radar-iconpack-it-fix-"));
-    const airframes = join(fix, "plane-watch", "airframes");
-    const silhouettes = join(fix, "plane-watch", "silhouettes");
-    const rk = join(fix, "rk");
-    const pd = join(fix, "pd");
-    mkdirSync(airframes, { recursive: true });
-    mkdirSync(silhouettes, { recursive: true });
-    mkdirSync(rk, { recursive: true });
-    mkdirSync(pd, { recursive: true });
-    writeFileSync(join(airframes, "FOO.json"), JSON.stringify({ icao: { designator: "FOO" } }));
-    writeFileSync(join(silhouettes, "FOO-1.svg"), '<svg><path style="fill:#ffffff"/></svg>');
-    writeFileSync(join(rk, "BAZ.svg"), '<svg><title>BAZ Title</title><g><path d="M0 0"/></g></svg>');
-    writeFileSync(join(pd, "QUX.png"), QUX_BYTES);
-
-    dir = mkdtempSync(join(tmpdir(), "radar-iconpack-it-"));
-    fixturePack = new IconPack({
-      dir,
-      sources: FIXTURE_SOURCES,
-      transport: {
-        async cloneRepo(repo: string, _sha: string, destDir: string) {
-          cpSync(join(fix, repo.includes("plane-watch") ? "plane-watch" : "rk"), destDir, { recursive: true });
-        },
-        async fetchFile(_url: string, destPath: string, sha256: string) {
-          const bytes = readFileSync(join(fix, "pd/QUX.png"));
-          const got = createHash("sha256").update(bytes).digest("hex");
-          if (got !== sha256) throw new Error(`sha256 mismatch: expected ${sha256}, got ${got}`);
-          mkdirSync(dirname(destPath), { recursive: true });
-          writeFileSync(destPath, bytes);
-        },
-      },
-    });
-    await fixturePack.init();
-    expect(fixturePack.status().state).toBe("ready");
-
     const store = new CraftStore();
     const hub = new Hub({
       store,
       batchMs: 50,
-      aisFlushMs: 50, // mirrors the status fixture below (icons app; no timing dependence)
+      aisFlushMs: 50,
       statusPayload: () => ({
         feeds: {
           opensky: { lastOkAt: null, lastError: null, pollMs: 120000 },
@@ -579,12 +503,12 @@ describe("icon pack routes (fixture pack)", () => {
         pins: [],
         staleMs: 120000,
         faa: { state: "loading", updatedAt: null, aircraft: 0, lastError: null },
-        icons: fixturePack.status(),
+        icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
         hotzones: [],
       }),
     });
-    // Stub feed clients: the pack routes + hub are what's under test; pointing
-    // the real pollers anywhere would risk network access (hermetic test).
+    // Stub feed clients: pointing the real pollers anywhere would risk
+    // network access (hermetic test).
     const noPoller = {
       feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
       setPollInterval: () => {},
@@ -597,228 +521,27 @@ describe("icon pack routes (fixture pack)", () => {
       start: () => {},
       stop: () => {},
     } as unknown as AisClient;
-    server = await buildApp({ store, hub, opensky: noPoller, ais: noAis, recorder: null, faa: null, iconPack: fixturePack, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
-    await server.app.listen({ port: 0, host: "127.0.0.1" });
-    port = (server.app.server.address() as { port: number }).port;
+    server = await buildApp({ store, hub, opensky: noPoller, ais: noAis, recorder: null, faa: null, fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json") });
   });
 
   afterAll(async () => {
     await server.stop();
     rmSync(appTmp, { recursive: true, force: true });
-    rmSync(fix, { recursive: true, force: true });
-    rmSync(dir, { recursive: true, force: true });
   });
 
-  it("GET /icons/list returns entries with style, crop rectangle, and color", async () => {
-    const res = await server.app.inject({ url: "/icons/list" });
-    expect(res.statusCode).toBe(200);
-    const { entries } = res.json() as {
-      entries: { name: string; style: string; crop?: { x: number; y: number; w: number; h: number }; th?: number; color: string }[];
-    };
-    expect(entries.map((e) => e.name).sort()).toEqual(["pd:QUX", "pd:WUZ", "pw:FOO", "rk:BAZ"]);
-    for (const e of entries) expect([PACK_COLORS.military, PACK_COLORS.civil]).toContain(e.color);
-    const qux = entries.find((e) => e.name === "pd:QUX")!;
-    expect(qux.style).toBe("gapfill");
-    expect(qux.crop).toEqual({ x: 0, y: 0, w: 1, h: 0.5 }); // cropTopRatio normalized
-    expect(qux.th).toBe(200);
-    const wuz = entries.find((e) => e.name === "pd:WUZ")!;
-    expect(wuz.crop).toEqual({ x: 0.5, y: 0, w: 0.5, h: 0.6 });
-    expect(wuz.th).toBeUndefined();
-    const foo = entries.find((e) => e.name === "pw:FOO")!;
-    expect(foo.style).toBe("filled");
-    expect(foo.crop).toBeUndefined();
-  });
-
-  it("GET /icons/:name serves file bytes with the right content type; unknown names 404", async () => {
-    const res = await server.app.inject({ url: "/icons/rk%3ABAZ" });
-    expect(res.statusCode).toBe(200);
-    expect(res.headers["content-type"]).toContain("image/svg+xml");
-    const qux = await server.app.inject({ url: "/icons/pd%3AQUX" });
-    expect(qux.statusCode).toBe(200);
-    expect(qux.headers["content-type"]).toContain("image/png");
-    const nope = await server.app.inject({ url: "/icons/nope" });
-    expect(nope.statusCode).toBe(404);
-  });
-
-  it("GET /icons/catalog is 200 text/html and lists names and gaps", async () => {
+  it("GET /icons/catalog renders the airframe table (af: era)", async () => {
     const res = await server.app.inject({ url: "/icons/catalog" });
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toContain("text/html");
-    const html = res.body;
-    expect(html).toContain("pw:FOO");
-    expect(html).toContain("rk:BAZ");
-    expect(html).toContain("pd:QUX");
-    expect(html).toContain("Boeing E-4"); // real sources file: E4 has no art
+    expect(res.body).toContain("<svg");
+    expect(res.body).toContain("<title>B738</title>");
+    expect(res.body).toContain("narrowbody");
+    expect(res.body).not.toContain("pw:");
   });
 
-  it("status frame carries the icons block from the pack", async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-    const messages: any[] = [];
-    ws.on("message", (d) => messages.push(JSON.parse(d.toString())));
-    await waitFor(() => messages.some((m) => m.type === "status"), 3000);
-    const st = messages.find((m) => m.type === "status")!;
-    expect(st.icons.state).toBe("ready");
-    expect(st.icons.count).toBe(4);
-    ws.close();
-  });
-
-  it("GET /icons/:name carries ETag + Cache-Control; If-None-Match returns 304", async () => {
-    const res = await server.app.inject({ url: "/icons/rk%3ABAZ" });
-    expect(res.statusCode).toBe(200);
-    const etag = String(res.headers["etag"]);
-    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
-    expect(res.headers["cache-control"]).toBe("public, max-age=86400");
-    const hit = await server.app.inject({ url: "/icons/rk%3ABAZ", headers: { "if-none-match": etag } });
-    expect(hit.statusCode).toBe(304);
-    expect(hit.body).toBe("");
-    expect(String(hit.headers["etag"])).toBe(etag);
-    const miss = await server.app.inject({ url: "/icons/rk%3ABAZ", headers: { "if-none-match": '"deadbeef"' } });
-    expect(miss.statusCode).toBe(200);
-  });
-
-  it("GET /icons/list carries a pack version string", async () => {
-    const res = await server.app.inject({ url: "/icons/list" });
-    expect(res.statusCode).toBe(200);
-    const st = fixturePack.status();
-    expect((res.json() as { version: string }).version).toBe(`${st.updatedAt}:${st.count}`);
-  });
-
-  it("vetoed name 404s at the route and drops out of /icons/list", async () => {
-    // Last test in the suite on purpose: it mutates the pack (exclude.json +
-    // re-init) after the tests above have pinned the no-veto behavior.
-    writeFileSync(join(dir, "exclude.json"), JSON.stringify({ vetoed: ["rk:BAZ"] }));
-    await fixturePack.init(); // pins verified → rebuild from disk, reloads exclude.json
-    expect(fixturePack.status().count).toBe(3);
-
-    const vetoed = await server.app.inject({ url: "/icons/rk%3ABAZ" });
-    expect(vetoed.statusCode).toBe(404);
-
-    const list = await server.app.inject({ url: "/icons/list" });
-    expect(list.statusCode).toBe(200);
-    const { entries } = list.json() as { entries: { name: string }[] };
-    expect(entries.map((e) => e.name).sort()).toEqual(["pd:QUX", "pd:WUZ", "pw:FOO"]);
-
-    const ok = await server.app.inject({ url: "/icons/pw%3AFOO" });
-    expect(ok.statusCode).toBe(200); // non-vetoed names still resolve
-  });
-});
-
-describe("pack-ready icon re-resolution", () => {
-  // Aircraft stamped with family fallbacks while the pack was downloading
-  // must get pack art on the ready transition (update frames to clients);
-  // crafts whose resolution doesn't change, and sea craft, must not move.
-  const FIX_SOURCES: IconSources = {
-    pw: { repo: "plane-watch/pw-silhouettes", sha: "3d41c9a2f7e6b8d0a1c2b3d4e5f60718293a4b5c", license: "pw license", attribution: "pw attribution" },
-    rk: { repo: "RexKramer1/AircraftShapesSVG", sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", license: "rk license", attribution: "rk attribution" },
-    pd: [],
-    gapTargets: [],
-  };
-
-  let fix: string;
-  let dir: string;
-  let appTmp: string;
-  let pack: IconPack;
-  let store: CraftStore;
-  let server: Awaited<ReturnType<typeof buildApp>>;
-  let port: number;
-
-  beforeAll(async () => {
-    fix = mkdtempSync(join(tmpdir(), "radar-ready-fix-"));
-    dir = mkdtempSync(join(tmpdir(), "radar-ready-pack-"));
-    appTmp = mkdtempSync(join(tmpdir(), "radar-ready-app-"));
-    mkdirSync(join(fix, "plane-watch"), { recursive: true }); // empty pw set: rk-only fixture
-    mkdirSync(join(fix, "rk"), { recursive: true });
-    // The MILITARY_RULES AWACS token points at rk:E3TF when the pack has it.
-    writeFileSync(join(fix, "rk", "E3TF.svg"), '<svg><title>E-3F Title</title><g><path d="M0 0"/></g></svg>');
-
-    pack = new IconPack({
-      dir,
-      sources: FIX_SOURCES,
-      transport: {
-        async cloneRepo(repo: string, _sha: string, destDir: string) {
-          cpSync(join(fix, repo.includes("plane-watch") ? "plane-watch" : "rk"), destDir, { recursive: true });
-        },
-        async fetchFile() {
-          throw new Error("unexpected fetchFile (no pd sources)");
-        },
-      },
-    });
-    expect(pack.status().state).toBe("absent");
-
-    const seed = (o: Partial<Craft>): Craft => ({
-      id: "", domain: "air", kind: "military", lat: 1, lon: 2,
-      speed: null, heading: null, updatedAt: Date.now(), stale: false, ...o,
-    });
-    store = new CraftStore();
-    store.upsert(
-      [
-        seed({ id: "m1", callsign: "AWACS1", icon: "isr" }), // pack-ready flips this to rk:E3TF
-        seed({ id: "m2", callsign: "EAGLE1", icon: "fighter" }), // no table entry: stays fighter
-        seed({ id: "999", domain: "sea", kind: "cargo", icon: "cargo", shipName: "SHIP" }),
-      ],
-      Date.now(),
-    );
-
-    const hub = new Hub({ store, batchMs: 50, aisFlushMs: 50 });
-    // Stub feed clients: nothing may poll (hermetic); the store is seeded directly.
-    const noPoller = {
-      feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
-      setPollInterval: () => {},
-      start: () => {},
-      stop: () => {},
-    } as unknown as OpenSkyPoller;
-    const noAis = {
-      isConnected: false,
-      feedStatus: { lastError: null, lastMessageAt: null },
-      start: () => {},
-      stop: () => {},
-    } as unknown as AisClient;
-    server = await buildApp({
-      store, hub, opensky: noPoller, ais: noAis, recorder: null, faa: null, iconPack: pack,
-      fetchImpl: offline, settingsFile: join(appTmp, "settings.json"), pinFile: join(appTmp, "pins.json"),
-    });
-    await server.app.listen({ port: 0, host: "127.0.0.1" });
-    port = (server.app.server.address() as { port: number }).port;
-  });
-
-  afterAll(async () => {
-    await server.stop();
-    rmSync(fix, { recursive: true, force: true });
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(appTmp, { recursive: true, force: true });
-  });
-
-  it("re-stamps stored aircraft with pack icons once the pack turns ready", async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-    const frames: any[] = [];
-    ws.on("message", (d) => frames.push(JSON.parse(d.toString())));
-    await waitFor(() => frames.some((f) => f.type === "snapshot"), 3000);
-    const snap = frames.find((f) => f.type === "snapshot")!;
-    expect(snap.craft.find((c: any) => c.id === "m1").icon).toBe("isr"); // pre-ready stamp
-
-    await pack.init(); // fake transport → ready synchronously; the hook re-resolves
-    expect(pack.status().state).toBe("ready");
-
-    await waitFor(
-      () =>
-        frames.some(
-          (f) => f.type === "update" && (f.upsert ?? []).some((c: any) => c.id === "m1" && c.icon === "rk:E3TF"),
-        ),
-      3000,
-    );
-    expect(store.get("m1")!.icon).toBe("rk:E3TF");
-    expect(store.get("m2")!.icon).toBe("fighter"); // unchanged → never re-upserted
-    const upd = frames.filter((f) => f.type === "update");
-    const flip = upd.findIndex((f) => (f.upsert ?? []).some((c: any) => c.id === "m1" && c.icon === "rk:E3TF"));
-    expect(flip).toBeGreaterThanOrEqual(0);
-    // The ready pass dirtied ONLY m1: no frame after the flip mentions the
-    // unchanged aircraft or the ship (their seed drain precedes or merges
-    // into the flip frame), and the ship never moved off its kind icon.
-    const after = upd.slice(flip + 1);
-    expect(after.every((f) => !(f.upsert ?? []).some((c: any) => c.id === "m2"))).toBe(true);
-    expect(after.every((f) => !(f.upsert ?? []).some((c: any) => c.id === "999"))).toBe(true);
-    expect(upd.every((f) => !(f.upsert ?? []).some((c: any) => c.id === "999" && c.icon !== "cargo"))).toBe(true);
-    ws.close();
+  it("the retired pack routes are gone", async () => {
+    expect((await server.app.inject({ url: "/icons/list" })).statusCode).toBe(404);
+    expect((await server.app.inject({ url: "/icons/rk%3ABAZ" })).statusCode).toBe(404);
   });
 });
 
@@ -866,7 +589,7 @@ describe("flight context frames (flight.track / flight.context)", () => {
       stop: () => {},
     } as unknown as AisClient;
     server = await buildApp({
-      store, opensky: noPoller, ais: noAis, recorder, faa: null, iconPack: null,
+      store, opensky: noPoller, ais: noAis, recorder, faa: null,
       fetchImpl: offline, settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json"), log: () => {},
     });
     await server.app.listen({ port: 0, host: "127.0.0.1" });
@@ -1024,7 +747,6 @@ describe("aiscast fill wiring", () => {
       aiscast: fake.client,
       recorder: null,
       faa: null,
-      iconPack: null,
       fetchImpl: offline,
       settingsFile: join(dir, "settings.json"),
       pinFile: join(dir, "pins.json"),
@@ -1139,7 +861,6 @@ describe("aiscast fill wiring", () => {
       aiscast: fake2.client,
       recorder: null,
       faa: null,
-      iconPack: null,
       fetchImpl: offline,
       settingsFile: join(dir2, "settings.json"),
       pinFile: join(dir2, "pins.json"),
@@ -1162,7 +883,6 @@ describe("aiscast fill wiring", () => {
       ais: noAis,
       recorder: null,
       faa: null,
-      iconPack: null,
       fetchImpl: offline,
       settingsFile: join(dir2, "settings.json"),
       pinFile: join(dir2, "pins.json"),
@@ -1231,7 +951,6 @@ describe("aiscast fill wiring", () => {
       aiscast: fake2.client,
       recorder: null,
       faa: null,
-      iconPack: null,
       fetchImpl: offline,
       settingsFile: join(dir2, "settings.json"),
       pinFile: join(dir2, "pins.json"),
@@ -1339,7 +1058,7 @@ describe("hot-zone boost wiring (zones.config frame + status)", () => {
       stop: () => {},
     } as unknown as AisClient;
     server = await buildApp({
-      store, opensky, ais, recorder: null, faa: null, iconPack: null, fetchImpl: offline,
+      store, opensky, ais, recorder: null, faa: null, fetchImpl: offline,
       settingsFile: join(dir, "settings.json"), pinFile: join(dir, "pins.json"), log: () => {},
     });
     await server.app.listen({ port: 0, host: "127.0.0.1" });
@@ -1485,7 +1204,6 @@ describe("tile sources (wave 14 §A wiring)", () => {
       ais: noAis,
       recorder: null,
       faa: null,
-      iconPack: null,
       fetchImpl: offline,
       settingsFile: join(dir, "settings.json"),
       pinFile: join(dir, "pins.json"),

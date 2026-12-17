@@ -1,184 +1,108 @@
-import { lineSvgToFill, PACK_COLORS, type CropRect, type GapfillRot } from "../shared/pack-transforms.js";
-import { CIVIL_RULES, MILITARY_RULES } from "./icon-tables.js";
-import type { PackStyle } from "./iconpack.js";
+// GET /icons/catalog — the procedural airframe eyeball surface (spec
+// accuracy bar): every airframe-table key and every family template drawn
+// server-side from the same JS-reference plan rings the browser rasterizer
+// fills, at final size and color, with the type key as the cell title.
+import { AIRFRAME_FAMILIES, AIRFRAME_TABLE, TABLE_ALIASES, airframeFor } from "../shared/airframes.js";
+import { buildAirframe } from "../shared/airframes-gen.js";
+import { fitPlanRings, projectRing, ringPathD } from "../shared/airframes-plan.js";
+import { PACK_COLORS } from "../shared/pack-transforms.js";
 
-// Human-facing catalog for the vendored aircraft icon pack (served at
-// /icons/catalog): one dark-themed HTML grid of every pack entry (with
-// recolored previews), the built-in 13 air-family + 10 sea icons, and the
-// unresolved gapTargets list. renderCatalog is pure (pre-colored cells in,
-// HTML out) so it is Node-testable; the route layer (server/index.ts) does
-// the fs reads, the file bytes, and the ruling-P7 color assignment.
+const CELL_PX = 84;
 
-export interface CatalogCell {
-  name: string;
-  title: string;
-  license: string;
-  style: PackStyle;
-  svg?: string; // raw pw/rk svg text
-  pngDataUrl?: string; // pd, "data:<mime>;base64,…"
-  color: string; // on-map color (ruling P7: follows resolver assignment)
-  vetoed: boolean;
-  crop?: CropRect; // gapfill only
-  rot?: GapfillRot; // gapfill only: clockwise rotation applied after the crop
+// Shape families that read military: the silhouettes and their color follow
+// the family (same rule as the on-map color language).
+const MILITARY_FAMILIES: ReadonlySet<string> = new Set([
+  "fighter",
+  "attack",
+  "transport",
+  "tanker_air",
+  "isr",
+  "milheli",
+]);
+
+/** Catalog/render color for an airframe key: red for the military shape
+ *  families, the civil blue otherwise. */
+export function airframeColor(key: string): string {
+  const spec = airframeFor(key);
+  return spec && MILITARY_FAMILIES.has(spec.family) ? PACK_COLORS.military : PACK_COLORS.civil;
 }
-
-const MILITARY_PACKS = new Set(MILITARY_RULES.flatMap((r) => (r.pack ? [r.pack] : [])));
-const CIVIL_PACKS = new Set(CIVIL_RULES.flatMap((r) => (r.pack ? [r.pack] : [])));
 
 /**
- * Ruling P7: the pack icon color follows the RESOLVER's assignment (military
- * identity wins), not the art's file source:
- *  - name referenced by any MILITARY_RULES entry → military, even when a
- *    civil rule also points at it (the crossing cases: CH-47, H-60 — the
- *    silhouette is the same art, and a military type never renders blue)
- *  - referenced by CIVIL_RULES only → civil
- *  - unassigned (extra coverage beyond both tables) → source-based:
- *    pw → civil, rk/pd → military
+ * Final-size top-view SVG for one airframe key from the JS reference plan
+ * rings — one closed <path> per ring in fixed part order, y-flipped so the
+ * nose points up. Unknown key → null.
  */
-export function packColor(name: string, source: string): string {
-  if (MILITARY_PACKS.has(name)) return PACK_COLORS.military;
-  if (CIVIL_PACKS.has(name)) return PACK_COLORS.civil;
-  return source === "pw" ? PACK_COLORS.civil : PACK_COLORS.military;
+export function catalogSvg(key: string, color = airframeColor(key)): string | null {
+  const spec = airframeFor(key);
+  if (!spec) return null;
+  const rings = buildAirframe(spec).plan.rings;
+  const fit = fitPlanRings(rings, CELL_PX);
+  const paths = rings
+    .map((r) => `<path d="${ringPathD(projectRing(r, fit))}" fill="${color}"/>`)
+    .join("");
+  return (
+    `<svg viewBox="0 0 ${CELL_PX} ${CELL_PX}" width="${CELL_PX}" height="${CELL_PX}" role="img">` +
+    `<title>${esc(key)}</title>${paths}</svg>`
+  );
 }
 
-// gapTarget designators whose covering art carries a DIFFERENT local name
-// than the designator itself. Explicit map, NOT prefix matching: a prefix
-// would false-cover designator C17 via the Cessna rule's local name C172
-// (strict \bC17\b exists precisely so C172 ≠ C17).
-const DESIGNATOR_ALIASES: Record<string, string[]> = {
-  V22: ["V22 fast"], // rk file name carries a space
-  F18: ["F18S"], // art is the F-18S variant
-  AH64: ["H64"], // art file is H64 (civil defensive rule)
-  E3: ["E3CF", "E3TF"], // art files are the engine-variant pair
-  E6: ["B703"], // E-6 = 707-300 airframe art (shared with the civil 707 rule)
+const esc = (v: string): string =>
+  v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const cell = (key: string, sub: string): string => {
+  const svg = catalogSvg(key);
+  return `<div class="cell">${svg ?? `<div class="noart">no spec</div>`}<div class="k">${esc(key)}</div><div class="s">${esc(sub)}</div></div>`;
 };
 
-/**
- * Local names (pack name minus the pw/rk/pd: prefix) the resolver can
- * actually emit from a given pack index — the union of BOTH tables, plus
- * the aliased designators (see DESIGNATOR_ALIASES). Drives the catalog gap
- * list (gapTargets minus this set): a designator is covered when some rule
- * points at a pack name that is present in the index.
- */
-export function coveredDesignators(packNames: ReadonlySet<string>): Set<string> {
-  const locals = new Set<string>();
-  for (const r of [...MILITARY_RULES, ...CIVIL_RULES]) {
-    if (r.pack && packNames.has(r.pack)) locals.add(r.pack.slice(r.pack.indexOf(":") + 1));
+/** The full gallery: every table entry (sorted), then the family
+ *  templates. Aliases ride their target, so they are noted, not drawn. */
+export function renderCatalog(): string {
+  const aliasTargets = new Map<string, string[]>();
+  for (const [alias, target] of Object.entries(TABLE_ALIASES)) {
+    const list = aliasTargets.get(target) ?? [];
+    list.push(alias);
+    aliasTargets.set(target, list);
   }
-  const covered = new Set<string>(locals);
-  for (const [designator, names] of Object.entries(DESIGNATOR_ALIASES)) {
-    if (names.some((n) => locals.has(n))) covered.add(designator);
-  }
-  return covered;
-}
-
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-export function renderCatalog(opts: {
-  cells: CatalogCell[];
-  staticIcons: { name: string; svg: string; color: string | null }[]; // the 13 families + 10 sea, read from src/assets/icons
-  gaps: { designator: string; title: string }[];
-}): string {
-  const { cells, staticIcons, gaps } = opts;
-
-  const cellPreview = (c: CatalogCell): string => {
-    if (c.style === "gapfill") {
-      if (!c.pngDataUrl) return "";
-      // Crop rectangle: scale the img so the crop region exactly fills the
-      // 84px box and shift it into place (the .pd span is 84x84 overflow
-      // hidden — the inline style overrides the .pd img sizing). The scan is
-      // paper + ink — shown as-is, the on-map color is a chip.
-      // The crop region is always placed as an 84×84 square inside the .pd
-      // clip; a rotation spins that square about its own center (the crop
-      // center in img-box px = offset + 42).
-      const cr = c.crop;
-      const parts: string[] = [];
-      if (cr && (cr.w < 1 || cr.h < 1 || cr.x > 0 || cr.y > 0)) {
-        const w = Math.round((84 / cr.w) * 100) / 100;
-        const h = Math.round((84 / cr.h) * 100) / 100;
-        parts.push(`width:${w}px`, `height:${h}px`);
-        if (cr.x > 0) parts.push(`margin-left:${Math.round(-cr.x * w * 100) / 100}px`);
-        if (cr.y > 0) parts.push(`margin-top:${Math.round(-cr.y * h * 100) / 100}px`);
-      }
-      if (c.rot) {
-        const w = cr ? Math.round((84 / cr.w) * 100) / 100 : 84;
-        const h = cr ? Math.round((84 / cr.h) * 100) / 100 : 84;
-        parts.push(
-          `transform-origin:${Math.round(((cr?.x ?? 0) * w + 42) * 100) / 100}px ${Math.round(((cr?.y ?? 0) * h + 42) * 100) / 100}px`,
-          `transform:rotate(${c.rot}deg)`,
-        );
-      }
-      const style = parts.length > 0 ? ` style="${parts.join(";")}"` : "";
-      return `<span class="pd"><img src="${c.pngDataUrl}" alt=""${style}></span>`;
-    }
-    if (!c.svg) return "";
-    // filled (pw) and line (rk) share the clean-fill transform: keep only
-    // the first visible top-level layer (the silhouette — pw's display:none
-    // "Reference Artwork" layer is skipped), recolor the body, and strip the
-    // inkscape namespace soup. This keeps the page a few MB instead of the
-    // ~40 MB the raw pw files would inline. If a file has no visible
-    // top-level <g>, lineSvgToFill returns it unchanged (preview still
-    // renders, just untransformed).
-    return lineSvgToFill(c.svg, c.color);
-  };
-
-  const cellHtml = (c: CatalogCell): string =>
-    `<div class="cell${c.vetoed ? " vetoed" : ""}">` +
-    `<div class="prev">${cellPreview(c)}</div>` +
-    `<div class="nm">${esc(c.name)}</div>` +
-    `<div class="tt">${esc(c.title)}</div>` +
-    `<div class="lc">${esc(c.license)}</div>` +
-    (c.vetoed ? `<div class="bd">vetoed</div>` : "") +
-    `</div>`;
-
-  const staticHtml = (s: { name: string; svg: string; color: string | null }): string =>
-    `<div class="cell">` +
-    `<div class="prev">${s.svg}</div>` +
-    `<div class="nm">${esc(s.name)}</div>` +
-    (s.color ? `<div class="sw" style="background:${s.color}"></div>` : "") +
-    `</div>`;
-
-  return `<!DOCTYPE html>
+  const typeCells = Object.keys(AIRFRAME_TABLE)
+    .sort()
+    .map((k) => {
+      const aliases = aliasTargets.get(k);
+      const sub = AIRFRAME_TABLE[k].family + (aliases ? ` · ${aliases.join(", ")}` : "");
+      return cell(k, sub);
+    })
+    .join("\n");
+  const familyCells = AIRFRAME_FAMILIES.map((f) => cell(f, "family template")).join("\n");
+  const count = Object.keys(AIRFRAME_TABLE).length;
+  return `<!doctype html>
 <html>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aircraft icon catalog</title>
+<meta charset="utf-8" />
+<title>airframe catalog</title>
 <style>
-body { background:#0b0e14; color:#e6e9f0; font:14px/1.45 system-ui, -apple-system, sans-serif; margin:0; padding:24px; }
-h1 { font-size:20px; margin:0 0 8px; }
-h2 { font-size:14px; margin:36px 0 12px; color:#8b93a7; text-transform:uppercase; letter-spacing:.08em; }
-.meta { color:#8b93a7; margin:0 0 4px; }
-.note { color:#8b93a7; max-width:960px; margin:8px 0 0; font-size:13px; }
-.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:12px; }
-.cell { background:#11151f; border:1px solid #232838; border-radius:8px; padding:10px; position:relative; }
-.prev { display:flex; align-items:center; justify-content:center; height:84px; }
-.prev svg { max-width:100%; max-height:84px; }
-.pd { display:block; width:84px; height:84px; overflow:hidden; }
-.pd img { display:block; width:84px; height:84px; max-width:none; }
-.nm { font-size:12px; font-weight:600; margin-top:8px; word-break:break-all; }
-.tt { font-size:11px; color:#8b93a7; }
-.lc { font-size:10px; color:#5c6478; }
-.sw { width:10px; height:10px; border-radius:2px; margin-top:6px; }
-.cell.vetoed { opacity:.45; }
-.bd { position:absolute; top:6px; right:6px; background:#ef5350; color:#fff; font-size:10px; padding:1px 6px; border-radius:4px; }
-.gaps { display:flex; flex-wrap:wrap; gap:8px; }
-.gap { background:#11151f; border:1px solid #232838; border-radius:6px; padding:6px 10px; font-size:12px; }
-.gap b { color:#ef5350; }
+  body { background: #0b0e13; color: #d3dae3; font: 13px/1.4 system-ui, sans-serif; padding: 24px; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  p { color: #8b96a5; margin: 0 0 20px; }
+  h2 { font-size: 13px; color: #8b96a5; margin: 28px 0 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .grid { display: flex; flex-wrap: wrap; gap: 18px; }
+  .cell { width: 92px; text-align: center; }
+  .cell svg { background: #171d24; border-radius: 6px; }
+  .k { font-weight: 600; margin-top: 4px; }
+  .s { color: #8b96a5; font-size: 11px; }
+  .noart { width: ${CELL_PX}px; height: ${CELL_PX}px; line-height: ${CELL_PX}px; background: #171d24; color: #ef5350; border-radius: 6px; margin: 0 auto; }
 </style>
 </head>
 <body>
-<h1>Aircraft icon catalog</h1>
-<p class="meta">${cells.length} pack icons · ${staticIcons.length} built-in · ${gaps.length} gaps</p>
-<p class="note">Color follows the resolver's assignment: types in the military table render ${PACK_COLORS.military}, civil-only types ${PACK_COLORS.civil}; unassigned extra coverage previews by art source (pw → civil, rk/pd → military). Final on-map color follows the craft's kind.</p>
-<h2>Pack icons</h2>
-<div class="grid">${cells.map(cellHtml).join("")}</div>
-<h2>Built-in icons</h2>
-<div class="grid">${staticIcons.map(staticHtml).join("")}</div>
-<h2>Gaps — wanted, no art</h2>
-<div class="gaps">${gaps.map((g) => `<div class="gap"><b>${esc(g.designator)}</b> ${esc(g.title)}</div>`).join("")}</div>
+<h1>airframe catalog</h1>
+<p>${count} types + ${AIRFRAME_FAMILIES.length} family templates — procedural silhouettes at final size (civil ${PACK_COLORS.civil}, military ${PACK_COLORS.military}). Aliases are noted under their target.</p>
+<h2>Types (${count})</h2>
+<div class="grid">
+${typeCells}
+</div>
+<h2>Family templates (${AIRFRAME_FAMILIES.length})</h2>
+<div class="grid">
+${familyCells}
+</div>
 </body>
-</html>`;
+</html>
+`;
 }

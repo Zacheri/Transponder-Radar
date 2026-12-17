@@ -1,7 +1,17 @@
 import type { AirKind } from "../shared/craft.js";
-import { KIND_FALLBACK_ICON } from "../shared/craft.js";
-import { AIRFRAME_FAMILIES, type AirframeFamily } from "../shared/airframes.js";
+import { KIND_FALLBACK_ICON, afIconName } from "../shared/craft.js";
+import { AIRFRAME_FAMILIES, airframeFor, type AirframeFamily } from "../shared/airframes.js";
 import { CIVIL_RULES, MILITARY_RULES } from "./icon-tables.js";
+
+/** Status-frame `icons` block. The pack is retired (wave 25); the server
+ *  answers a constant `absent` — the type survives so the frame shape and
+ *  the client mirror (src/data/ws.ts) stay pinned. */
+export interface IconStatus {
+  state: "ready" | "downloading" | "failed" | "absent";
+  count: number;
+  updatedAt: number | null;
+  lastError: string | null;
+}
 
 export const AIR_FAMILY_ICONS = AIRFRAME_FAMILIES;
 export type AirFamilyIcon = AirframeFamily;
@@ -11,7 +21,6 @@ export interface ResolveAirIconArgs {
   callsign?: string | null;
   faaModel?: string | null; // FaaRecord.model, e.g. "737-8DR"
   faaMfr?: string | null; // FaaRecord.mfr, e.g. "BOEING"
-  pack?: ReadonlySet<string>; // pack icon names (IconPack.names()); undefined/empty ≡ family-only behavior
 }
 
 /** Uppercase, strip spaces and hyphens (737-8DR → 7378DR, FALCON XP → FALCONXP). */
@@ -22,42 +31,46 @@ export function normalizeModel(v: string | null | undefined): string {
 const normMfr = (v: string | null | undefined): string => (v ?? "").toUpperCase();
 
 /**
- * A table entry → MapLibre image name: the entry's pack name when the
- * caller's pack set contains it, else the entry's family (identical to
- * pre-pack behavior when pack is undefined/empty or the name is not in it).
+ * A table entry → `af:` image name: the entry's pack name (which carries the
+ * airframe type key the procedural table is keyed by) when a spec exists for
+ * it, else the entry's family. The procedural renderer needs no download —
+ * the spec table IS the availability set.
  */
-function resolveRule(rule: { pack?: string; family: string }, pack?: ReadonlySet<string>): string {
-  if (rule.pack !== undefined && pack !== undefined && pack.has(rule.pack)) return rule.pack;
-  return rule.family;
+function resolveRule(rule: { pack?: string; family: string }): string {
+  if (rule.pack !== undefined) {
+    const key = rule.pack.slice(rule.pack.indexOf(":") + 1);
+    if (airframeFor(key)) return afIconName(key);
+  }
+  return afIconName(rule.family);
 }
 
 // The military callsign table and the ordered FAA model table live in
 // server/icon-tables.ts (MILITARY_RULES / CIVIL_RULES) — moved there in the
 // icon-pack work so pack-name curation sits with the table data.
 
-function militaryIcon(callsign: string | null | undefined, pack?: ReadonlySet<string>): string {
+function militaryIcon(callsign: string | null | undefined): string {
   const cs = (callsign ?? "").toUpperCase();
-  for (const r of MILITARY_RULES) if (r.re.test(cs)) return resolveRule(r, pack);
-  return "fighter";
+  for (const r of MILITARY_RULES) if (r.re.test(cs)) return resolveRule(r);
+  return afIconName("fighter");
 }
 
 /**
- * Resolve the MapLibre icon image name for an aircraft.
+ * Resolve the MapLibre icon image name for an aircraft: always `af:`
+ * namespaced — the matched entry's airframe key, or the kind's family.
  * Order: military kind → callsign table; civil → FAA model table; then
- * kind fallback. Returns a family name (or a pack name when `pack` is given
- * and the matched entry's pack name is in the set).
+ * kind fallback.
  */
 export function resolveAirIcon(args: ResolveAirIconArgs): string {
-  const { kind, callsign, faaModel, faaMfr, pack } = args;
-  if (kind === "military") return militaryIcon(callsign, pack);
+  const { kind, callsign, faaModel, faaMfr } = args;
+  if (kind === "military") return militaryIcon(callsign);
   const model = normalizeModel(faaModel);
   if (model !== "") {
     const mfr = normMfr(faaMfr);
     for (const r of CIVIL_RULES) {
       if ((r.mfr === undefined || r.mfr.some((f) => mfr.includes(f))) && r.re.test(model)) {
-        return resolveRule(r, pack);
+        return resolveRule(r);
       }
     }
   }
-  return KIND_FALLBACK_ICON[kind];
+  return afIconName(KIND_FALLBACK_ICON[kind]);
 }

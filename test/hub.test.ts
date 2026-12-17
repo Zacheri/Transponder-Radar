@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { Hub, AIS_FLUSH_DEFAULT_MS, TRAFFIC_REPORT_MAX_BYTES, parseClientMessage, type FeedStatus, type StatusPayload } from "../server/hub.js";
 import type { HistoryStatus } from "../server/history.js";
 import type { Pin } from "../server/pins.js";
-import type { IconStatus } from "../server/iconpack.js";
+import type { IconStatus } from "../server/icons.js";
 import { CraftStore } from "../server/store.js";
 import type { Craft } from "../shared/craft.js";
 import { sleep, waitFor } from "./util.js";

@@ -57,7 +57,6 @@ async function makeApp(): Promise<App> {
     traffic: noTraffic,
     recorder: null,
     faa: null,
-    iconPack: null,
     rawJournal: null,
     tileCache: null,
     fetchImpl: offline,

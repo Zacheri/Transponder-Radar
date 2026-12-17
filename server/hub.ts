@@ -6,7 +6,7 @@ import type { BoundingBoxes, TileCenter } from "./ais-tiles.js";
 import type { CraftStore } from "./store.js";
 import type { HistoryStatus } from "./history.js";
 import type { FaaStatus } from "./faa.js";
-import type { IconStatus } from "./iconpack.js";
+import type { IconStatus } from "./icons.js";
 import type { TileCacheStatus } from "./tilecache.js";
 import type { Pin } from "./pins.js";
 

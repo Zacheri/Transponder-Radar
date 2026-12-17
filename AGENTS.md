@@ -9,7 +9,7 @@ Orientation for agents working in this repo. Full history: git log +
 Local, single-user web app: live world map of **aircraft** (OpenSky ADS-B) and
 **vessels** (aisstream.io AIS) on a dark MapLibre GL map, with per-kind icons,
 click-to-open detail panel (FAA type/year/owner for US-registered aircraft),
-model-driven aircraft shape-family icons (see Aircraft icons below),
+procedurally-drawn model-driven plan-view aircraft icons (see Aircraft icons below),
 a tabbed settings modal (incl. the kind filters) opened from the
 control-row gear, live aircraft poll-rate slider, timeline rewind, a status
 HUD, a live traffic monitor panel, a globe/flat projection toggle, a
@@ -26,8 +26,6 @@ sections.
 | `npm run build` | Vite build — **gate: succeeds** (maplibre-gl >500 kB chunk warning is an accepted exception) |
 | `npm run build:wasm` | Rebuild the Rust air-3d bake kernel (cargo) + refresh the committed `src/map/air3d_kernel.wasm` — only needed when `rust/` changes |
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
-| `npm run icons:setup` | One-shot icon pack download into `data/icons/` (deliberate pre-warm on good Wi‑Fi; normally automatic at first start) |
-| `npm run icons:repin` | Re-pin pw/rk to upstream `main` + fresh re-download + name-set diff (deliberate dev action, never automatic) |
 | `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels), `app` (boots the app; gear/modal, projection toggle under churn), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `texture` (getImage/uniform contracts); advisory `projection`. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
 
 `npm run lint` is broken repo-wide (pre-existing: no eslint config). It is NOT
@@ -413,138 +411,69 @@ commit it; delete it to reset all cached data.
   socket-outside-style-events remain. Verify style-mutating APIs against
   the installed bundle's renderer/applier, not the d.ts.
 
-### Aircraft icons (`server/icons.ts`, `server/icon-tables.ts`)
+### Aircraft icons (`server/icons.ts`, `server/icon-tables.ts`) — procedural (wave 25)
 
-**Primary art is the vendored icon pack** (see Icon pack below):
-`resolveAirIcon` takes the pack's name set and emits a namespaced pack name
-(`pw:`/`rk:`/`pd:`) whenever the matched table rule carries one and it is in
-the set. The 13 shape-family air icons (24×24 top-down nose-up SVGs in
-`src/assets/icons/`) remain committed as the **fallback layer** for every
-unmatched type, colored by family: narrowbody/widebody/turboprop
-`#4fc3f7`, bizjet/bizheli `#81d4fa`, piston/heli `#90a4ae`,
-fighter/attack/transport/tanker_air/isr/milheli `#ef5350`. Color follows the
-shape family, NOT the kind (a business-kind C172 renders the gray `piston`
-silhouette). Sea icons are 1:1 with kind and unchanged.
+Air art is **generated, never downloaded**. `resolveAirIcon({ kind, callsign,
+faaModel, faaMfr })` emits **`af:<type-key>`** (`af:B738`, `af:DH8D` — the key
+is the matched rule's old pack name, now just the airframe-table key in
+`shared/airframes.ts`), or **`af:<family>`** when nothing matches or the matched
+rule's key has no spec (e.g. `CH47` → `af:milheli`). `Craft.icon` stays an
+optional string; the WS protocol is unchanged. The vendored icon pack is
+**retired** (`server/iconpack.ts`, `src/map/pack-icons.ts`, `data/icons/`,
+`icons:setup`/`icons:repin` — gone; git history keeps them). Resolution order
+is the pack era's: military kind → callsign token table (word-anchored; `E3`/
+`P3`/`U2` prefix matches; squadrons fall back to `af:fighter`); civil → ordered
+FAA model table (`{ mfr?, re, pack?, family }` rules in
+`server/icon-tables.ts`, helis first); then `KIND_FALLBACK_ICON` — and the
+emitted value passes through the airframe table (rule `pack` → `af:<key>` when
+a spec exists, else `af:<rule family>`). Real-data traps unchanged (Cessna
+codes carry no C prefix; `F28F` mfr-decides; `S`-prefix needs mfr; `FALCON`
+needs DASSAULT; `B350` vs `B35`; `K120` but not `K1200`; `tanker_air` avoids
+the sea `tanker`). Colors stay domain-keyed (memory #16): civil `#4fc3f7`,
+military families `#ef5350`, baked at rasterization into the registration id
+`af:<key>@<hex>` — two colors of one silhouette are two images.
 
-Resolution order in
-`resolveAirIcon({ kind, callsign, faaModel, faaMfr, pack })`:
-military kind → callsign token table (word-anchored; `KC135` → tanker_air
-before transport; `E3`/`P3`/`U2` are prefix matches; squadrons like EAGLE
-fall back to `fighter`); civil → ordered FAA model table (normalize:
-uppercase, strip spaces/hyphens; `{ mfr?: string[], re, pack?, family }`
-rules in `server/icon-tables.ts`, helis first); then `KIND_FALLBACK_ICON`.
-Real-data traps the table encodes: Cessna
-numbers have no C prefix (`172S`, `208B`); `F28F` is Fokker jet vs Enstrom
-28F heli (mfr decides); `S`-prefix needs mfr (SIKORSKY heli / SAAB turboprop
-/ RANS ultralight); `FALCON` needs DASSAULT mfr (FALCONAR is an ultralight);
-`B350` King Air (turboprop) vs `B35` Bonanza (piston); `K120` but not
-`K1200`. Image name `tanker_air` (not `tanker`) avoids colliding with the
-sea tanker kind — the registry test asserts no air/sea name collision.
+**Legacy replay snapshots (hard invariant):** pre-wave-25 `icon` values —
+`pw:B737`, `rk:C130`, `pd:E3`, bare family names, or absent — must never blank.
+`airframeKeyFromIcon(name)` (in `shared/craft.ts`, alongside `afIconName`/
+`isAirframeIconName`) strips every namespace or none, so all spellings collapse
+to one key; a key the table lacks falls back to the kind's `af:<family>`.
+`features.ts` `airframeIconBase` is the single routing point shared by the
+renderer and the registered-check, and `iconFor` returns `af:<base>[@hex]` in
+every legacy case (pinned by `test/airframes-icons.test.ts` + `test/features.test.ts`).
 
-Server sets `Craft.icon` post-normalization (poller `resolveIcon` opt wired
-to `FaaProvider.lookup` + `iconPack?.names()` in `buildApp`); AIS sets no
-icon. `IconPack.onReady` fires once per process on the first non-ready→ready
-transition: buildApp re-resolves every air craft in the store and upserts the
-changed ones, so pack art replaces boot-time family fallbacks without waiting
-for the next poll. `GET /icons/:name` sends a content-sha `ETag`
-(`If-None-Match` → 304) + `Cache-Control: public, max-age=86400`. Client:
-`features.ts` property `icon: c.icon ?? (air ? KIND_FALLBACK_ICON[kind] :
-kind)`; `layers.ts` `"icon-image": ["get", "icon"]`; pack names are lazy-
-registered by `src/map/pack-icons.ts`. Family/sea SVGs are browser-verified
-only (no canvas in unit tests) — tune paths in
-`src/assets/icons/` and re-run the gate; names are the contract.
+### Procedural airframe art (`shared/airframes*.ts`, `src/map/airframes-icons.ts`)
 
-Gap status (through the 2026-11-19 registry-sweep wave): five waves —
-11-06 wired 9 military tokens + 6 new tokens + 8 `pd:` entries; 11-09
-fixed the `E3`/BD-700 wrong-art bugs + Cessna/Bonanza/Bell/Global breadth
-rules; 11-11 curated 10 more `pd:` entries from the Commons 3-view series
-and re-sourced TACAMO→`rk:B703`/ATR-72→`rk:AT75`; 11-18 audited every
-`pd:` crop at icon size, fixed 9 bad ones and vetoed 4
-(`pd:C177`/`pd:MQ9`/`pd:C141`/`pd:CH53` — `OmittedModels.md` 30–33), and
-wired the AWACS token to `rk:E3TF`; 11-19 (registry sweep + vision-gated
-curation via subagent) added Kaydet/PT-17→`rk:ST75` (1k ac, table-only),
-Learjet-bare/Phenom/Citation family routing fixes, and three **derived**
-`pd:` entries — `pd:PA22` (2.9k), `pd:PA30` (0.9k), `pd:MUSK` (1.2k) —
-each pre-binarized/dilated/rot-baked from a Commons 3-view sheet
-(`style:"filled"`, scripts + provenance in the wave2c papertrail).
-Several entries use `rot: 90|180|270` (sheet top views drawn nose-down
-or sideways) — rotation is applied after the crop. `pw:CT4`/`pw:HAWK`
-vetoed (unidentifiable at pack size). Standing gaps — military
-`B2 F14 F117 E4` (photos only) and the entries in
-`ML_Docs/Radar/OmittedModels.md`, incl. the large fleets Commons
-cannot serve: **Piper J-3 (3.8k — every Commons SVG clips its own top
-view)**, **PA-18 (3.7k — overlapping view regions)**, Aeronca 7AC Chief
-(2.3k — vignetted gray-fill scan, no threshold window), **Stinson 108
-(1.4k — sheet has no plan view)**, C177/C170 (banner text inside the top
-view), C421/C411/C414, AA-5, C337, PA-34, plus Challenger 300/350,
-737 MAX 7, L-410, Hawker 400/800, DC-9, G280/G550 dedicated art — one
-entry per omitted variant (code, rule, reason, search log, date) so a
-future agent can re-source. Anything else renders the shape-family
-fallback. **Crop verification bar: eyeball every crop at final size for
-region, orientation and in-view text before shipping — 12 of 16 shipped
-`pd:` crops were wrong in 2026-11-18.**
-
-### Icon pack (`server/iconpack.ts`, `data/icons/`)
-
-The vendored per-model silhouette pack is the **primary aircraft art**
-(namespaced names; see Aircraft icons above). Three pinned upstream
-sources (`server/iconpack-sources.json`: repo commits + a per-file
-public-domain manifest): `pw` = `plane-watch/pw-silhouettes`
-(CC BY‑NC‑SA 4.0, filled SVGs; `-N` animation frames → use `-1`),
-`rk` = `RexKramer1/AircraftShapesSVG` (GPL‑3.0, line‑art SVGs),
-`pd` = curated Wikimedia Commons files for gap types (PNG/GIF/SVG,
-per-file license + attribution). Names are namespaced by source — `pw:B737`, `rk:C130`,
-`pd:E3` — and the 13 family + 10 sea names are reserved: an index entry
-colliding with them fails `init` (a curation bug, never a runtime choice).
-
-**License constraint:** the app is local, non‑distributed,
-non‑commercial, so the practical obligation is ~0 (GPL triggers on
-distribution; NC on commercial use). Open‑sourcing or productizing this
-repo would require re‑licensing or replacing these assets (also recorded
-in `data/icons/ATTRIBUTION.md`, generated at setup).
-
-`data/icons/` (gitignored — delete to force re‑download): `plane-watch/`
-(cloned repo), `rk/` (cloned repo), `pd/` (fetched files), `index.json`
-(build artifact — deleting it does not force a re-download), `pins.json`
-(exact pins), `ATTRIBUTION.md`, and `exclude.json` for vetoes
-(`{ "vetoed": ["rk:XYZ"] }` — vetoed entries stay in the catalog but are
-unresolvable).
-
-Setup is automatic at first server start (verified pins + complete files →
-rebuild the index from disk, no network). Editing the manifest's `pd` list
-invalidates `pins.json` (it pins every pd sha + the entry count), so the
-next start takes the full-download path — if that hits Commons 429s,
-sha-verify the files on disk against the manifest and rewrite `pins.json`'s
-`pd` map locally; `init` then rebuilds with no network.
-`npm run icons:setup` is a deliberate one-shot pre-warm on good Wi-Fi; `npm run icons:repin`
-(scripts/repin-icons.ts) re-pins pw/rk to `main` and re-downloads (prints
-the name-set diff). **Offline‑first (spec R10): no third‑party network
-access at runtime** — the browser only talks to the local server, which
-serves the pack over `GET /icons/*`; a failed download retries on each
-start and degrades to the 13 family icons. `GET /icons/catalog` is the
-eyeball surface (every icon at final color/size + title/source/license +
-the gap list); `GET /icons/list` is the machine surface the client loader
-reads — `{version, entries: [{name, style, crop?, color}]}` (`version`
-changes when the pack content changes — keys the browser's IndexedDB
-pre-color raster cache; `crop` only on gapfill
-entries, a `{x,y,w,h}` rectangle in fractions of the file — the manifest's
-legacy `cropTopRatio` normalizes to `{0,0,1,r}`; every sourced sheet's top
-view sits in an arbitrary quadrant, so top-band crops can't express them).
-pd entries may carry `style: "filled"` (near-white SVG silhouettes like
-`pd:737C` ride the `recolorPixels` path; default is `"gapfill"`). pd files
-can be JPEG bytes (Commons .jpg sources — c5/kc10), GIF (`pd:B200`), or
-SVG (`pd:CH53`, `pd:737C`) under any extension — the extension is part of
-the sha pin; never "fix" the filename, it would invalidate verification.
-**Derived entries** (`pd:PA22`/`pd:PA30`/`pd:MUSK`) ship authoring-time
-silhouettes (sheet cropped, binarized at a measured threshold, dilated,
-rotation-baked, white-out on alpha, `style: "filled"`) — their `url`
-points at the source sheet but the sha matches the DERIVED file, so a
-full `data/icons/` wipe fails re-download verification for those three
-and degrades to family fallback; re-author with the wave2c scripts
-(`silgen.js` pattern) instead.
-Recolor limit: `recolorPixels`
-(`shared/pack-transforms.ts`) recolors only near‑white pixels (r, g, b all
-≥ 200) — non‑white painted details keep their color.
+- `shared/airframes.ts` — `AirframeSpec` table (type key → geometry: span/
+  length/height, wing/tail/engines), the 13 `AIRFRAME_FAMILIES` templates, and
+  `TABLE_ALIASES`; `airframeFor(key)` resolves keys and families.
+  `shared/airframes-gen.ts` — `buildAirframe(spec)`: the JS reference generator
+  (wave 15 3D mesh + `plan.rings` = simple plan-view outline polygons, meters,
+  nose at +Y). `shared/airframes-plan.ts` — the pure render math
+  (`fitPlanRings`/`projectRing`/`ringPathD`): bbox-fit into a padded box with a
+  y-flip (nose up); rings are drawn filled in order (canvas `nonzero` — each
+  ring is a simple polygon, so order is all that matters).
+- `src/map/airframes-icons.ts` `createAirframeIconLoader(map)` replaces the
+  pack loader: `ensure(iconValue, hex)` accepts ANY icon spelling, rasterizes
+  the plan rings on a 96 px canvas at `pixelRatio 2`, and `addImage`s under
+  `af:<key>@<hex>`; `registered()` is the set `features.ts` checks. Ring cache
+  per key (a spec is BUILT at most once — the kernel loader bump-allocates its
+  input row per `build()`) and raster cache per key+color, so style reloads
+  re-add missing images without rebuilding. Unknown key (no spec) →
+  registers NOTHING: the net is `features.ts` falling back to the kind's
+  `af:<family>` raster, which `main.refresh` pre-registers every refresh (the
+  13 family SVGs in `src/assets/icons/` stay committed as emergency
+  hand-replacement art only, not loaded at runtime); throwing canvas → same
+  silent family fallback.
+- **WASM geometry kernel** (task-4 loader `src/map/airframes-kernel.ts`):
+  dynamic `import` at first raster need, window-guarded (never module top
+  level); ANY failure answers null → JS `buildAirframe` reference forever with
+  exactly one console line. `test/airframes-wasm.test.ts` pins kernel/JS
+  parity; rasterization itself is browser-only — verify with
+  `npm run verify:browser` (the air3d page registers rasters the same way) and
+  `GET /icons/catalog` (server-rendered plan-view SVG of every table key and
+  family, `server/icons-catalog.ts`; `/icons/list` and `/icons/:name` are
+  retired).
 
 ### ADS-B fill feeds (`server/adsb-fill.ts`, spec 2026-12-08)
 
@@ -653,14 +582,14 @@ rides the store sweep interval (reap 3×stale, fallback republish).
   (`data/faa/dailies/`, deleted only once today is ≥7 days past the most recent
   Friday they precede, 16-file cap) and the first download of each
   Friday-anchored week is snapshotted to `data/faa/fridays/` (52 kept).
-  Offline-first (spec R10): same local-cache pattern as the icon pack —
-  download once, serve from disk, keep serving the stale index on failure.
+  Offline-first (spec R10): same local-cache pattern as the airports
+  download — download once, serve from disk, keep serving the stale index on failure.
 
 ## Traffic monitor (`server/traffic.ts`, `src/ui/traffic.ts`)
 
 Live byte-rate monitor (spec 2026-11-25-traffic-monitor): the server counts
 every WAN body at each egress (`count(dir, bytes)` wrappers at the
-poller/ais/faa/routes/iconpack/airports edges — counting wraps, never
+poller/ais/faa/routes/airports edges — counting wraps, never
 restructures fetch), the browser harvests its own WAN downloads via
 resource-timing (5 s, `transferSize` only, external origins) and folds them
 into the radar DOWN series via `traffic.report`, and macOS device-wide series
@@ -707,9 +636,6 @@ Counting caveats (verified Nov 2026):
   use permessage-deflate, so `count()` sees decompressed payload — radar
   counts overstate those flows' actual WAN bytes (under-count on the wire).
   Accepted; do not "fix" by reading TLS-level counters.
-- **git-clone downloads are device-only**: the icon-pack `git clone` transfer
-  is not visible at Node level — it shows up only in the device series (top
-  process `git`), never in the radar series.
 - The device series is machine-wide by construction: other apps' traffic
   dilutes the radar-vs-device comparison (that is the point of the panel).
 
@@ -731,8 +657,8 @@ the custom layer `air-3d` (renderingMode `"3d"`, anchored
 `addLayer(air3d, "craft-icons")`) draws air craft as altitude-placed
 silhouettes + leader lines (ground→altitude, 70 % domain color); silhouette
 art comes from a lazily rebuilt texture atlas packed from the exact
-`map.getImage(...)` rasters already registered (family + pack, mixed
-48/96 px — image registration has no events, so the diff sits at the
+`map.getImage(...)` rasters already registered (family net + procedural
+`af:` rasters, mixed 48/96 px — image registration has no events, so the diff sits at the
 settled `setCraft` seam; `resolveImageLike` unwraps the StyleImage ENTRY
 5.24.1's `getImage` actually returns — `{data, userImage}`, no top-level
 width/height — treating only the raw shape once emptied the atlas
@@ -857,13 +783,15 @@ the Rust-WASM kernel pilot lives in `rust/` +
   military, general; sea: cargo, tanker, passenger, military_vessel, fishing,
   sailing, pleasure, tug_work, service, other), `AIR_KINDS`/`SEA_KINDS`,
   `Craft.icon?` (MapLibre image name), `AirKind`, `KIND_FALLBACK_ICON`,
-  `PACK_NAME_PREFIXES`/`isPackIconName` (pack name registry).
+  `PACK_NAME_PREFIXES`/`isPackIconName` (legacy pack-name registry — replay
+  snapshots), `AF_PREFIX`/`afIconName`/`isAirframeIconName`/
+  `airframeKeyFromIcon` (procedural `af:` naming).
   `shared/credits.ts` — the OpenSky `/states/*` credit law: `statesCallCost(w,h)` (≤25 sq°=1, ≤100=2, ≤400=3, else 4) + `creditsPerDay` — one table shared by the funding loop and the UI readouts; `shared/pack-transforms.ts` — pack silhouette transforms (line→fill,
   near‑white‑only recolor, image‑type sniff): pure string/byte surgery,
   Node‑testable, shared by the catalog page and the browser loader.
-  Sea icon names are 1:1 with kinds; air icon names are shape families
-  (fallback) or namespaced pack names (see Icon pack;
-  `src/assets/icons/*.svg`, 24×24).
+  Sea icon names are 1:1 with kinds; air icon names are `af:<key>` with the
+  kind's `af:<family>` fallback (see Aircraft icons; family emergency-net SVGs
+  in `src/assets/icons/*.svg`, 24×24).
 - `server/` — Fastify + `ws`: `index.ts` (wiring, client-frame dispatch, prod
   static serving, clean shutdown), `config.ts` (env), `store.ts`
   (CraftStore: upsert/prune/sweep), `hub.ts` (WS broadcast: `snapshot`,
@@ -932,13 +860,13 @@ the Rust-WASM kernel pilot lives in `rust/` +
   presence-only reads + in-place atomic .env edits; never-echo rule under
   Secrets; `envFile` dep defaults to CWD/.env, tests inject tmp),
   `icon-tables.ts` (MILITARY_RULES/CIVIL_RULES — the resolver's
-  callsign/model tables; a rule may carry a `pack` name),
+  callsign/model tables; a rule may carry a `pack` name = the airframe type
+  key),
   `icons.ts` (resolveAirIcon: military callsign table → FAA model table →
-  kind fallback; emits the rule's pack name when the caller's pack set
-  contains it; 13 shape families as fallback),
-  `iconpack.ts` (IconPack: download/verify/index the vendored pack into
-  `data/icons/`; `init()` never throws — failures land in `status()`),
-  `icons-catalog.ts` (catalog page HTML + gap list).
+  kind fallback; emits `af:<key>` when the airframe table carries the rule's
+  key, else `af:<family>`; hosts IconStatus),
+  `icons-catalog.ts` (GET /icons/catalog: server-rendered plan-view SVG of
+  every airframe-table key + family).
 - `src/` — `main.ts` (top-level await; wiring, rewind mode, info cache,
   map controls — custom horizontal top-right `createMapControls` IControl
   (zoom ±/compass/globe toggle/settings gear, `src/map/controls.ts`; the
@@ -983,9 +911,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   settled seams, routes click/hover through the 3D pick while live, and a
   self-disable flips the checkbox without persisting),
   `map/` (basemap probe, map creation, icon rasterization, `icon-urls.ts` =
-  13 air family + 10 sea SVG imports = 23 entries, `pack-icons.ts` = lazy
-  pack‑icon loader (fetch `GET /icons/*` → transform → 96×96 raster →
-  `addImage`, failed-set retry), layer defs, `trackLayers.ts` =
+  10 sea SVG imports (`ICON_URLS`, eager) + 13 air family emergency-net SVGs
+  (`FAMILY_SVG_URLS`), `airframes-icons.ts` = procedural airframe loader
+  (plan rings → 96 px canvas raster → `addImage`, kernel-at-first-need,
+  see Procedural airframe art), layer defs, `trackLayers.ts` =
   `flight-trail`/`flight-predicted`/`flight-dest` defs + pure data setters
   (recorded trail runs through `unwrapLongitudes` — ±360 per-step unwrap so
   dateline trails draw the short way; predicted arrives pre-unwrapped),
@@ -1182,6 +1111,6 @@ the Rust-WASM kernel pilot lives in `rust/` +
    while watchers exist; `device`/`top` null on non-mac/degraded — see Traffic
    monitor; `bootAt`/`up24`/`down24`/`upLife`/`downLife` are wave 22 — absent
    on legacy frames, every panel read `??`-guarded, validator unchanged).
-- `test/` — 77 files, 1958 tests. Node-environment Vitest; browser-only code
+- `test/` — 79 files, 3396 tests. Node-environment Vitest; browser-only code
   (canvas/WebGL) goes to `npm run verify:browser` (headless-Chrome WebGL2) for
   GL truth, and the rest to the user in-browser.
