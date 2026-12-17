@@ -104,29 +104,22 @@ export const KIND_FALLBACK_ICON: Record<AirKind, string> = {
   general: "piston",
 };
 
-// Legacy icon-pack name prefixes. The pack runtime is retired (wave 25) —
-// these spellings only appear in replay-snapshot `icon` values, which
-// airframeKeyFromIcon collapses to the procedural airframe key.
-export const PACK_NAME_PREFIXES = ["pw:", "rk:", "pd:"] as const;
-export function isPackIconName(name: string): boolean {
-  return PACK_NAME_PREFIXES.some((p) => name.startsWith(p));
-}
-
 // Procedural airframe icons (shared/airframes.ts): the air icon-image value
-// is `af:<airframe key>` — a type key or a family name. The pack prefixes
-// above stay resolvable: history snapshots predate this wave and carry them.
+// is `af:<airframe key>` — a type key or a family name.
 export const AF_PREFIX = "af:";
 export const isAirframeIconName = (name: string): boolean => name.startsWith(AF_PREFIX);
 export const afIconName = (base: string): string =>
   base.startsWith(AF_PREFIX) ? base : AF_PREFIX + base;
 /** The airframe key an air icon value names: strips the `af:` namespace and
- *  the legacy pack prefixes; bare family names pass through. */
+ *  the legacy icon-pack prefixes (`pw:`/`rk:`/`pd:` — replay snapshots carry
+ *  them); bare family names pass through. */
 export function airframeKeyFromIcon(icon: string): string {
-  if (icon.startsWith(AF_PREFIX)) return icon.slice(AF_PREFIX.length);
-  for (const p of PACK_NAME_PREFIXES) {
-    if (icon.startsWith(p)) return icon.slice(p.length);
-  }
-  return icon;
+  const sep = icon.indexOf(":");
+  if (sep === -1) return icon;
+  const ns = icon.slice(0, sep);
+  return ns === "af" || ns === "pw" || ns === "rk" || ns === "pd"
+    ? icon.slice(sep + 1)
+    : icon;
 }
 
 // Map icons are pre-rasterized with color baked in, so a per-category color

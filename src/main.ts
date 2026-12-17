@@ -1181,7 +1181,6 @@ socket = new RadarSocket(wsUrl, {
   },
   onStatus: (s) => {
     hud.setFeeds(s.feeds, s.serverTime);
-    hud.setIcons(s.icons ?? null); // ?? — legacy frames carry no icons
     // One rect per hot zone, each in its own dominant kind's icon color
     // (<= 2, slot-stable order); empty/legacy clears them.
     const hz = s.hotzones ?? [];

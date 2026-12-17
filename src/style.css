@@ -485,10 +485,6 @@ body {
   color: var(--muted);
   font-size: 11px;
 }
-.hud-icons {
-  color: var(--muted);
-  font-size: 11px;
-}
 /* aiscast attribution credit line, rendered below the HUD pill; hidden
    while empty (fill feed off or down). */
 .hud-fill {
@@ -507,9 +503,6 @@ body {
 }
 .hud-fill:empty {
   display: none;
-}
-.hud-icons.warn {
-  color: #ef5350;
 }
 .hud-alert {
   position: fixed;

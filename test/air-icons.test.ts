@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { resolveAirIcon, normalizeModel } from "../server/icons.js";
-import { isPackIconName, type AirKind } from "../shared/craft.js";
+import type { AirKind } from "../shared/craft.js";
 import { airframeFor } from "../shared/airframes.js";
 
 const air = (
@@ -263,22 +263,5 @@ describe("resolveAirIcon — fallbacks and output shape", () => {
         }
       }
     }
-  });
-});
-
-describe("isPackIconName (legacy pack name registry, shared/craft.ts)", () => {
-  it.each(["pw:B737", "rk:C130", "pd:E3"])("pack name %s → true", (name) => {
-    expect(isPackIconName(name)).toBe(true);
-  });
-
-  it.each([
-    "af:B737", // procedural name is not a pack name
-    "narrowbody", // air family name
-    "fighter", // air family name
-    "cargo", // sea kind name
-    "C130", // bare designator — no prefix
-    "pw", // prefix without the colon
-  ])("non-pack name %s → false", (name) => {
-    expect(isPackIconName(name)).toBe(false);
   });
 });

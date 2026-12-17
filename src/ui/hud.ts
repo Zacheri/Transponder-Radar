@@ -1,4 +1,4 @@
-import type { FeedStatus, IconStatus } from "../data/ws.js";
+import type { FeedStatus } from "../data/ws.js";
 import { formatReplayClock } from "./format.js";
 
 export type ConnStatus = "connecting" | "open" | "closed";
@@ -10,7 +10,6 @@ export function createHud(root: HTMLElement): {
   setCounts(air: number, sea: number): void;
   setStatus(s: ConnStatus): void;
   setFeeds(feeds: FeedStatus, serverTime: number): void;
-  setIcons(i: IconStatus | null): void;
   setReplay(t: number | null): void;
   // Top-center "backend unreachable" banner (see hud-alert in style.css).
   setBackendDown(on: boolean): void;
@@ -30,8 +29,6 @@ export function createHud(root: HTMLElement): {
   fillEl.className = "hud-fill";
   const adsbEl = document.createElement("div");
   adsbEl.className = "hud-fill";
-  const iconsEl = document.createElement("span");
-  iconsEl.className = "hud-icons";
   const clock = document.createElement("span");
   clock.className = "hud-clock";
   const replayBadge = document.createElement("span");
@@ -47,7 +44,7 @@ export function createHud(root: HTMLElement): {
   backendBanner.hidden = true;
   backendBanner.textContent =
     "Backend unreachable — the map is frozen at its last update. Restart the server (npm run dev); this clears itself when the connection returns.";
-  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, adsbEl, iconsEl, clock, backendBanner);
+  el.append(dot, replayBadge, status, counts, feedsEl, fillEl, adsbEl, clock, backendBanner);
   root.appendChild(el);
 
   let replayT: number | null = null;
@@ -152,18 +149,6 @@ export function createHud(root: HTMLElement): {
     }
   }
 
-  function setIcons(i: IconStatus | null): void {
-    // null / absent → hidden (pack disabled or legacy frame)
-    if (i === null || i.state === "absent") {
-      iconsEl.textContent = "";
-      iconsEl.classList.remove("warn");
-      return;
-    }
-    iconsEl.textContent =
-      i.state === "ready" ? `Icons: ${i.count}` : i.state === "downloading" ? "Icons: …" : "Icons: offline";
-    iconsEl.classList.toggle("warn", i.state === "failed");
-  }
-
   function setReplay(t: number | null): void {
     replayT = t;
     replayBadge.classList.toggle("visible", t != null);
@@ -174,5 +159,5 @@ export function createHud(root: HTMLElement): {
     backendBanner.hidden = !on;
   }
 
-  return { setCounts, setStatus, setFeeds, setIcons, setReplay, setBackendDown };
+  return { setCounts, setStatus, setFeeds, setReplay, setBackendDown };
 }

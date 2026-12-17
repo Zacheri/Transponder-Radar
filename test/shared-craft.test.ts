@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { KINDS, KIND_FALLBACK_ICON, PACK_NAME_PREFIXES, colorKey, isPackIconName, parseColorKey } from "../shared/craft.js";
+import { KINDS, KIND_FALLBACK_ICON, colorKey, parseColorKey } from "../shared/craft.js";
 
 describe("kind default colors (color-picker defaults, ruled 2026-11-06)", () => {
   it("commercial yellow, general gray, business/military unchanged, sea = current fills", () => {
@@ -57,15 +57,5 @@ describe("KIND_FALLBACK_ICON", () => {
       military: "fighter",
       general: "piston",
     });
-  });
-});
-
-describe("isPackIconName", () => {
-  it("matches exactly the documented prefixes", () => {
-    for (const p of PACK_NAME_PREFIXES) expect(isPackIconName(p + "X")).toBe(true);
-    expect(isPackIconName("pw")).toBe(false);
-    expect(isPackIconName("narrowbody")).toBe(false);
-    expect(isPackIconName("cargo")).toBe(false);
-    expect(isPackIconName("")).toBe(false);
   });
 });
