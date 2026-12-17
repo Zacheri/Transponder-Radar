@@ -237,6 +237,8 @@ function setup(
     setAir3d: vi.fn(),
     air3dExag: air3d.exag ?? "auto",
     setAir3dExag: vi.fn(),
+    airMesh3dOn: true,
+    setAirMesh3d: vi.fn(),
     globeInitial: air3d.globe ?? true,
     loadKeys: vi.fn(keys.loadKeys ?? (async () => ({}) as Record<string, boolean>)),
     saveKey: vi.fn(keys.saveKey ?? (async () => {})),

@@ -1,5 +1,5 @@
 import { AIR3D_LAYER_ID, hitTestAir3d } from "./air3d.js";
-import type { Air3dCraft, Air3dLayer, Air3dTrailPoint } from "./air3d.js";
+import type { Air3dCraft, Air3dLayer, Air3dPlacement, Air3dTrailPoint } from "./air3d.js";
 import type { FeatureCollection } from "../data/features.js";
 
 // Wave 15 T2 — the air-3d glue: idempotent enable (add/remove below
@@ -10,8 +10,22 @@ import type { FeatureCollection } from "../data/features.js";
 // property). The engine (air3d.ts) knows nothing about the map; nothing here
 // touches GL.
 //
+// Wave 25 — the layer now owns ALL globe air drawing. Two settings feed one
+// layer: `enabled` (the wave-15 3D altitude wish) selects the "altitude"
+// placement, and the radar.airMesh3d hatch (`meshEnabled`, default ON) keeps
+// the layer alive on the globe even with altitude OFF, placing air on the
+// surface as procedural meshes (raster quads below the LOD threshold or with
+// the hatch OFF). Placement: altitude wins when both are on. The air-hide
+// filter follows LAYER PRESENCE (both placements render the air the flat
+// layers would double-draw); the native flat trail yields only to the
+// altitude placement's lifted trail.
+//
 // The instance is rebuilt on every enable: air3d.ts disposes its GL on
 // onRemove and dispose is terminal, so a removed instance is never re-added.
+// A mode flip that keeps the layer alive (placement or meshes change) is
+// applied IN PLACE — same instance, same buffers, no seed storm; only the
+// projection flip disposes (the want-check tears down on flat and rebuilds
+// on globe, and dispose is what pins "no stale GPU buffers after a flip").
 
 const CRAFT_ICONS = "craft-icons";
 // The native flat trail: while the 3D layer draws the lifted one, the flat
@@ -21,8 +35,9 @@ const TRAIL_LAYER = "flight-trail";
 /**
  * The three craft layers share one kind filter (layers.ts builds all three
  * from the same def), so the wiring composes the air-hide predicate on all
- * three while 3D is live — ground-anchored air label text under a lifted
- * silhouette is a visible artifact (final review M-2).
+ * three while the layer is live — ground-anchored air label text under a
+ * lifted silhouette is a visible artifact (final review M-2), and surface-
+ * placed mesh icons would double-draw with their flat twins.
  */
 const FILTERED_LAYERS = [CRAFT_ICONS, "craft-labels", "craft-sublabels"];
 
@@ -50,6 +65,12 @@ export type Air3dWiringMap = {
 export type Air3dWiring = {
   /** User toggle (settings drawer); persists nothing. */
   apply(on: boolean): void;
+  /** radar.airMesh3d escape hatch: false forces the raster-quad path on the
+   * globe (with altitude also off, the layer goes away entirely and the
+   * native flat icons return). Persists nothing; the host stores the wish. */
+  setMeshEnabled(on: boolean): void;
+  /** radar.iconScale (50–200): forwarded live for span + pick radius. */
+  setIconScale(pct: number): void;
   /** Re-reconcile after a projection change or a style rebuild. */
   sync(): void;
   /** Push the freshly built feature collection (both settled seams). */
@@ -74,11 +95,19 @@ export function createAir3dWiring(deps: {
   map: Air3dWiringMap;
   isGlobe: () => boolean;
   colorFor: (kind: string) => string;
+  /** Boot value of radar.airMesh3d (main reads it; later flips ride
+   * setMeshEnabled). */
+  meshEnabledInitial?: () => boolean;
+  /** Boot value of radar.iconScale. */
+  iconScaleInitial?: () => number;
   /** The host builds the engine layer, handing it the self-disable handler
    * (R5): a throwing render lands in `selfDisabled` below. */
   createLayer: (onSelfDisable: () => void) => Air3dLayer;
-  /** Called after a self-disable teardown (host flips its checkbox, warns). */
-  onSelfDisabled?: () => void;
+  /** Called after a self-disable teardown (host flips its checkbox, warns).
+   * Receives the placement that died so the host mirrors the RIGHT checkbox:
+   * altitude death flips 3D off, surface death flips the mesh hatch off.
+   * Nothing persists — the stored wishes survive a reload. */
+  onSelfDisabled?: (placement: Air3dPlacement) => void;
   /** Seed policy, invoked whenever a layer is CREATED (final review I-1):
    * a live refresh is WRONG data while rewound — the spec demands replayed
    * frames. The host decides nothing: the wiring asks and dispatches. */
@@ -92,7 +121,9 @@ export function createAir3dWiring(deps: {
   seedTrail: () => void;
 }): Air3dWiring {
   const { map } = deps;
-  let enabled = false;
+  let enabled = false; // the wave-15 3D altitude wish
+  let meshEnabled = deps.meshEnabledInitial ? deps.meshEnabledInitial() : false;
+  let iconScale = deps.iconScaleInitial ? deps.iconScaleInitial() : 100;
   let layer: Air3dLayer | null = null;
   // The base filters to restore on disable: captured per layer at enable,
   // kept fresh through kind-filter edits while live (setKindFilter). The
@@ -104,6 +135,17 @@ export function createAir3dWiring(deps: {
   // flat layers hide, and it drew hidden kinds until 2026-12-04.
   let visibleKinds: ReadonlySet<string> | null = null;
 
+  const placementFor = (): Air3dPlacement => (enabled ? "altitude" : "surface");
+
+  /** The native flat trail yields to the lifted pass in altitude placement
+   * only — surface placement never draws a lifted trail, so the flat layer
+   * stays visible there. */
+  function syncTrailVisibility(): void {
+    if (map.getLayer(TRAIL_LAYER) == null) return;
+    const lifted = layer !== null && enabled;
+    map.setLayoutProperty(TRAIL_LAYER, "visibility", lifted ? "none" : "visible");
+  }
+
   function sync(): void {
     // A full style rebuild (setStyle/reload) drops the custom layer without
     // asking — drop the orphaned instance (its onRemove already released the
@@ -112,7 +154,10 @@ export function createAir3dWiring(deps: {
       layer.dispose();
       layer = null;
     }
-    const want = enabled && deps.isGlobe() && map.getLayer(CRAFT_ICONS) != null;
+    // Wave 25: on the globe the layer owns air whenever EITHER mode is on —
+    // altitude (lifted) or the mesh hatch (surface). Flat never hosts it
+    // (R3); with both off the native flat icons render air.
+    const want = deps.isGlobe() && (enabled || meshEnabled) && map.getLayer(CRAFT_ICONS) != null;
     if (want && layer === null) {
       // Capture each present layer's base; a layer not in the style keeps
       // whatever base setKindFilter recorded for it (boot-before-style).
@@ -120,14 +165,14 @@ export function createAir3dWiring(deps: {
         if (map.getLayer(id) != null) baseFilters.set(id, map.getFilter(id));
       }
       layer = deps.createLayer(selfDisabled);
+      layer.setPlacement(placementFor());
+      layer.setMeshes(meshEnabled);
+      layer.setIconScale(iconScale);
       map.addLayer(layer, CRAFT_ICONS);
       for (const id of FILTERED_LAYERS) {
         if (map.getLayer(id) != null) map.setFilter(id, composeAirHiddenFilter(baseFilters.get(id)));
       }
-      // Flat + lifted never draw the same trail: hide the native layer while
-      // this one lives. Guarded — a style rebuild re-adds flight-trail only
-      // once addTrackLayers has run (it does before every apply/sync).
-      if (map.getLayer(TRAIL_LAYER) != null) map.setLayoutProperty(TRAIL_LAYER, "visibility", "none");
+      syncTrailVisibility();
       // Seed the fresh layer NOW — the next data tick could be a poll cycle
       // away. While rewound the live store is the wrong picture (spec §C:
       // the layer paints replayed altitudes), so seed from the last replay
@@ -138,14 +183,26 @@ export function createAir3dWiring(deps: {
         deps.seedLive();
       }
       deps.seedTrail();
+    } else if (want && layer !== null) {
+      // Mode flip that keeps the layer alive (air3d ↔ mesh-only, or the
+      // hatch while altitude runs): apply IN PLACE — placement/meshes are
+      // idempotent engine setters; no dispose, no re-seed. The filters do
+      // not change (layer presence alone decides the air-hide), only the
+      // trail handshake follows the placement.
+      layer.setPlacement(placementFor());
+      layer.setMeshes(meshEnabled);
+      syncTrailVisibility();
     } else if (!want && layer !== null) {
+      // Teardown — the ONLY path that disposes while the page lives (user
+      // OFF or the projection flip): dispose() deletes every GPU object the
+      // engine made, and the captured base filters come back verbatim.
       map.removeLayer(AIR3D_LAYER_ID);
       layer.dispose();
       layer = null;
       for (const id of FILTERED_LAYERS) {
         if (map.getLayer(id) != null && baseFilters.has(id)) map.setFilter(id, baseFilters.get(id));
       }
-      if (map.getLayer(TRAIL_LAYER) != null) map.setLayoutProperty(TRAIL_LAYER, "visibility", "visible");
+      syncTrailVisibility();
     }
   }
 
@@ -153,18 +210,33 @@ export function createAir3dWiring(deps: {
   // again — tear down exactly like a user disable (drop the dead reference
   // so active() goes false and its frozen projected cache is unreachable,
   // restore the captured flat filters) and stay down until the user re-
-  // enables. Persisting is the host's business, and it persists nothing:
-  // the stored wish survives a reload, one click revives 3D here.
+  // enables. The placement that died tells the host WHICH wish to mirror
+  // off in the UI; persisting is the host's business, and it persists
+  // nothing: the stored wishes survive a reload, one click revives here.
   function selfDisabled(): void {
-    enabled = false;
+    const placement = placementFor();
+    if (placement === "altitude") enabled = false;
+    else meshEnabled = false;
     sync();
-    deps.onSelfDisabled?.();
+    deps.onSelfDisabled?.(placement);
   }
 
   return {
     apply(on: boolean): void {
       enabled = on;
       sync();
+    },
+
+    setMeshEnabled(on: boolean): void {
+      if (on === meshEnabled) return;
+      meshEnabled = on;
+      sync();
+    },
+
+    setIconScale(pct: number): void {
+      if (!Number.isFinite(pct) || pct <= 0 || pct === iconScale) return;
+      iconScale = pct;
+      if (layer !== null) layer.setIconScale(pct);
     },
 
     sync,
@@ -218,10 +290,10 @@ export function createAir3dWiring(deps: {
       // Freshness (perf wave #3): the pick marks pointer activity (render
       // frames keep the mirror current while warm) and syncs the mirror to
       // the last rendered camera first — a click after idle never picks
-      // against stale positions.
+      // against stale positions. The radius rides the UI icon scale.
       layer.notePointer();
       layer.syncProjected();
-      return hitTestAir3d(x, y, layer.getProjected());
+      return hitTestAir3d(x, y, layer.getProjected(), layer.getPickRadiusPx());
     },
 
     active(): boolean {

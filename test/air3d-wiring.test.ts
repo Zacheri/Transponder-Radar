@@ -73,6 +73,8 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
   const trails: unknown[][] = [];
   // Records the pick-seam call order: a fresh pick must sync before reading.
   const pickOrder: string[] = [];
+  // Wave 25 state a test can read back: last-applied placement/meshes/scale.
+  const state = { placement: "altitude" as string, meshes: false, iconScale: 100 };
   const layer = {
     id: AIR3D_LAYER_ID,
     onAdd: () => {},
@@ -86,6 +88,11 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
     },
     notePointer: vi.fn(() => pickOrder.push("note")),
     syncProjected: vi.fn(() => pickOrder.push("sync")),
+    setPlacement: vi.fn((p: string) => (state.placement = p)),
+    setMeshes: vi.fn((on: boolean) => (state.meshes = on)),
+    setIconScale: vi.fn((pct: number) => (state.iconScale = pct)),
+    getPickRadiusPx: vi.fn(() => 24 * (state.iconScale / 100)),
+    meshStats: vi.fn(() => ({ types: 0, instances: 0, rasterCraft: 0 })),
     dispose: vi.fn(),
   };
   return {
@@ -94,6 +101,7 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
       setTrail: ReturnType<typeof vi.fn>;
       dispose: ReturnType<typeof vi.fn>;
     },
+    state,
     fed,
     trails,
     pickOrder,
@@ -109,6 +117,8 @@ function setup(opts: {
   projected?: ReadonlyMap<string, ProjectedCraft>;
   rewound?: boolean;
   hasReplayFrame?: boolean;
+  meshEnabledInitial?: boolean;
+  iconScaleInitial?: number;
 } = {}) {
   const m = opts.map ?? fakeWiringMap();
   const made: ReturnType<typeof fakeLayer>[] = [];
@@ -120,15 +130,19 @@ function setup(opts: {
   const seedLive = vi.fn();
   const seedReplay = vi.fn();
   const seedTrail = vi.fn();
+  const onSelfDisabled = vi.fn();
   const wiring = createAir3dWiring({
     map: m.map,
     isGlobe,
     colorFor,
+    meshEnabledInitial: () => opts.meshEnabledInitial ?? false,
+    ...(opts.iconScaleInitial === undefined ? {} : { iconScaleInitial: () => opts.iconScaleInitial! }),
     isRewound,
     hasReplayFrame,
     seedLive,
     seedReplay,
     seedTrail,
+    onSelfDisabled,
     createLayer: (onSelfDisable) => {
       const f = fakeLayer(opts.projected);
       f.selfDisable = onSelfDisable;
@@ -142,6 +156,7 @@ function setup(opts: {
     made,
     isGlobe,
     colorFor,
+    onSelfDisabled,
     seedLive,
     seedReplay,
     seedTrail,
@@ -700,5 +715,107 @@ describe("native trail visibility handshake", () => {
     wiring.apply(true);
     expect(seedTrail).toHaveBeenCalledTimes(1);
     expect(seedLive).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wave 25 — the mesh layer: the globe's air display without the altitude mode
+// ---------------------------------------------------------------------------
+
+describe("wave 25 — mesh layer (radar.airMesh3d) on the globe", () => {
+  it("hatch alone keeps the layer alive: surface placement, air hidden, native trail visible", () => {
+    const { m, wiring, made } = setup({ meshEnabledInitial: true });
+    wiring.sync(); // the mesh-only boot posture (altitude never applied)
+    expect(wiring.active()).toBe(true);
+    expect(made.length).toBe(1);
+    expect(made[0].state.placement).toBe("surface");
+    expect(made[0].state.meshes).toBe(true);
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+    expect(m.trailVisibility.value).toBe("visible"); // surface never lifts the trail
+  });
+
+  it("altitude flips a live mesh layer IN PLACE: same instance, no dispose, trail yields both ways", () => {
+    const { m, wiring, made } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    wiring.apply(true);
+    expect(made.length).toBe(1); // NOT rebuilt
+    expect(made[0].layer.dispose).not.toHaveBeenCalled();
+    expect(made[0].state.placement).toBe("altitude");
+    expect(m.trailVisibility.value).toBe("none");
+    wiring.apply(false);
+    expect(made.length).toBe(1);
+    expect(made[0].state.placement).toBe("surface");
+    expect(m.trailVisibility.value).toBe("visible");
+  });
+
+  it("hatch OFF with altitude OFF tears down and restores the base filters; back ON builds fresh", () => {
+    const { m, wiring, made } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    wiring.setMeshEnabled(false);
+    expect(wiring.active()).toBe(false);
+    expect(m.layers.has(AIR3D_LAYER_ID)).toBe(false);
+    expect(m.currentFilter.value).toBe(KIND_FILTER); // restored by reference
+    expect(m.trailVisibility.value).toBe("visible");
+    wiring.setMeshEnabled(true);
+    expect(made.length).toBe(2);
+    expect(made[1].state.placement).toBe("surface");
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+
+  it("projection flip while live: globe→flat disposes and restores verbatim; flat→globe rebuilds", () => {
+    const { m, wiring, made, setGlobe } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    setGlobe(false);
+    wiring.sync();
+    expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(m.layers.has(AIR3D_LAYER_ID)).toBe(false);
+    expect(m.currentFilter.value).toBe(KIND_FILTER); // NO air-hide filter left on flat
+    expect(m.labelFilter.value).toBe(KIND_FILTER);
+    expect(m.sublabelFilter.value).toBe(KIND_FILTER);
+    setGlobe(true);
+    wiring.sync();
+    expect(made.length).toBe(2); // a fresh instance (dispose is terminal)
+    expect(made[1].state.placement).toBe("surface");
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+
+  it("self-disable on the surface placement reports the placement and restores flat", () => {
+    const { m, wiring, made, onSelfDisabled } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    made[0].selfDisable!();
+    expect(onSelfDisabled).toHaveBeenCalledWith("surface");
+    expect(wiring.active()).toBe(false);
+    expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(m.currentFilter.value).toBe(KIND_FILTER);
+    expect(wiring.hitTest(101, 99)).toBeNull();
+  });
+
+  it("pick radius follows the UI icon scale", () => {
+    const projected = new Map<string, ProjectedCraft>([
+      ["far", { x: 100, y: 132, altFt: null }],
+    ]);
+    const { wiring, made } = setup({ meshEnabledInitial: true, projected });
+    wiring.sync();
+    expect(wiring.hitTest(100, 100)).toBeNull(); // 32 px away, default radius 24
+    wiring.setIconScale(200);
+    expect(made[0].state.iconScale).toBe(200); // forwarded to the live layer
+    expect(wiring.hitTest(100, 100)).toBe("far"); // radius now 48
+  });
+
+  it("kind-filter edits while surface-placed still compose the air hide on all three layers", () => {
+    const { m, wiring } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    const OTHER = ["all", ["in", ["get", "kind"], ["literal", ["military"]]]];
+    wiring.setKindFilter(OTHER, new Set(["military"]));
+    for (const box of [m.currentFilter, m.labelFilter, m.sublabelFilter]) {
+      expect(box.value).toEqual(composeAirHiddenFilter(OTHER));
+    }
+  });
+
+  it("the feed still carries air through in surface placement (icons ride the mesh pipeline)", () => {
+    const { wiring, made } = setup({ meshEnabledInitial: true });
+    wiring.sync();
+    wiring.feed(fc(airFeature("a", 0, 0, null, { icon: "af:B738@#4fc3f7" })));
+    expect(made[0].fed[0][0]!.icon).toBe("af:B738@#4fc3f7");
   });
 });

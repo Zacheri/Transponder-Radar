@@ -40,3 +40,26 @@ export function saveIconScale(v: number, storage?: StorageLike): void {
     // storage unavailable
   }
 }
+
+// Globe mesh hatch ("Aircraft 3D models"): default ON — the globe draws
+// procedural meshes; off forces the raster-quad path there. Anything but
+// the literal "0" reads as on ("1", corrupt, absent, blocked storage all
+// yield the default-on truth).
+
+const MESH_KEY = "radar.airMesh3d";
+
+export function loadAirMesh3d(storage?: StorageLike): boolean {
+  try {
+    return resolve(storage).getItem(MESH_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveAirMesh3d(on: boolean, storage?: StorageLike): void {
+  try {
+    resolve(storage).setItem(MESH_KEY, on ? "1" : "0");
+  } catch {
+    // storage unavailable
+  }
+}

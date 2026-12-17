@@ -64,6 +64,7 @@ import { createSatRecheck } from "./data/sat-recheck.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
+import { loadAirMesh3d, saveAirMesh3d } from "./data/airframe-cfg.js";
 import { loadIconScale, sanitizeIconScale, saveIconScale } from "./data/airframe-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
@@ -166,6 +167,11 @@ let iconScale = loadIconScale(localStorage);
 // mercator the layer stays out of the style and the rows go disabled.
 let air3dOn = loadAir3dEnabled(localStorage);
 let air3dExag: "auto" | number = loadAir3dExag(localStorage);
+// Globe mesh rendering (wave 25, radar.airMesh3d, default ON): the air-mesh
+// layer draws top-down procedural aircraft on the globe even with the 3D
+// altitude view off; OFF forces the raster-quad path (and with altitude
+// also off, the native flat icons). Boot-restored; the wiring owns runtime.
+let airMesh3dOn = loadAirMesh3d(localStorage);
 // Map sections (spec 2026-11-26 §B): main owns the persisted list and the
 // live draw drawer; the settings drawer renders rows and forwards arm/remove
 // clicks. Armed state lives here — the drawer can also end from Escape, blur
@@ -291,12 +297,20 @@ const changeIconScale = (v: number): void => {
   // The layer may be mid-rebuild (style event); setupStyleLayers re-applies
   // the current state when it lands, so a skip here is never a lost change.
   if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(iconScale));
+  air3d.setIconScale(iconScale); // air-3d span + LOD + pick radius (wave 25)
   mirrorMapRows({ iconScale });
 };
 const changeAir3d = (on: boolean): void => {
   saveAir3dEnabled(on, localStorage);
   applyAir3d(on);
   mirrorMapRows({ air3d: on });
+};
+const changeAirMesh3d = (on: boolean): void => {
+  airMesh3dOn = on;
+  saveAirMesh3d(on, localStorage);
+  air3d.setMeshEnabled(on);
+  map.triggerRepaint();
+  mirrorMapRows({ airMesh3d: on });
 };
 const changeAir3dExag = (v: "auto" | number): void => {
   // The live layer reads this through its getter closure — no re-apply.
@@ -365,6 +379,8 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   setAir3d: changeAir3d,
   air3dExag,
   setAir3dExag: changeAir3dExag,
+  airMesh3dOn,
+  setAirMesh3d: changeAirMesh3d,
   globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
   removeRegion: (id) => {
@@ -427,6 +443,7 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   onIconScale: changeIconScale,
   air3dOn,
   air3dExag,
+  airMesh3dOn,
   globeInitial: isGlobeProjection(),
   cartoAvailable,
   updateImagery,
@@ -438,6 +455,7 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   onMotion: changeMotion,
   onAir3d: changeAir3d,
   onAir3dExag: changeAir3dExag,
+  onAirMesh3d: changeAirMesh3d,
 });
 
 // Single writer of the hint: settings renders it, the mirror feeds
@@ -497,6 +515,10 @@ const air3d = createAir3dWiring({
   map,
   isGlobe: isGlobeProjection,
   colorFor: (kind) => iconColorFor(kind as CraftKind),
+  // Wave 25 boot values for the mesh layer: runtime flips ride
+  // setMeshEnabled/setIconScale (changeAirMesh3d/changeIconScale).
+  meshEnabledInitial: () => airMesh3dOn,
+  iconScaleInitial: () => iconScale,
   // Seed policy at layer creation (final review I-1): the live store must
   // never paint under the REPLAY badge, so a rewound enable seeds from the
   // last replay frame instead of a live refresh.
@@ -525,15 +547,22 @@ const air3d = createAir3dWiring({
       trailColor: () => (trailKind == null ? "#4fc3f7" : iconColorFor(trailKind)),
       onSelfDisable,
     }),
-  onSelfDisabled: () => {
+  onSelfDisabled: (placement) => {
     // R5 restore: the wiring tore the dead layer down and the flat icons are
-    // back immediately. Flip the checkbox to match — and persist NOTHING:
-    // radar.air3d keeps its stored ON wish, so a reload retries 3D and one
-    // click revives it here.
-    air3dOn = false;
-    settingsUi.setAir3dChecked(false);
-    quickUi.sync({ air3d: false });
-    console.warn("air-3d: render failed — 3D view turned off, flat icons restored");
+    // back immediately. Flip the RIGHT checkbox to match — and persist
+    // NOTHING: the stored wishes (radar.air3d / radar.airMesh3d) survive a
+    // reload, so a reload retries and one click revives here.
+    if (placement === "altitude") {
+      air3dOn = false;
+      settingsUi.setAir3dChecked(false);
+      quickUi.sync({ air3d: false });
+      console.warn("air-3d: render failed — 3D view turned off, flat icons restored");
+    } else {
+      airMesh3dOn = false;
+      settingsUi.setAirMesh3dChecked(false);
+      quickUi.sync({ airMesh3d: false });
+      console.warn("air-3d: render failed — mesh view turned off, flat icons restored");
+    }
   },
 });
 function applyAir3d(on: boolean): void {

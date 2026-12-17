@@ -59,6 +59,7 @@ export const DATE_LABEL_TODAY_HINT =
 // Aircraft icon-size row (exported: the quick settings menu renders the same
 // label and must never drift).
 export const ICON_SCALE_LABEL = "Icon size";
+export const AIR_MESH3D_LABEL = "Aircraft 3D models";
 
 // Exported for the quick settings menu (same options, same order).
 export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
@@ -154,6 +155,8 @@ export interface SettingsApi {
   // Mirrors a self-disable into the checkbox without persisting (R5
   // restore: the stored wish survives); never emits.
   setAir3dChecked: (on: boolean) => void;
+  // Same mirror for the wave 25 mesh hatch's checkbox; never emits.
+  setAirMesh3dChecked: (on: boolean) => void;
   feedRates: HTMLElement;
   /** Filters tab pane contents host — main mounts createFilters here. */
   filtersHost: HTMLElement;
@@ -235,6 +238,11 @@ export function createSettings(
     setAir3d: (on: boolean) => void;
     air3dExag: "auto" | number;
     setAir3dExag: (v: "auto" | number) => void;
+    // Aircraft 3D models (wave 25, radar.airMesh3d): globe-only hatch that
+    // swaps the globe's air icons for procedural meshes (rasters below the
+    // LOD size); boot value + change sink, main owns persistence.
+    airMesh3dOn: boolean;
+    setAirMesh3d: (on: boolean) => void;
     globeInitial: boolean;
     onArmRegion: (kind: RegionKind | null) => void;
     removeRegion: (id: string) => void;
@@ -667,6 +675,28 @@ export function createSettings(
   });
   exagRow.append(exagLabel, exagInput, exagVal);
 
+  // Aircraft 3D models (wave 25, radar.airMesh3d): the globe's air layer
+  // (meshes above the LOD threshold, rasters below). Globe-only like the
+  // altitude rows; independent of the 3D checkbox — with altitude OFF the
+  // meshes stand top-down in place of the flat icons.
+  const airMesh3dRow = document.createElement("div");
+  airMesh3dRow.className = "settings-row";
+  const airMesh3dLabel = document.createElement("label");
+  const airMesh3dCb = document.createElement("input");
+  airMesh3dCb.type = "checkbox";
+  airMesh3dCb.checked = opts.airMesh3dOn;
+  airMesh3dCb.setAttribute("aria-label", AIR_MESH3D_LABEL);
+  const airMesh3dText = document.createElement("span");
+  airMesh3dText.textContent = AIR_MESH3D_LABEL;
+  airMesh3dLabel.append(airMesh3dCb, airMesh3dText);
+  const airMesh3dHint = document.createElement("div");
+  airMesh3dHint.className = "settings-line settings-airmesh-hint";
+  airMesh3dRow.append(airMesh3dLabel, airMesh3dHint);
+  airMesh3dCb.addEventListener("change", () => {
+    opts.setAirMesh3d(airMesh3dCb.checked);
+    syncAir3dRows();
+  });
+
   let globeOn = opts.globeInitial;
   function syncAir3dRows(): void {
     const dead = !globeOn;
@@ -680,9 +710,11 @@ export function createSettings(
     air3dHint.textContent = dead ? "Switch to globe to enable" : "";
     disable(exagAutoCb, exagAutoRow, off);
     disable(exagInput, exagRow, off || exagAutoCb.checked);
+    disable(airMesh3dCb, airMesh3dRow, dead);
+    airMesh3dHint.textContent = dead ? "Switch to globe to enable" : "";
   }
 
-  displayGroup.append(displayTitle, motionRow, iconScaleRow, air3dRow, exagAutoRow, exagRow);
+  displayGroup.append(displayTitle, motionRow, iconScaleRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow);
   syncAir3dRows();
 
   // Map display (spec 2026-11-30 §C): basemap select (the drawer's only
@@ -1427,6 +1459,7 @@ export function createSettings(
       }
     }
     if (patch.motion !== undefined) motionInput.checked = patch.motion;
+    if (patch.airMesh3d !== undefined) airMesh3dCb.checked = patch.airMesh3d;
     if (patch.iconScale !== undefined) {
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;
@@ -1434,6 +1467,10 @@ export function createSettings(
     if (patch.globe !== undefined) globeOn = patch.globe;
     syncAir3dRows();
   });
+
+  function setAirMesh3dChecked(on: boolean): void {
+    airMesh3dCb.checked = on;
+  }
 
   return {
     setStats,
@@ -1445,6 +1482,7 @@ export function createSettings(
     setSatelliteDateHint,
     setGlobe,
     setAir3dChecked,
+    setAirMesh3dChecked,
     feedRates: feedGroup,
     filtersHost: panes.get("filters") as HTMLElement,
     open: () => setOpen(true),

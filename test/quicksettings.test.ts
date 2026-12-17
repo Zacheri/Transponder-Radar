@@ -159,6 +159,7 @@ function setup(
     onIconScale: vi.fn(),
     air3dOn: air3d.on ?? true,
     air3dExag: air3d.exag ?? "auto",
+    airMesh3dOn: true,
     globeInitial: air3d.globe ?? true,
     ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
     updateImagery: vi.fn().mockResolvedValue(undefined),
@@ -170,6 +171,7 @@ function setup(
     onMotion: vi.fn(),
     onAir3d: vi.fn(),
     onAir3dExag: vi.fn(),
+    onAirMesh3d: vi.fn(),
   };
   const ui = createQuickSettings(root as unknown as HTMLElement, opts);
   const wrap = must(byClass(root, "quick-settings"), "quick-settings wrap");

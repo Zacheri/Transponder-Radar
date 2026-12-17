@@ -18,6 +18,9 @@
 //   settled setCraft seam (R2).
 
 import type { Air3dKernel } from "./air3d-kernel";
+import { airframeFor } from "../../shared/airframes.js";
+import { buildAirframe, type AirframeMesh } from "../../shared/airframes-gen.js";
+import { airframeKeyFromIcon } from "../../shared/craft.js";
 
 export const AIR3D_LAYER_ID = "air-3d";
 export const FT_TO_M = 0.3048;
@@ -268,6 +271,76 @@ export function createPitchSmoother(): PitchSmoother {
  */
 export function worldMetersPerPx(zoom: number): number {
   return (2 * Math.PI * GLOBE_RADIUS) / (256 * 2 ** zoom);
+}
+
+// ---------------------------------------------------------------------------
+// wave 25 — placement, LOD, mesh geometry (globe mesh pass)
+// ---------------------------------------------------------------------------
+
+/** Where the layer places air: on the globe surface (top-down, pitch/roll
+ *  identity) or lifted by altitude (the wave-15 mode). The wiring is the sole
+ *  writer; every consumer inside the layer reads the effective value. */
+export type Air3dPlacement = "surface" | "altitude";
+
+/** Screen size (CSS px, after the icon-size curve AND the UI icon scale)
+ *  below which the mesh pass hands a craft to the raster-quad path — at
+ *  silhouette sizes a mesh and its raster read identically, and the raster
+ *  is the cheaper draw. Boundary is inclusive to MESH (>= reads "mesh"). */
+export const MESH_LOD_PX = 12;
+
+/** LOD decision (pure): "mesh" at or above the threshold, "raster" below. */
+export function airMeshLOD(iconPx: number): "mesh" | "raster" {
+  return iconPx >= MESH_LOD_PX ? "mesh" : "raster";
+}
+
+/** The airframe-table key a mesh icon value names: strips the color keying
+ *  (`@hex`) and every namespace (`af:`, legacy `pw:`/…), so one mesh serves
+ *  every color — color travels per instance. */
+export function meshKeyFor(icon: string): string {
+  return airframeKeyFromIcon(icon.split("@")[0]);
+}
+
+/** Per-airframe mesh geometry (flat-shaded triangle soup: positions, unit
+ *  normals, identity indices — meters, nose +Y, up +Z): the airframe table
+ *  entry drives construction and a missing spec caches as a permanent miss
+ *  (that craft draws on the raster path). The GPU copy is normalized to a
+ *  unit max half-extent and scaled per instance; module-level because the
+ *  generator is pure and page-stable. */
+const meshGeomCache = new Map<string, AirframeMesh | null>();
+export function meshGeometry(key: string): AirframeMesh | null {
+  const cached = meshGeomCache.get(key);
+  if (cached !== undefined) return cached;
+  const spec = airframeFor(key);
+  const geom = spec ? buildAirframe(spec).mesh : null;
+  meshGeomCache.set(key, geom);
+  return geom;
+}
+
+/** Floats per instance row: position(3) + attitude basis (9, column-major)
+ *  + color rgb(3) + world half-span in meters (1). */
+export const MESH_INSTANCE_ROWS = 16;
+
+/** Compose one instance row: [x, y, z, m0..m8, r, g, b, halfM] with
+ *  (x, y) mercator 0..1, z the placed elevation in meters and m the
+ *  body→local-ENU basis (attitudeMatrix). */
+export function meshInstanceRow(
+  out: Float32Array,
+  offset: number,
+  x: number,
+  y: number,
+  z: number,
+  m: ArrayLike<number>,
+  rgb: readonly [number, number, number],
+  halfMeters: number,
+): void {
+  out[offset] = x;
+  out[offset + 1] = y;
+  out[offset + 2] = z;
+  for (let i = 0; i < 9; i++) out[offset + 3 + i] = m[i];
+  out[offset + 12] = rgb[0];
+  out[offset + 13] = rgb[1];
+  out[offset + 14] = rgb[2];
+  out[offset + 15] = halfMeters;
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +901,22 @@ export type Air3dLayer = {
   probeStats(): { hits: number; misses: number; culled: number };
   /** Craft ids currently in the turn-rate store (diagnostics/tests). */
   trackedCount(): number;
+  /** "surface" draws top-down on the globe (wave 25); "altitude" is the
+   *  wave-15 lifted mode. Sole writer: the wiring (placement derivation). */
+  setPlacement(p: Air3dPlacement): void;
+  /** Escape hatch: false forces the raster-quad path for every craft even
+   *  on the surface placement (never meshes). Default false — the wiring
+   *  enables it from radar.airMesh3d. */
+  setMeshes(on: boolean): void;
+  /** UI icon-size percent (radar.iconScale, 50–200): multiplies the mesh
+   *  world span, the LOD size decision and the pick radius. */
+  setIconScale(pct: number): void;
+  /** Pick radius in CSS px for hitTestAir3d (24 × iconScale/100) — the
+   *  wiring picks with this so the hit target tracks the drawn size. */
+  getPickRadiusPx(): number;
+  /** Mesh-pass census (diagnostics/tests): per-type buffer groups, total
+   *  instances, and the raster-quad craft count for the last bake. */
+  meshStats(): { types: number; instances: number; rasterCraft: number };
   dispose(): void;
 };
 
@@ -859,15 +948,49 @@ const GL = {
   TEXTURE_WRAP_T: 0x2803,
 } as const;
 
-type ProgramKind = "line" | "quad";
-/** Two programs, three VAOs: the lifted trail reuses the line program with
- * its own buffer bindings, so it needs its own VAO. */
+type ProgramKind = "line" | "quad" | "mesh";
+/** Three programs, four VAO kinds: the lifted trail reuses the line program with
+ *  its own buffer bindings (own VAO); mesh types get one VAO each (per-type
+ *  static geometry + per-type instance buffer — see the mesh pass below). */
 type VaoKind = ProgramKind | "trail";
 
 function vertexSource(kind: ProgramKind, shader: ShaderData): string {
   // Explicit attrib locations: the per-kind VAO is built once but its pair
   // must bind correctly under EVERY variant's program — implicit locations are
   // implementation-chosen, layout() qualifiers make them stable by declaration.
+  if (kind === "mesh") {
+    // Wave 25 instanced mesh: a_vert/a_norm are per-vertex geometry (unit max
+    // half-extent, nose +Y, up +Z); i_* are per-instance rows (16 floats:
+    // pos, attitude basis columns, color, world half-span in meters). The CPU
+    // bake composes attitudeMatrix (yaw→pitch→roll) into the basis; the
+    // surface placement feeds the identity. The ENU offset is warped by the
+    // mercator-stretch factor k (dy/d-lat at the craft's latitude), exactly
+    // like cameraMetersPerPx's denominator, so a wingspan laid east–west
+    // measures the same px the flat raster does (sizeorder parity); north is
+    // −y mercator. z rides projectTileFor3D's meters lift. Flat shading with
+    // a fixed sun: normals rotate with the basis, so banking rolls the
+    // shading — the silhouette-quad path has no such signal.
+    const attrs =
+      "layout(location=0) in vec3 a_vert;\nlayout(location=1) in vec3 a_norm;\n" +
+      "layout(location=2) in vec3 i_pos;\nlayout(location=3) in vec3 i_m0;\n" +
+      "layout(location=4) in vec3 i_m1;\nlayout(location=5) in vec3 i_m2;\n" +
+      "layout(location=6) in vec3 i_color;\nlayout(location=7) in float i_half;\n" +
+      "out vec3 v_color;\n";
+    const body =
+      "  const float PI = 3.141592653589793;\n" +
+      "  const float R = 6371008.8;\n" +
+      "  vec3 obj = a_vert * i_half;\n" +
+      "  vec3 enu = i_m0 * obj.x + i_m1 * obj.y + i_m2 * obj.z;\n" +
+      "  vec3 nrm = i_m0 * a_norm.x + i_m1 * a_norm.y + i_m2 * a_norm.z;\n" +
+      "  float k = cosh(PI * (1.0 - 2.0 * i_pos.y)) / (2.0 * PI * R);\n" +
+      "  vec3 world = vec3(i_pos.x + enu.x * k, i_pos.y - enu.y * k,\n" +
+      "                    max(i_pos.z + enu.z, 0.0));\n" +
+      "  gl_Position = projectTileFor3D(world.xy, world.z);\n" +
+      "  vec3 sun = normalize(vec3(0.35, 0.3, 0.88));\n" +
+      "  float shade = 0.55 + 0.45 * max(dot(normalize(nrm), sun), 0.0);\n" +
+      "  v_color = i_color * shade;\n";
+    return `#version 300 es\n${shader.vertexShaderPrelude}\n${shader.define}\n${attrs}void main() {\n${body}}\n`;
+  }
   const attrs =
     kind === "line"
       ? "layout(location=0) in vec3 a_pos;\nlayout(location=1) in vec4 a_color;\nout vec4 v_color;\n"
@@ -887,9 +1010,13 @@ function vertexSource(kind: ProgramKind, shader: ShaderData): string {
 }
 
 function fragmentSource(kind: ProgramKind): string {
-  return kind === "line"
-    ? "#version 300 es\nprecision mediump float;\nin vec4 v_color;\nout vec4 fragColor;\nvoid main() {\n  fragColor = v_color;\n}\n"
-    : "#version 300 es\nprecision mediump float;\nuniform sampler2D u_atlas;\nin vec2 v_uv;\nin vec4 v_color;\nout vec4 fragColor;\nvoid main() {\n  vec4 t = texture(u_atlas, v_uv);\n  float a = t.a * v_color.a;\n  fragColor = vec4(t.rgb * v_color.rgb * a, a);\n}\n";
+  if (kind === "line") {
+    return "#version 300 es\nprecision mediump float;\nin vec4 v_color;\nout vec4 fragColor;\nvoid main() {\n  fragColor = v_color;\n}\n";
+  }
+  if (kind === "mesh") {
+    return "#version 300 es\nprecision mediump float;\nin vec3 v_color;\nout vec4 fragColor;\nvoid main() {\n  fragColor = vec4(v_color, 1.0);\n}\n";
+  }
+  return "#version 300 es\nprecision mediump float;\nuniform sampler2D u_atlas;\nin vec2 v_uv;\nin vec4 v_color;\nout vec4 fragColor;\nvoid main() {\n  vec4 t = texture(u_atlas, v_uv);\n  float a = t.a * v_color.a;\n  fragColor = vec4(t.rgb * v_color.rgb * a, a);\n}\n";
 }
 
 type Program = {
@@ -971,9 +1098,30 @@ export function createAir3dLayer(deps: {
   let atlasDirty = true; // buffers' UVs depend on the atlas
   let emptyWarned = false;
 
+  // Wave 25 — mesh pass. Placement defaults to the wave-15 altitude mode and
+  // meshes are OFF until the wiring enables them (radar.airMesh3d); both are
+  // set at layer creation and on every settings flip. One static geometry
+  // VBO + one instance buffer + one VAO per airframe type: n craft of a type
+  // is ONE instanced draw, and craft never move between type groups.
+  type MeshTypeBuffers = {
+    geom: AirframeMesh | null; // null = permanent miss (no airframe spec)
+    statics: WebGLBuffer | null;
+    inst: WebGLBuffer | null;
+    vao: WebGLVertexArrayObject | null;
+    vertCount: number;
+    count: number; // instances in `inst` right now
+  };
+  const meshTypes = new Map<string, MeshTypeBuffers>();
+  let placement: Air3dPlacement = "altitude";
+  let meshEnabled = false;
+  let uiIconScale = 100;
+  let lastMeshCount = 0;
+  let lastRasterCount = 0;
+
   // Per-variant program cache (R1: morphs flip variantName; every pair is
-  // compiled at its variant's first render, never re-shaded after).
-  const programs = new Map<string, { line: Program; quad: Program }>();
+  // compiled at its variant's first render, never re-shaded after). The mesh
+  // program compiles lazily at the first instanced draw of its variant.
+  const programs = new Map<string, { line: Program; quad: Program; mesh: Program | null }>();
 
   let gl: WebGL2RenderingContext | null = null;
   let texture: WebGLTexture | null = null;
@@ -1066,7 +1214,10 @@ export function createAir3dLayer(deps: {
       uniforms.set(name, g.getUniformLocation(program, name));
     }
     const attribs = new Map<string, number>();
-    for (const name of ["a_pos", "a_uv", "a_color"]) {
+    for (const name of [
+      "a_pos", "a_uv", "a_color",
+      "a_vert", "a_norm", "i_pos", "i_m0", "i_m1", "i_m2", "i_color", "i_half",
+    ]) {
       attribs.set(name, g.getAttribLocation(program, name));
     }
     return { program, uniforms, attribs };
@@ -1109,6 +1260,199 @@ export function createAir3dLayer(deps: {
     g.bufferData(GL.ARRAY_BUFFER, values, GL.DYNAMIC_DRAW);
   }
 
+  // -- Wave 25 mesh pass ----------------------------------------------------
+
+  /** Interleave + normalize one airframe mesh for the GPU: per-vertex
+   *  [pos×3, normal×3], positions scaled so the longest half-extent is 1
+   *  (the instance's i_half then IS the world half-span, matching the
+   *  raster quad's extent at the same size). Triangle soup (indices is the
+   *  identity), flat normals — the vertex program rotates normals with the
+   *  attitude basis. */
+  function meshStaticData(geom: AirframeMesh): Float32Array {
+    const p = geom.positions;
+    const n = geom.normals;
+    let maxHalf = 0;
+    for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
+    const s = maxHalf > 0 ? 1 / maxHalf : 1;
+    const out = new Float32Array(p.length * 2);
+    for (let i = 0; i < p.length; i++) {
+      out[i * 2] = p[i] * s;
+      out[i * 2 + 1] = n[i];
+    }
+    return out;
+  }
+
+  // Mesh attrib table: static = interleaved pos/nor (stride 24), instance =
+  // the 64-byte row (pos, 3 basis columns, rgb, half). Explicit layout()
+  // locations make the bindings variant-stable, so one VAO per type serves
+  // every variant.
+  const MESH_STATIC_ATTRS: [string, number, number, number][] = [
+    ["a_vert", 3, 24, 0],
+    ["a_norm", 3, 24, 12],
+  ];
+  const MESH_INST_ATTRS: [string, number, number, number][] = [
+    ["i_pos", 3, 64, 0],
+    ["i_m0", 3, 64, 12],
+    ["i_m1", 3, 64, 24],
+    ["i_m2", 3, 64, 36],
+    ["i_color", 3, 64, 48],
+    ["i_half", 1, 64, 60],
+  ];
+
+  function ensureMeshType(key: string): MeshTypeBuffers {
+    let t = meshTypes.get(key);
+    if (t) return t;
+    const geom = meshGeometry(key);
+    t = { geom, statics: null, inst: null, vao: null, vertCount: 0, count: 0 };
+    if (geom && gl) {
+      // Geometry is per-type-permanent (upload once; the VAO is built lazily
+      // at first draw when both buffers exist).
+      t.vertCount = geom.positions.length / 3;
+      t.statics = gl.createBuffer();
+      if (!t.statics) throw new Error(`air3d: createBuffer(mesh ${key})`);
+      gl.bindBuffer(GL.ARRAY_BUFFER, t.statics);
+      gl.bufferData(GL.ARRAY_BUFFER, meshStaticData(geom), GL.STATIC_DRAW);
+    }
+    meshTypes.set(key, t);
+    return t;
+  }
+
+  /** Intended on-screen CSS size of an icon: atlas cell pixel width /
+   *  pixelRatio, or the nominal 48 when the icon has no atlas entry (a mesh
+   *  needs no raster; only the LOD size decision consults this). Cached
+   *  per layout — the pixel table survives rebuilds by identity. */
+  let cellPx: Map<string, number> | null = null;
+  let cellPxLayout: AtlasLayout | null = null;
+  function meshSizeCss(icon: string): number {
+    if (cellPxLayout !== layout) {
+      cellPxLayout = layout;
+      cellPx = new Map((layout?.images ?? []).map((i) => [i.name, i.width]));
+    }
+    return (cellPx?.get(icon) ?? 48 * RASTER_PIXEL_RATIO) / RASTER_PIXEL_RATIO;
+  }
+
+  /** The every-frame PARTITION: mesh set vs raster-quad set, disjoint and
+   *  total (no vanish, no double-draw). Off below the LOD threshold or for
+   *  keys with no airframe spec. null when the hatch is off (never meshes). */
+  function partitionForMesh(): { mesh: Air3dCraft[]; raster: Air3dCraft[] } | null {
+    if (!meshEnabled) return null;
+    const scale = iconScaleAt(deps.zoom()) * (uiIconScale / 100);
+    const mesh: Air3dCraft[] = [];
+    const raster: Air3dCraft[] = [];
+    for (const c of craft) {
+      const px = meshSizeCss(c.icon) * scale;
+      if (airMeshLOD(px) === "mesh" && meshGeometry(meshKeyFor(c.icon))) mesh.push(c);
+      else raster.push(c);
+    }
+    return { mesh, raster };
+  }
+
+  /** Per-type instance rows + uploads (called from the rebuildData seam).
+   *  One attitude basis per craft: surface placement forces pitch/roll to
+   *  zero (top-down), altitude placement rides the full smoothed attitude —
+   *  same yaw/pitch/bank sources the quad path uses. */
+  function bakeMeshes(
+    exag: number,
+    mpp: number,
+    mesh: readonly Air3dCraft[],
+    opts: Air3dBuildOpts,
+  ): void {
+    const g = gl!;
+    for (const t of meshTypes.values()) t.count = 0;
+    const groups = new Map<string, Air3dCraft[]>();
+    for (const c of mesh) {
+      const key = meshKeyFor(c.icon);
+      const list = groups.get(key);
+      if (list) list.push(c);
+      else groups.set(key, [c]);
+    }
+    const flat = placement === "surface";
+    for (const [key, list] of groups) {
+      const t = ensureMeshType(key);
+      if (!t.geom) continue; // permanent miss: the partition keeps these on the raster path
+      const rows = new Float32Array(list.length * MESH_INSTANCE_ROWS);
+      const rgb = parseHex(list[0].color);
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        const base = opts.projectBase?.(c);
+        const mppC = opts.cameraMetersPerPx ? opts.cameraMetersPerPx(c, base) ?? mpp : mpp;
+        const halfM = ((meshSizeCss(c.icon) * mppC) / 2) * (uiIconScale / 100);
+        const m = attitudeMatrix(
+          c.headingK ?? 0,
+          flat ? 0 : opts.pitchDeg ? opts.pitchDeg(c) : 0,
+          flat || !opts.turnBank ? 0 : opts.turnBank(c.id),
+        );
+        meshInstanceRow(
+          rows,
+          i * MESH_INSTANCE_ROWS,
+          mercatorX(c.lon),
+          mercatorY(c.lat),
+          elevationM(c.altFt, exag),
+          m,
+          rgb,
+          halfM,
+        );
+      }
+      if (!t.inst) {
+        t.inst = g.createBuffer();
+        if (!t.inst) throw new Error(`air3d: createBuffer(mesh-inst ${key})`);
+      }
+      g.bindBuffer(GL.ARRAY_BUFFER, t.inst);
+      g.bufferData(GL.ARRAY_BUFFER, rows, GL.DYNAMIC_DRAW);
+      t.count = list.length;
+    }
+  }
+
+  function bindMeshVao(t: MeshTypeBuffers, prog: Program): void {
+    const g = gl!;
+    if (!t.vao) {
+      t.vao = g.createVertexArray();
+      if (!t.vao) throw new Error("air3d: createVertexArray(mesh)");
+    }
+    g.bindVertexArray(t.vao);
+    g.bindBuffer(GL.ARRAY_BUFFER, t.statics!);
+    for (const [name, size, stride, offset] of MESH_STATIC_ATTRS) {
+      const loc = prog.attribs.get(name) ?? -1;
+      if (loc < 0) continue;
+      g.enableVertexAttribArray(loc);
+      g.vertexAttribPointer(loc, size, GL.FLOAT, false, stride, offset);
+      g.vertexAttribDivisor(loc, 0);
+    }
+    g.bindBuffer(GL.ARRAY_BUFFER, t.inst!);
+    for (const [name, size, stride, offset] of MESH_INST_ATTRS) {
+      const loc = prog.attribs.get(name) ?? -1;
+      if (loc < 0) continue;
+      g.enableVertexAttribArray(loc);
+      g.vertexAttribPointer(loc, size, GL.FLOAT, false, stride, offset);
+      g.vertexAttribDivisor(loc, 1);
+    }
+    g.bindVertexArray(null);
+  }
+
+  /** One instanced draw per airframe type; the mesh program compiles lazily
+   *  (a map with no mesh craft never pays the shader). */
+  function drawMeshes(pair: { mesh: Program | null }, pd: ProjectionDataLike, shader: ShaderData): void {
+    const g = gl!;
+    let any = false;
+    for (const t of meshTypes.values()) {
+      if (t.count > 0) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) return;
+    if (!pair.mesh) pair.mesh = compile("mesh", shader);
+    g.useProgram(pair.mesh.program);
+    bindProjection(pair.mesh, pd);
+    for (const t of meshTypes.values()) {
+      if (t.count === 0) continue;
+      if (!t.vao) bindMeshVao(t, pair.mesh);
+      g.bindVertexArray(t.vao);
+      g.drawArraysInstanced(GL.TRIANGLES, 0, t.vertCount, t.count);
+    }
+    g.bindVertexArray(null);
+  }
+
   function rebuildData(
     exag: number,
     mpp: number,
@@ -1136,16 +1480,42 @@ export function createAir3dLayer(deps: {
         ? (c) => pitches.smooth(c.id, bakeOpts.pitchDeg!(c))
         : undefined,
     };
-    const built =
-      wasmKernel?.bake(craft, exag, layout ?? undefined, bakeBuildOpts) ??
-      buildAir3dBuffers(craft, exag, layout ?? undefined, bakeBuildOpts);
-    upload("linePositions", built.linePositions);
-    upload("lineColors", built.lineColors);
-    upload("quadPositions", built.quadPositions);
-    upload("quadUvs", built.quadUvs);
-    upload("quadColors", built.quadColors);
-    lineCount = built.linePositions.length / 3;
-    quadCount = built.quadPositions.length / 3;
+    const bake = (
+      list: readonly Air3dCraft[],
+      e: number,
+      lay: AtlasLayout | undefined,
+      o: Air3dBuildOpts,
+    ): Air3dBuffers =>
+      wasmKernel?.bake(list, e, lay, o) ?? buildAir3dBuffers(list, e, lay, o);
+    // Wave 25 partition: mesh craft skip the quad bake; leader lines always
+    // bake from the FULL list (every craft gets its line in altitude mode).
+    const part = partitionForMesh();
+    if (part && part.mesh.length > 0) {
+      const lines = bake(craft, exag, layout ?? undefined, bakeBuildOpts);
+      const quads = bake(part.raster, exag, layout ?? undefined, bakeBuildOpts);
+      upload("linePositions", lines.linePositions);
+      upload("lineColors", lines.lineColors);
+      upload("quadPositions", quads.quadPositions);
+      upload("quadUvs", quads.quadUvs);
+      upload("quadColors", quads.quadColors);
+      lineCount = lines.linePositions.length / 3;
+      quadCount = quads.quadPositions.length / 3;
+      bakeMeshes(exag, mpp, part.mesh, bakeBuildOpts);
+      lastMeshCount = part.mesh.length;
+      lastRasterCount = part.raster.length;
+    } else {
+      const built = bake(craft, exag, layout ?? undefined, bakeBuildOpts);
+      upload("linePositions", built.linePositions);
+      upload("lineColors", built.lineColors);
+      upload("quadPositions", built.quadPositions);
+      upload("quadUvs", built.quadUvs);
+      upload("quadColors", built.quadColors);
+      lineCount = built.linePositions.length / 3;
+      quadCount = built.quadPositions.length / 3;
+      for (const t of meshTypes.values()) t.count = 0;
+      lastMeshCount = 0;
+      lastRasterCount = craft.length;
+    }
     dataDirty = false;
     atlasDirty = false;
   }
@@ -1234,13 +1604,17 @@ export function createAir3dLayer(deps: {
     const variant = options.shaderData.variantName;
     let pair = programs.get(variant);
     if (!pair) {
-      pair = { line: compile("line", options.shaderData), quad: compile("quad", options.shaderData) };
+      pair = { line: compile("line", options.shaderData), quad: compile("quad", options.shaderData), mesh: null };
       programs.set(variant, pair);
       bindAttribs("line", pair.line);
       bindAttribs("trail", pair.line); // the lifted trail rides the line program
       bindAttribs("quad", pair.quad);
     }
-    const exag = currentExag();
+    // Surface placement (wave 25): the exaggeration is zero, so the SAME
+    // elevationM path the altitude mode uses places craft on the surface —
+    // leader lines collapse to nothing for free and the pick mirror lands on
+    // the ground position.
+    const exag = placement === "surface" ? 0 : currentExag();
     // Corner meter size = intended on-screen CSS px × the camera's REAL
     // meters-per-px at that craft (cameraMetersPerPx). The nominal
     // worldMetersPerPx span (pre-fix) drew 2.4×-3.8× too large and grew with
@@ -1330,8 +1704,10 @@ export function createAir3dLayer(deps: {
       g.lineWidth(1.5);
       g.bindVertexArray(vaos.get("line") ?? null);
       if (lineCount > 0) g.drawArrays(GL.LINES, 0, lineCount);
-      // Lifted trail after the leader lines, before the icons.
-      if (trailCount >= 2) {
+      // Lifted trail after the leader lines, before the icons. The trail
+      // ride is an altitude-mode feature: surface placement leaves the trail
+      // to the native flat layer (the wiring keeps that one visible there).
+      if (placement === "altitude" && trailCount >= 2) {
         g.bindVertexArray(vaos.get("trail") ?? null);
         g.drawArrays(GL.LINE_STRIP, 0, trailCount);
       }
@@ -1344,6 +1720,9 @@ export function createAir3dLayer(deps: {
       g.bindVertexArray(vaos.get("quad") ?? null);
       if (quadCount > 0) g.drawArrays(GL.TRIANGLES, 0, quadCount);
       g.bindVertexArray(null);
+      // Meshes after the quads: both are depth-tested silhouettes, and the
+      // mesh set never overlaps the raster set (the partition is a split).
+      drawMeshes(pair, pd, options.shaderData);
     } finally {
       g.depthMask(true);
     }
@@ -1399,12 +1778,22 @@ export function createAir3dLayer(deps: {
     for (const pair of programs.values()) {
       gl.deleteProgram(pair.line.program);
       gl.deleteProgram(pair.quad.program);
+      if (pair.mesh) gl.deleteProgram(pair.mesh.program);
     }
     programs.clear();
     for (const b of buffers.values()) gl.deleteBuffer(b);
     buffers.clear();
     for (const v of vaos.values()) gl.deleteVertexArray(v);
     vaos.clear();
+    // Mesh buffers live per type (not in `buffers`): every GPU object the
+    // mesh pass made is deleted here — a projection flip or self-disable
+    // must never leak a statics/instance buffer or a VAO.
+    for (const t of meshTypes.values()) {
+      if (t.statics) gl.deleteBuffer(t.statics);
+      if (t.inst) gl.deleteBuffer(t.inst);
+      if (t.vao) gl.deleteVertexArray(t.vao);
+    }
+    meshTypes.clear();
     if (texture) gl.deleteTexture(texture);
     texture = null;
     projected.clear();
@@ -1485,6 +1874,34 @@ export function createAir3dLayer(deps: {
 
     trackedCount(): number {
       return turns.size();
+    },
+
+    setPlacement(p: Air3dPlacement): void {
+      if (p === placement) return;
+      placement = p;
+      dataDirty = true; // z + attitude composition follow the placement
+    },
+
+    setMeshes(on: boolean): void {
+      if (on === meshEnabled) return;
+      meshEnabled = on;
+      dataDirty = true;
+    },
+
+    setIconScale(pct: number): void {
+      if (!Number.isFinite(pct) || pct <= 0 || pct === uiIconScale) return;
+      uiIconScale = pct;
+      dataDirty = true; // span, LOD boundary and pick radius all move
+    },
+
+    getPickRadiusPx(): number {
+      return 24 * (uiIconScale / 100);
+    },
+
+    meshStats(): { types: number; instances: number; rasterCraft: number } {
+      let types = 0;
+      for (const t of meshTypes.values()) if (t.geom) types++;
+      return { types, instances: lastMeshCount, rasterCraft: lastRasterCount };
     },
 
     dispose,

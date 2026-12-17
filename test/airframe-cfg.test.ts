@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadIconScale, sanitizeIconScale, saveIconScale } from "../src/data/airframe-cfg.js";
+import { loadAirMesh3d, loadIconScale, sanitizeIconScale, saveAirMesh3d, saveIconScale } from "../src/data/airframe-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 function stubStorage(initial: Record<string, string> = {}): StorageLike & { map: Map<string, string> } {
@@ -88,5 +88,41 @@ describe("saveIconScale", () => {
 
   it("a throwing setItem is swallowed", () => {
     expect(() => saveIconScale(140, throwingStorage())).not.toThrow();
+  });
+});
+
+describe("loadAirMesh3d / saveAirMesh3d (mesh hatch, default ON)", () => {
+  it("defaults on when absent", () => {
+    expect(loadAirMesh3d(stubStorage())).toBe(true);
+  });
+
+  it("only the literal \"0\" reads as off", () => {
+    expect(loadAirMesh3d(stubStorage({ "radar.airMesh3d": "0" }))).toBe(false);
+    for (const raw of ["1", "banana", "", "true", "false"]) {
+      expect(loadAirMesh3d(stubStorage({ "radar.airMesh3d": raw }))).toBe(true);
+    }
+  });
+
+  it("a throwing getItem yields the default (on), not an exception", () => {
+    expect(loadAirMesh3d(throwingStorage())).toBe(true);
+  });
+
+  it("save writes 1/0 and round-trips", () => {
+    const s = stubStorage();
+    saveAirMesh3d(true, s);
+    expect(s.map.get("radar.airMesh3d")).toBe("1");
+    expect(loadAirMesh3d(s)).toBe(true);
+    saveAirMesh3d(false, s);
+    expect(s.map.get("radar.airMesh3d")).toBe("0");
+    expect(loadAirMesh3d(s)).toBe(false);
+  });
+
+  it("a throwing setItem is swallowed", () => {
+    expect(() => saveAirMesh3d(false, throwingStorage())).not.toThrow();
+  });
+
+  it("no-arg never throws (localStorage may be absent)", () => {
+    expect(() => loadAirMesh3d()).not.toThrow();
+    expect(() => saveAirMesh3d(true)).not.toThrow();
   });
 });

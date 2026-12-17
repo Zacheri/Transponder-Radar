@@ -24,6 +24,7 @@ import {
   DATE_LABEL_TODAY,
   DATE_LABEL_TODAY_HINT,
   ICON_SCALE_LABEL,
+  AIR_MESH3D_LABEL,
 } from "./settings.js";
 
 // Quick settings menu: a compact dropdown of the Settings Map-tab
@@ -40,6 +41,7 @@ export interface QuickSettingsPatch {
   blend?: number;
   air3d?: boolean;
   air3dExag?: "auto" | number;
+  airMesh3d?: boolean;
   motion?: boolean;
   iconScale?: number;
   globe?: boolean;
@@ -65,6 +67,7 @@ export interface QuickSettingsOpts {
   onIconScale: (v: number) => void;
   air3dOn: boolean;
   air3dExag: "auto" | number;
+  airMesh3dOn: boolean;
   globeInitial: boolean;
   cartoAvailable?: boolean;
   updateImagery: () => Promise<void>;
@@ -76,6 +79,7 @@ export interface QuickSettingsOpts {
   onMotion: (on: boolean) => void;
   onAir3d: (on: boolean) => void;
   onAir3dExag: (v: "auto" | number) => void;
+  onAirMesh3d: (on: boolean) => void;
 }
 
 // Grace so crossing the button→panel gap does not snap the panel shut.
@@ -425,6 +429,22 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   exagRow.append(exagLabel, exagInput, exagVal);
 
+  // -- Aircraft 3D models (wave 25): mirrors the Settings Map-tab row.
+  const airMesh3dRow = document.createElement("div");
+  airMesh3dRow.className = "settings-row";
+  const airMesh3dLabel = document.createElement("label");
+  const airMesh3dCb = document.createElement("input");
+  airMesh3dCb.type = "checkbox";
+  airMesh3dCb.checked = opts.airMesh3dOn;
+  airMesh3dCb.setAttribute("aria-label", AIR_MESH3D_LABEL);
+  const airMesh3dText = document.createElement("span");
+  airMesh3dText.textContent = AIR_MESH3D_LABEL;
+  airMesh3dLabel.append(airMesh3dCb, airMesh3dText);
+  const airMesh3dHint = document.createElement("div");
+  airMesh3dHint.className = "settings-line";
+  airMesh3dRow.append(airMesh3dLabel, airMesh3dHint);
+  airMesh3dCb.addEventListener("change", () => opts.onAirMesh3d(airMesh3dCb.checked));
+
   let globeOn = opts.globeInitial;
   function syncAir3dRows(): void {
     const dead = !globeOn;
@@ -438,6 +458,8 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     air3dHint.textContent = dead ? "Switch to globe to enable" : "";
     disable(exagAutoCb, exagAutoRow, off);
     disable(exagInput, exagRow, off || exagAutoCb.checked);
+    disable(airMesh3dCb, airMesh3dRow, dead);
+    airMesh3dHint.textContent = dead ? "Switch to globe to enable" : "";
   }
   syncAir3dRows();
 
@@ -478,7 +500,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
 
-  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, motionRow, iconScaleRow);
+  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow, motionRow, iconScaleRow);
 
   // Mirror main-owned state into the rows without emitting: the change
   // already ran through main's setters, so this is display-only posture.
@@ -510,6 +532,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       }
     }
     if (patch.motion !== undefined) motionInput.checked = patch.motion;
+    if (patch.airMesh3d !== undefined) airMesh3dCb.checked = patch.airMesh3d;
     if (patch.iconScale !== undefined) {
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;

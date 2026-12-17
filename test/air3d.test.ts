@@ -3,6 +3,9 @@ import {
   AIR3D_LAYER_ID,
   FT_TO_M,
   GLOBE_RADIUS,
+  MESH_INSTANCE_ROWS,
+  MESH_LOD_PX,
+  airMeshLOD,
   attitudeMatrix,
   autoExaggeration,
   bankFromTurnRate,
@@ -15,6 +18,9 @@ import {
   flightPathAngle,
   hitTestAir3d,
   layoutAtlas,
+  meshGeometry,
+  meshInstanceRow,
+  meshKeyFor,
   projectCraftToScreen,
   worldMetersPerPx,
   type Air3dCraft,
@@ -463,7 +469,12 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
   let boundBuf: number | null = null;
   let boundVao: number | null = null;
   const bufBytes = new Map<number, number>();
-  const vaoAttribs = new Map<number, Map<number, { buf: number | null; size: number }>>();
+  const vaoAttribs = new Map<number, Map<number, { buf: number | null; size: number; divisor: number }>>();
+  // Named attrib locations: real WebGL assigns distinct indices; returning 0
+  // for everything would collapse each VAO's table to its last binding and
+  // make every bounds check below vacuous (and instanced meshes, whose static
+  // and per-instance attributes live in the same VAO, uncheckable).
+  const attribLoc = new Map<string, number>();
   const next = () => handle++;
   const rec = (op: string, ret?: unknown) => (...args: unknown[]) => {
     calls.push({ op, args });
@@ -479,6 +490,7 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     LINK_STATUS: 0x8b82,
     ARRAY_BUFFER: ARRAY_BUFFER_REF,
     DYNAMIC_DRAW: 0x88e8,
+    STATIC_DRAW: 0x88e4,
     LINES: 1,
     LINE_STRIP: 3,
     TRIANGLES: 4,
@@ -516,7 +528,14 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
     deleteShader: rec("deleteShader"),
     useProgram: rec("useProgram"),
     getUniformLocation: (prog: unknown, name: string) => ({ prog, name }),
-    getAttribLocation: (_prog: unknown, _name: string) => 0,
+    getAttribLocation: (_prog: unknown, name: string) => {
+      let loc = attribLoc.get(name);
+      if (loc === undefined) {
+        loc = attribLoc.size;
+        attribLoc.set(name, loc);
+      }
+      return loc;
+    },
     uniformMatrix4fv: rec("uniformMatrix4fv"),
     uniform4fv: rec("uniform4fv"),
     uniform1f: rec("uniform1f"),
@@ -530,8 +549,8 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
       calls.push({ op: "bindBuffer", args: [target, b] });
       if (target === ARRAY_BUFFER_REF) boundBuf = b;
     },
-    bufferData: (target: number, src: unknown) => {
-      calls.push({ op: "bufferData", args: [target, src] });
+    bufferData: (target: number, src: unknown, ...rest: unknown[]) => {
+      calls.push({ op: "bufferData", args: [target, src, ...rest] });
       if (target === ARRAY_BUFFER_REF && boundBuf != null && src && typeof src === "object") {
         const view = src as ArrayBufferView;
         if (typeof view.byteLength === "number") bufBytes.set(boundBuf, view.byteLength);
@@ -553,7 +572,33 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
       if (boundVao != null) {
         let m = vaoAttribs.get(boundVao);
         if (!m) vaoAttribs.set(boundVao, (m = new Map()));
-        m.set(loc, { buf: boundBuf, size });
+        m.set(loc, { buf: boundBuf, size, divisor: 0 });
+      }
+    },
+    // Instancing model (wave 25 mesh pass): divisor is part of the attribute
+    // state; drawArraysInstanced bounds-checks per-instance attributes
+    // against the INSTANCE count and per-vertex ones against the vertex
+    // count — the same class of silent INVALID_OPERATION as the pilot bug.
+    vertexAttribDivisor: (loc: number, divisor: number) => {
+      calls.push({ op: "vertexAttribDivisor", args: [loc, divisor] });
+      if (boundVao != null) {
+        const m = vaoAttribs.get(boundVao);
+        const a = m?.get(loc);
+        if (a) a.divisor = divisor;
+      }
+    },
+    drawArraysInstanced: (mode: number, first: number, count: number, instanceCount: number) => {
+      calls.push({ op: "drawArraysInstanced", args: [mode, first, count, instanceCount] });
+      if (opts.drawThrows) throw opts.drawThrows;
+      if (boundVao != null && count > 0 && instanceCount > 0) {
+        for (const [loc, a] of vaoAttribs.get(boundVao) ?? new Map()) {
+          const bytes = a.buf == null ? 0 : (bufBytes.get(a.buf) ?? 0);
+          const units = a.divisor === 1 ? instanceCount : first + count;
+          const need = units * 4 * a.size;
+          if (bytes < need) {
+            calls.push({ op: "drawOutOfRange", args: [mode, loc, units, bytes, need, a.divisor] });
+          }
+        }
       }
     },
     createTexture: rec("createTexture", next()),
@@ -1692,5 +1737,246 @@ describe("createAir3dLayer — orientation wiring", () => {
       layer.render(gl as never, renderOptions("globe") as never);
     }
     expect(layer.trackedCount()).toBeLessThanOrEqual(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wave 25 — globe mesh pass (LOD partition, per-type instances, placement)
+// ---------------------------------------------------------------------------
+
+describe("mesh LOD + helpers (pure)", () => {
+  it("splits exactly at MESH_LOD_PX: boundary reads mesh", () => {
+    expect(MESH_LOD_PX).toBe(12);
+    expect(airMeshLOD(MESH_LOD_PX)).toBe("mesh");
+    expect(airMeshLOD(MESH_LOD_PX - 0.01)).toBe("raster");
+    expect(airMeshLOD(0)).toBe("raster");
+  });
+
+  it("meshKeyFor collapses every icon spelling to one airframe key", () => {
+    expect(meshKeyFor("af:B738@#4fc3f7")).toBe("B738"); // color-keyed procedural
+    expect(meshKeyFor("af:narrowbody")).toBe("narrowbody");
+    expect(meshKeyFor("pw:B737")).toBe("B737"); // legacy replay snapshot
+    expect(meshKeyFor("B737")).toBe("B737");
+  });
+
+  it("meshGeometry: table keys build, unknown keys cache null", () => {
+    const g = meshGeometry("B738");
+    expect(g).not.toBeNull();
+    expect(g!.positions.length % 9).toBe(0); // triangle soup
+    expect(g!.positions.length).toBe(g!.normals.length);
+    expect(meshGeometry("definitely-not-an-airframe")).toBeNull();
+  });
+
+  it("meshInstanceRow writes the 16-float row layout", () => {
+    const row = new Float32Array(16);
+    meshInstanceRow(row, 0, 0.5, 0.25, 1200, [1, 2, 3, 4, 5, 6, 7, 8, 9], [0.25, 0.5, 0.75], 9.5);
+    expect(Array.from(row)).toEqual([0.5, 0.25, 1200, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0.25, 0.5, 0.75, 9.5]);
+    expect(MESH_INSTANCE_ROWS).toBe(16);
+  });
+});
+
+// A mesh-capable craft set: two table-backed icons (one atlas raster over the
+// LOD threshold, one under) at zoom 7.5, where iconScaleAt(zoom) is exactly
+// 1 — the atlas raster's CSS size (width/pixelRatio) IS the LOD size.
+const MESH_ZOOM = 7.5;
+const meshIcons = {
+  "af:B738@#4fc3f7": raster(24), // 12 css → MESH at the inclusive threshold
+  "af:narrowbody@#4fc3f7": raster(23), // 11.5 css → raster quad
+  "af:piston@#4fc3f7": raster(24), // mesh, second type
+};
+const meshCraft = (id: string, icon: string, over: Partial<Air3dCraft> = {}): Air3dCraft =>
+  craft({ id, lon: 0, lat: 0, altFt: 10000, icon, color: "#4fc3f7", ...over });
+
+function meshLayer(images: Record<string, ReturnType<typeof raster>> = meshIcons) {
+  const gl = fakeGl();
+  const layer = createAir3dLayer({ exag: () => 1, zoom: () => MESH_ZOOM });
+  layer.onAdd(fakeMap(images) as never, gl as never);
+  layer.setMeshes(true);
+  return { gl, layer };
+}
+
+// The mesh bake's per-type instance upload is the LAST bufferData of a
+// rebuild (lines, quads, then instances) — decode it back to rows.
+const lastMeshRows = (gl: ReturnType<typeof fakeGl>): Float32Array => {
+  const ups = gl.calls.filter(
+    (c) => c.op === "bufferData" && c.args[1] instanceof Float32Array && (c.args[1] as Float32Array).length % 16 === 0,
+  );
+  const row = ups[ups.length - 1]?.args[1] as Float32Array | undefined;
+  expect(row).toBeInstanceOf(Float32Array);
+  return row!;
+};
+
+describe("createAir3dLayer — wave 25 mesh pass", () => {
+  it("partitions the feed at the LOD threshold: one instanced draw, one quad, no vanish", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([
+      meshCraft("m1", "af:B738@#4fc3f7"),
+      meshCraft("r1", "af:narrowbody@#4fc3f7"), // 0.5 css under the threshold
+    ]);
+    layer.render(gl as never, renderOptions("globe") as never);
+
+    const inst = gl.calls.filter((c) => c.op === "drawArraysInstanced");
+    expect(inst.length).toBe(1);
+    expect(inst[0].args[0]).toBe(gl.TRIANGLES);
+    expect(inst[0].args[3]).toBe(1); // one instance
+    const quads = gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.TRIANGLES);
+    expect(quads.length).toBe(1);
+    expect(quads[0].args[2]).toBe(6); // exactly one quad — the raster half
+    expect(gl.calls.filter((c) => c.op === "drawOutOfRange")).toEqual([]);
+    expect(layer.meshStats()).toEqual({ types: 1, instances: 1, rasterCraft: 1 });
+  });
+
+  it("threshold walks BOTH directions across a setCraft", () => {
+    const { gl, layer } = meshLayer();
+    // At/above threshold: mesh.
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("drawArraysInstanced")).toBe(1);
+    // 0.5 px under: raster. (Same craft identity, size moved below.)
+    const small = fakeGl();
+    const layer2 = createAir3dLayer({ exag: () => 1, zoom: () => MESH_ZOOM });
+    layer2.onAdd(fakeMap({ "af:B738@#4fc3f7": raster(23) }) as never, small as never);
+    layer2.setMeshes(true);
+    layer2.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer2.render(small as never, renderOptions("globe") as never);
+    expect(small.count("drawArraysInstanced")).toBe(0);
+    expect(small.calls.some((c) => c.op === "drawArrays" && c.args[0] === small.TRIANGLES && c.args[2] === 6)).toBe(true);
+    expect(small.calls.filter((c) => c.op === "drawOutOfRange")).toEqual([]);
+  });
+
+  it("no-spec keys ride the raster path even at mesh sizes; hatch off never instances", () => {
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => MESH_ZOOM });
+    layer.onAdd(fakeMap({ "af:notakey@#4fc3f7": raster(96) }) as never, gl as never);
+    layer.setMeshes(true);
+    layer.setCraft([meshCraft("x1", "af:notakey@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("drawArraysInstanced")).toBe(0);
+    expect(layer.meshStats().rasterCraft).toBe(1);
+
+    // Hatch OFF with a mesh-capable set: everything quads, zero instances.
+    const off = meshLayer();
+    off.layer.setMeshes(false);
+    off.layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7"), meshCraft("m2", "af:piston@#4fc3f7")]);
+    off.layer.render(off.gl as never, renderOptions("globe") as never);
+    expect(off.gl.count("drawArraysInstanced")).toBe(0);
+    const q = off.gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === off.gl.TRIANGLES);
+    expect(q[0].args[2]).toBe(12); // both craft as quads — nothing vanished
+  });
+
+  it("one instance buffer per type: n+1 craft of a type is one more instance, not one more draw", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([
+      meshCraft("a", "af:B738@#4fc3f7"),
+      meshCraft("b", "af:B738@#4fc3f7"),
+      meshCraft("c", "af:piston@#4fc3f7"),
+    ]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const inst = gl.calls.filter((c) => c.op === "drawArraysInstanced");
+    expect(inst.length).toBe(2); // two types → two draws
+    expect(inst.map((c) => c.args[3]).sort()).toEqual([1, 2]); // piston 1, B738 2
+    expect(layer.meshStats()).toEqual({ types: 2, instances: 3, rasterCraft: 0 });
+    expect(gl.calls.filter((c) => c.op === "drawOutOfRange")).toEqual([]);
+  });
+
+  it("instance row: attitude basis at altitude, flattened identity on the surface, z from exag", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7", { headingK: 90, vRateFpm: 3000, speedKt: 450 })]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    let row = lastMeshRows(gl);
+    expect(row[0]).toBeCloseTo(0.5, 6); // mercator x at lon 0
+    expect(row[1]).toBeCloseTo(0.5, 6); // mercator y at lat 0
+    expect(row[2]).toBeCloseTo(10000 * FT_TO_M, 6); // altitude placement rides exag=1
+    // The pitch smoother seeds on its FIRST sample (the climb angle survives
+    // the EMA init), and there is no turn history yet → bank 0.
+    const want = attitudeMatrix(90, flightPathAngle(3000, 450), 0);
+    for (let i = 0; i < 9; i++) expect(row[3 + i]).toBeCloseTo(want[i], 5);
+    expect(row[12]).toBeCloseTo(0x4f / 255, 4); // color decoded
+    expect(row[15]).toBeGreaterThan(0); // world half-span in meters
+
+    // Surface placement: z collapses and the attitude flattens even with the
+    // same climb rate (top-down — pitch/roll are zeroed by placement).
+    const surf = meshLayer();
+    surf.layer.setPlacement("surface");
+    surf.layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7", { headingK: 90, vRateFpm: 3000, speedKt: 450 })]);
+    surf.layer.render(surf.gl as never, renderOptions("globe") as never);
+    row = lastMeshRows(surf.gl);
+    expect(row[2]).toBe(0);
+    const flatWant = attitudeMatrix(90, 0, 0); // heading survives, pitch/roll do not
+    for (let i = 0; i < 9; i++) expect(row[3 + i]).toBeCloseTo(flatWant[i], 5);
+  });
+
+  it("iconScale doubles the world span and the pick radius", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const half1 = lastMeshRows(gl)[15];
+    expect(layer.getPickRadiusPx()).toBe(24);
+    layer.setIconScale(200);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(lastMeshRows(gl)[15]).toBeCloseTo(half1 * 2, 6);
+    expect(layer.getPickRadiusPx()).toBe(48);
+    layer.setIconScale(Number.NaN); // garbage never clobbers
+    expect(layer.getPickRadiusPx()).toBe(48);
+  });
+
+  it("altitude mode still draws meshes too (carry-over 5): leader lines survive for mesh craft", () => {
+    const { gl, layer } = meshLayer(); // default placement = altitude
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7", { altFt: 35000 })]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("drawArraysInstanced")).toBe(1);
+    const lines = gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.LINES);
+    expect(lines[0].args[2]).toBe(2); // ground→altitude leader line still bakes
+  });
+
+  it("leader lines bake from the full feed while only the raster half quads", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7", { altFt: 35000 }), meshCraft("r1", "af:narrowbody@#4fc3f7", { altFt: 35000 })]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const lines = gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.LINES);
+    expect(lines[0].args[2]).toBe(4); // BOTH craft keep their line (mesh + raster)
+    const quads = gl.calls.filter((c) => c.op === "drawArrays" && c.args[0] === gl.TRIANGLES);
+    expect(quads[0].args[2]).toBe(6); // only the raster half quad-draws
+  });
+
+  it("mesh VAOs bind static geometry at divisor 0 and instance rows at divisor 1", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const divisors = gl.calls.filter((c) => c.op === "vertexAttribDivisor").map((c) => c.args[1]);
+    expect(divisors).toContain(0);
+    expect(divisors).toContain(1);
+    // The geometry upload is a STATIC_DRAW; instances are DYNAMIC_DRAW.
+    const statics = gl.calls.filter((c) => c.op === "bufferData" && c.args[2] === gl.STATIC_DRAW);
+    const dynamic = gl.calls.filter((c) => c.op === "bufferData" && c.args[2] === gl.DYNAMIC_DRAW);
+    expect(statics.length).toBeGreaterThan(0);
+    expect(dynamic.length).toBeGreaterThan(0);
+  });
+
+  it("dispose releases every mesh buffer and VAO (projection-flip leak guard)", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7"), meshCraft("m2", "af:piston@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(gl.count("drawArraysInstanced")).toBe(2);
+    expect(gl.count("createBuffer")).toBeGreaterThan(gl.count("deleteBuffer"));
+    layer.dispose();
+    expect(gl.count("deleteBuffer")).toBe(gl.count("createBuffer"));
+    expect(gl.count("deleteVertexArray")).toBe(gl.count("createVertexArray"));
+    expect(gl.count("deleteProgram")).toBe(gl.count("createProgram"));
+  });
+
+  it("self-disable contract survives the mesh pass (one warn, then silent)", () => {
+    const gl = fakeGl({ drawThrows: new Error("boom") });
+    const onSelfDisable = vi.fn();
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => MESH_ZOOM, onSelfDisable });
+    layer.onAdd(fakeMap(meshIcons) as never, gl as never);
+    layer.setMeshes(true);
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    layer.render(gl as never, renderOptions("globe") as never);
+    layer.render(gl as never, renderOptions("globe") as never);
+    expect(onSelfDisable).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
