@@ -963,7 +963,7 @@ export const AIRFRAME_TABLE: Record<string, AirframeTableEntry> = {
     heightM: 4.41,
     fuselageWidthM: 1.6,
     rotor: { diameterM: 14.63, count: 1 },
-    note: "Bell UH-1H type data (length overall rotors turning, height tail rotor turning); fin geometry estimated from photos",
+    note: "Bell UH-1H Jane's 1987-88 type data (rotor 14.63 m / 48 ft — the production rotor; the 44 ft figure is the Model 205 prototype and Model 204 line only; length overall rotors turning, height tail rotor turning); fin geometry estimated from photos",
   },
   LYNX: {
     family: "milheli",
