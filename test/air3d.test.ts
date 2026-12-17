@@ -21,6 +21,7 @@ import {
   meshGeometry,
   meshInstanceRow,
   meshKeyFor,
+  meshStaticData,
   projectCraftToScreen,
   worldMetersPerPx,
   type Air3dCraft,
@@ -1781,6 +1782,28 @@ describe("mesh LOD + helpers (pure)", () => {
     expect(Array.from(row)).toEqual([0.5, 0.25, 1200, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0.25, 0.5, 0.75, 9.5]);
     expect(MESH_INSTANCE_ROWS).toBe(16);
   });
+
+  // The stick/sliver pin: the VAO reads a_vert[3]+a_norm[3] per vertex at a
+  // 24-byte stride, so the static upload MUST be a per-VERTEX interleave.
+  // A component-wise write reads (px, nx, py): the length axis rides the up
+  // axis and every face collapses to a line top-down (2026-12-17 repro).
+  it("meshStaticData interleaves [pos×3 | norm×3] per vertex at the VAO stride", () => {
+    const geom = meshGeometry("B738")!;
+    const out = meshStaticData(geom);
+    const p = geom.positions;
+    const n = geom.normals;
+    expect(out.length).toBe(p.length * 2);
+    let maxHalf = 0;
+    for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
+    const s = maxHalf > 0 ? 1 / maxHalf : 1;
+    for (let v = 0; v < p.length; v += 3) {
+      const o = v * 2;
+      for (let c = 0; c < 3; c++) {
+        expect(out[o + c]).toBeCloseTo(p[v + c] * s, 6);
+        expect(out[o + 3 + c]).toBeCloseTo(n[v + c], 6);
+      }
+    }
+  });
 });
 
 // A mesh-capable craft set: two table-backed icons (one atlas raster over the
@@ -1959,6 +1982,18 @@ describe("createAir3dLayer — wave 25 mesh pass", () => {
     const dynamic = gl.calls.filter((c) => c.op === "bufferData" && c.args[2] === gl.DYNAMIC_DRAW);
     expect(statics.length).toBeGreaterThan(0);
     expect(dynamic.length).toBeGreaterThan(0);
+  });
+
+  it("the static geometry upload carries the per-vertex interleave the VAO reads", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const statics = gl.calls.filter((c) => c.op === "bufferData" && c.args[2] === gl.STATIC_DRAW);
+    const want = meshStaticData(meshGeometry("B738")!);
+    expect(statics.length).toBeGreaterThan(0);
+    const up = statics[statics.length - 1].args[1] as Float32Array;
+    expect(up.length).toBe(want.length);
+    expect(Array.from(up)).toEqual(Array.from(want));
   });
 
   it("dispose releases every mesh buffer and VAO (projection-flip leak guard)", () => {

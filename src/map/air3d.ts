@@ -343,6 +343,34 @@ export function meshInstanceRow(
   out[offset + 15] = halfMeters;
 }
 
+/** Interleave + normalize one airframe mesh for the GPU: per-VERTEX
+ *  [pos×3, normal×3] at the MESH_STATIC_ATTRS stride (24 B), positions
+ *  scaled so the longest half-extent is 1 (the instance's i_half then IS
+ *  the world half-span, matching the raster quad's extent at the same
+ *  size). Triangle soup (indices is the identity), flat normals — the
+ *  vertex program rotates normals with the attitude basis. The pre-fix
+ *  component-wise interleave made the VAO read (px, nx, py) per vertex:
+ *  the length axis landed on the up axis and every face collapsed to a
+ *  line in top-down view — the stick/sliver artifacts (2026-12-17). */
+export function meshStaticData(geom: AirframeMesh): Float32Array {
+  const p = geom.positions;
+  const n = geom.normals;
+  let maxHalf = 0;
+  for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
+  const s = maxHalf > 0 ? 1 / maxHalf : 1;
+  const out = new Float32Array(p.length * 2);
+  for (let v = 0; v < p.length; v += 3) {
+    const o = v * 2;
+    out[o] = p[v] * s;
+    out[o + 1] = p[v + 1] * s;
+    out[o + 2] = p[v + 2] * s;
+    out[o + 3] = n[v];
+    out[o + 4] = n[v + 1];
+    out[o + 5] = n[v + 2];
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // atlas layout (R2 source)
 // ---------------------------------------------------------------------------
@@ -984,7 +1012,13 @@ function vertexSource(kind: ProgramKind, shader: ShaderData): string {
       "  vec3 nrm = i_m0 * a_norm.x + i_m1 * a_norm.y + i_m2 * a_norm.z;\n" +
       "  float k = cosh(PI * (1.0 - 2.0 * i_pos.y)) / (2.0 * PI * R);\n" +
       "  vec3 world = vec3(i_pos.x + enu.x * k, i_pos.y - enu.y * k,\n" +
-      "                    max(i_pos.z + enu.z, 0.0));\n" +
+      // Ground floor: surface placement sits the mesh ON the sphere, so
+      // negative-object-z geometry (low wings, belly) would bury itself
+      // hundreds of km inside the globe at globe-view world scale (i_half
+      // is ~800 km at z3 — the stick/sliver artifacts). Floor buried
+      // vertices at a hair above the sphere instead: 2% of the half-span
+      // clears it at every zoom while staying sub-pixel off-axis.
+      "                    max(i_pos.z + enu.z, i_half * 0.02));\n" +
       "  gl_Position = projectTileFor3D(world.xy, world.z);\n" +
       "  vec3 sun = normalize(vec3(0.35, 0.3, 0.88));\n" +
       "  float shade = 0.55 + 0.45 * max(dot(normalize(nrm), sun), 0.0);\n" +
@@ -1268,20 +1302,6 @@ export function createAir3dLayer(deps: {
    *  raster quad's extent at the same size). Triangle soup (indices is the
    *  identity), flat normals — the vertex program rotates normals with the
    *  attitude basis. */
-  function meshStaticData(geom: AirframeMesh): Float32Array {
-    const p = geom.positions;
-    const n = geom.normals;
-    let maxHalf = 0;
-    for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
-    const s = maxHalf > 0 ? 1 / maxHalf : 1;
-    const out = new Float32Array(p.length * 2);
-    for (let i = 0; i < p.length; i++) {
-      out[i * 2] = p[i] * s;
-      out[i * 2 + 1] = n[i];
-    }
-    return out;
-  }
-
   // Mesh attrib table: static = interleaved pos/nor (stride 24), instance =
   // the 64-byte row (pos, 3 basis columns, rgb, half). Explicit layout()
   // locations make the bindings variant-stable, so one VAO per type serves

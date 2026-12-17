@@ -1,6 +1,7 @@
 import type { Browser } from "playwright-core";
 import { ensureDevServer, launchBrowser, openAppPage, openScratchPage } from "./lib/session";
 import * as air3d from "./cases/air3d";
+import * as airframesRepro from "./cases/airframes-repro";
 import * as app from "./cases/app";
 import * as orient from "./cases/orient";
 import * as projection from "./cases/projection";
@@ -36,6 +37,7 @@ type VerifyCase = {
 
 const CASES: VerifyCase[] = [
   air3d as VerifyCase,
+  airframesRepro as VerifyCase,
   app as VerifyCase,
   orient as VerifyCase,
   sizeorder as VerifyCase,
