@@ -259,7 +259,7 @@ describe("airframe table entries", () => {
   it("batch D rotorcraft: rotor present, heli-class family, published rotor diameters", () => {
     const rotors: Record<string, number> = {
       A109: 11.0, A119: 10.83, A139: 13.79, A169: 12.12, AS65: 11.94,
-      B214: 15.29, B412: 14.63, EC20: 10.0, EC35: 10.2, EC45: 11.0,
+      B214: 15.24, B412: 14.02, EC20: 10.0, EC35: 10.2, EC45: 11.0,
       LYNX: 12.8, MI24: 17.3, NH90: 16.3, S61: 18.9, UH1: 14.63,
     };
     for (const [k, d] of Object.entries(rotors)) {
@@ -284,7 +284,8 @@ describe("airframe table entries", () => {
 
   it("batch D empennage: T-tail and fin truth per type", () => {
     expect.soft(airframeFor("A37")!.tail.tTail, "A-37 T-tail").toBe(true);
-    expect.soft(airframeFor("B1 fast")!.tail.tTail, "B-1B T-tail").toBe(true);
+    expect.soft(airframeFor("B1 fast")!.tail.tTail, "B-1B cruciform, not T-tail").toBe(false);
+    expect.soft(airframeFor("B1 fast")!.tail.mount, "B-1B high stabilators").toBe("high");
     for (const k of ["B29", "B52", "F15", "F18S", "F22", "F35", "F5", "HAWK", "HUNT", "SB39", "T38", "TOR fast"]) {
       expect.soft(airframeFor(k)!.tail.tTail, `${k} conventional tail`).toBe(false);
     }
@@ -308,11 +309,11 @@ describe("airframe table entries", () => {
   it("batch D envelopes: span/length/height match the published sheets", () => {
     const dims: Record<string, [number, number, number]> = {
       A109: [11.0, 13.04, 3.5], A119: [10.83, 12.92, 3.6], A139: [13.79, 16.66, 4.98],
-      A169: [12.12, 14.65, 4.5], AS65: [11.94, 13.73, 4.06], B214: [15.29, 18.35, 3.91],
-      B412: [14.63, 17.09, 4.32], EC20: [10.0, 11.52, 3.4], EC35: [10.2, 12.16, 3.51],
+      A169: [12.12, 14.65, 4.5], AS65: [11.94, 13.73, 4.06], B214: [15.24, 18.35, 3.91],
+      B412: [14.02, 17.09, 4.57], EC20: [10.0, 11.52, 3.4], EC35: [10.2, 12.16, 3.51],
       EC45: [11.0, 13.54, 3.45], S61: [18.9, 22.2, 5.32], UH1: [14.63, 17.62, 4.41],
       LYNX: [12.8, 15.24, 3.73], MI24: [17.3, 21.35, 3.97], NH90: [16.3, 19.56, 5.31],
-      A37: [10.93, 8.61, 2.7], "B1 fast": [41.76, 44.81, 10.36], B29: [43.05, 30.18, 8.46],
+      A37: [10.93, 8.61, 2.7], "B1 fast": [41.76, 44.5, 10.36], B29: [43.05, 30.18, 8.46],
       B52: [56.39, 48.5, 12.4], F15: [13.05, 19.43, 5.64], F18S: [13.62, 18.31, 4.88],
       F22: [13.56, 18.92, 5.08], F35: [10.67, 15.67, 4.39], F5: [8.13, 14.38, 4.08],
       HAWK: [9.94, 12.43, 3.98], HUNT: [10.26, 13.98, 4.01], SB39: [8.4, 14.9, 4.5],
