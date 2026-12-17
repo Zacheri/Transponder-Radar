@@ -195,7 +195,7 @@ function setup(
     cartoAvailable?: boolean;
     hint?: SatelliteDateHint;
   } = {},
-  air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
+  air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean; mesh?: boolean } = {},
   keys: {
     loadKeys?: () => Promise<Record<string, boolean>>;
     saveKey?: (name: string, value: string) => Promise<void>;
@@ -237,7 +237,7 @@ function setup(
     setAir3d: vi.fn(),
     air3dExag: air3d.exag ?? "auto",
     setAir3dExag: vi.fn(),
-    airMesh3dOn: true,
+    airMesh3dOn: air3d.mesh ?? true,
     setAirMesh3d: vi.fn(),
     globeInitial: air3d.globe ?? true,
     loadKeys: vi.fn(keys.loadKeys ?? (async () => ({}) as Record<string, boolean>)),
@@ -336,6 +336,8 @@ function setup(
     exagAuto: () => byAria("Auto exaggeration", "input"),
     exagSlider: () => byAria("Altitude exaggeration", "input"),
     air3dHint: () => must(byClass(root, "settings-air3d-hint"), "3D hint"),
+    airMesh3dCb: () => byAria("Aircraft 3D models", "input"),
+    airMesh3dHint: () => must(byClass(root, "settings-airmesh-hint"), "mesh hint"),
   };
 }
 
@@ -1700,5 +1702,57 @@ describe("settings API keys", () => {
     reveal.fire("click");
     expect(input.type).toBe("password");
     expect(reveal.textContent).toBe("Show");
+  });
+});
+
+describe("settings Aircraft 3D models row (wave 25 hatch)", () => {
+  const disabledOf = (el: FakeEl) => (el as unknown as { disabled?: boolean }).disabled;
+  const dim = (el: FakeEl) => {
+    let row: FakeEl | null = el.parent;
+    while (row && !row.className.split(" ").includes("settings-row")) row = row.parent;
+    return row !== null && row.className.split(" ").includes("settings-row-disabled");
+  };
+
+  it("renders in the Display group and seeds from opts.airMesh3dOn", () => {
+    const { root, airMesh3dCb } = setup();
+    const titles = allByClass(root, "settings-group-title").map((t) => t.textContent);
+    expect(titles).toContain("Display");
+    expect(airMesh3dCb().type).toBe("checkbox");
+    expect(airMesh3dCb().checked).toBe(true); // default ON
+    expect(setup(true, undefined, DEFAULT_CFG, {}, { mesh: false }).airMesh3dCb().checked).toBe(false);
+  });
+
+  it("checkbox change emits setAirMesh3d with the new value", () => {
+    const { opts, airMesh3dCb } = setup(true, undefined, DEFAULT_CFG, {}, { mesh: false });
+    airMesh3dCb().checked = true;
+    airMesh3dCb().fire("change");
+    expect(opts.setAirMesh3d).toHaveBeenCalledTimes(1);
+    expect(opts.setAirMesh3d).toHaveBeenCalledWith(true);
+  });
+
+  it("mercator disables the mesh checkbox with the hint; setGlobe restores it live", () => {
+    const { ui, airMesh3dCb, airMesh3dHint } = setup(true, undefined, DEFAULT_CFG, {}, { globe: false, mesh: true });
+    expect(disabledOf(airMesh3dCb())).toBe(true);
+    expect(attr(airMesh3dCb(), "aria-disabled")).toBe("true");
+    expect(airMesh3dHint().textContent).toBe("Switch to globe to enable");
+    expect(dim(airMesh3dCb())).toBe(true);
+    expect(airMesh3dCb().checked).toBe(true); // stored wish stays visible
+    ui.setGlobe(true);
+    expect(disabledOf(airMesh3dCb())).toBe(false);
+    expect(airMesh3dHint().textContent).toBe("");
+    expect(dim(airMesh3dCb())).toBe(false);
+    ui.setGlobe(false);
+    expect(disabledOf(airMesh3dCb())).toBe(true);
+    expect(airMesh3dHint().textContent).toBe("Switch to globe to enable");
+  });
+
+  it("setAirMesh3dChecked flips the checkbox without persisting (R5 self-disable restore)", () => {
+    const { ui, opts, airMesh3dCb } = setup();
+    expect(airMesh3dCb().checked).toBe(true);
+    ui.setAirMesh3dChecked(false);
+    expect(airMesh3dCb().checked).toBe(false);
+    expect(opts.setAirMesh3d).not.toHaveBeenCalled(); // the stored wish stays untouched
+    ui.setAirMesh3dChecked(true);
+    expect(airMesh3dCb().checked).toBe(true);
   });
 });

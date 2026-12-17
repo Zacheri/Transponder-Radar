@@ -33,6 +33,8 @@ export type Evidence = {
   bufferData: { buf: string; bytes: number | null }[];
   texUploads: { x: number; y: number; w: number; h: number; bytes: number; alphaNonZero: number; alphaMax: number }[];
   draws: { frame: number; program: string; mode: number; count: number }[];
+  meshDraws: { frame: number; program: string; mode: number; count: number; instances: number }[];
+  meshScan: Record<string, { samples: number; orange: number }>;
   atlasReadback: { w: number; h: number; status: number; alphaNonZero: number; alphaMax: number; rgbNonZero: number } | null;
   iconPixels: { samples: number; red: number; green: number; bright: number } | null;
   linePixels: { samples: number; red: number; maxR: number } | null;
@@ -58,6 +60,18 @@ const AIR = [
 ];
 const MAP_CENTER: [number, number] = [0, 40];
 
+// Wave 25 mesh phase: B738 rides the procedural-mesh pipeline (the icon
+// resolves through airframeKeyFromIcon to the B738 table spec). Orange
+// (#ff8800) is the mesh-only signature: the raster quad would render the
+// white test raster tinted orange too, so the instanced-draw evidence plus
+// the meshScan keys separate the passes; the 96px raster at pixelRatio 2 is
+// 48 css px — mesh half of the LOD split at every phase zoom.
+const MESH_ICON = "af:B738@#ff8800";
+const MESH_CRAFT = [
+  { id: "mesh-1", lon: -10, lat: 12, altFt: 20000, icon: MESH_ICON, color: "#ff8800" },
+  { id: "mesh-2", lon: 24, lat: 35, altFt: 8000, icon: MESH_ICON, color: "#ff8800" },
+];
+
 // White square raster (like pack pre-color art: white silhouette + alpha):
 // opaque 64×64 block inside a 96×96 transparent frame → icon renders RED
 // (craft color × white tex), leader line renders 0.7-red.
@@ -77,8 +91,30 @@ function testRaster(): ImageData {
 
 type FrameBox = { x: number; y: number; w: number; h: number };
 
-function scanCanvas(st: AuditState): void {
+// Wave 25 mesh scan: orange fragments (tint #ff8800 × lighting ≥ ~0.82 →
+// r≥210) — the 0.7 leader line (178,95,0) is excluded by the r floor, so
+// only actual mesh pixels count.
+function scanMesh(st: AuditState): void {
   const gl = st.gl;
+  const w = gl.drawingBufferWidth;
+  const h = gl.drawingBufferHeight;
+  const px = new Uint8Array(w * h * 4);
+  try {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  } catch {
+    return;
+  }
+  let orange = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const [r, g, b] = [px[i], px[i + 1], px[i + 2]];
+    if (r >= 210 && g <= 180 && b <= 80) orange++;
+  }
+  const prev = st.ev.meshScan[st.meshPhase] ?? { samples: 0, orange: 0 };
+  st.ev.meshScan[st.meshPhase] = { samples: prev.samples + 1, orange: Math.max(prev.orange, orange) };
+}
+
+function scanCanvas(st: AuditState): void {  const gl = st.gl;
   const w = gl.drawingBufferWidth;
   const h = gl.drawingBufferHeight;
   const px = new Uint8Array(w * h * 4);
@@ -144,6 +180,9 @@ interface AuditState {
   probeVao: WebGLVertexArrayObject | null;
   attribsByKind: Map<string, { enabled: Set<number>; sizes: Record<number, number> }>;
   frame: number;
+  /** Wave 25: which mesh phase the render wrapper should pixel-scan ("alt",
+   *  "surf"), or "none" (raster-only phase). */
+  meshPhase: "none" | "alt" | "surf";
 }
 
 function alphaScan(view: ArrayBufferView | null | undefined): { bytes: number; alphaNonZero: number; alphaMax: number } {
@@ -176,8 +215,16 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
     probeVao: null,
     attribsByKind: new Map(),
     frame: 0,
+    meshPhase: "none",
   };
   const kind = () => (st.currentProgram ? (st.progKinds.get(st.currentProgram) ?? "?") : "?");
+  // Shader-creation ops run BEFORE createProgram/useProgram, so neither
+  // current nor last program names them. The layer compiles strictly
+  // sequentially (create → src → compile → src → compile → link), so the
+  // program under construction is number #(<links so far>); NAMES is that
+  // sequence: line, quad, then mesh at the first mesh draw (wave 25).
+  const NAMES = ["line", "quad", "mesh"];
+  const buildKind = () => NAMES[st.ev.shaders.filter((s) => s.kind.endsWith("/link")).length] ?? "?";
   const short = (v: unknown): string => {
     if (typeof v === "object" && v !== null) {
       const b = st.bufNames.get(v as WebGLBuffer);
@@ -230,7 +277,10 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
         case "createProgram":
           return () => {
             const p = fn.call(gl) as WebGLProgram | null;
-            if (p) st.progKinds.set(p, st.programsCreated++ === 0 ? "line" : "quad");
+            // Compile order per the layer's first render: line, quad, then
+            // mesh at the first mesh draw (wave 25).
+            const n = st.programsCreated++;
+            if (p) st.progKinds.set(p, NAMES[n] ?? `prog${n}`);
             return p;
           };
         case "useProgram":
@@ -241,7 +291,7 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
           };
         case "shaderSource":
           return (sh: WebGLShader, src: string) => {
-            const k = kind();
+            const k = buildKind();
             const frag = src.includes("fragColor");
             if (!frag && src.includes("a_uv")) st.ev.quadVertexSource = src;
             st.ev.shaders.push({ kind: `${k}/${frag ? "frag" : "vert"}`, ok: true, log: `len=${src.length}` });
@@ -252,15 +302,15 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
             const r = fn.call(gl, sh);
             const ok = Boolean(gl.getShaderParameter(sh, gl.COMPILE_STATUS));
             const log = gl.getShaderInfoLog(sh) ?? "";
-            if (!ok) st.ev.shaders.push({ kind: `${kind()}/compile`, ok: false, log });
-            else st.ev.shaders.push({ kind: `${kind()}/compile`, ok: true, log: "" });
+            if (!ok) st.ev.shaders.push({ kind: `${buildKind()}/compile`, ok: false, log });
+            else st.ev.shaders.push({ kind: `${buildKind()}/compile`, ok: true, log: "" });
             return r;
           };
         case "linkProgram":
           return (p: WebGLProgram) => {
             const r = fn.call(gl, p);
             const ok = Boolean(gl.getProgramParameter(p, gl.LINK_STATUS));
-            st.ev.shaders.push({ kind: `${kind()}/link`, ok, log: gl.getProgramInfoLog(p) ?? "" });
+            st.ev.shaders.push({ kind: `${buildKind()}/link`, ok, log: gl.getProgramInfoLog(p) ?? "" });
             return r;
           };
         case "getUniformLocation":
@@ -367,6 +417,12 @@ function makeAudit(gl: WebGL2RenderingContext, ev: Evidence): { proxy: WebGL2Ren
             st.ev.draws.push({ frame: st.frame, program: kind(), mode, count });
             raw("drawArrays", [mode, first, count]);
             return fn.call(gl, mode, first, count);
+          };
+        case "drawArraysInstanced":
+          return (mode: number, first: number, count: number, instanceCount: number) => {
+            st.ev.meshDraws.push({ frame: st.frame, program: kind(), mode, count, instances: instanceCount });
+            raw("drawArraysInstanced", [mode, first, count, instanceCount]);
+            return fn.call(gl, mode, first, count, instanceCount);
           };
         default:
           return pass;
@@ -603,6 +659,8 @@ export async function run(): Promise<Evidence> {
     bufferData: [],
     texUploads: [],
     draws: [],
+    meshDraws: [],
+    meshScan: {},
     atlasReadback: null,
     iconPixels: null,
     linePixels: null,
@@ -693,6 +751,7 @@ export async function run(): Promise<Evidence> {
       if (st.frame >= 1) layer.syncProjected();
       if (st.frame >= 1) sampleDefaultFramebuffer(st, layer, map);
       if (st.frame >= 1) scanCanvas(st);
+      if (st.meshPhase !== "none") scanMesh(st);
       if (st.frame === 2) probeDraw(st);
     };
 
@@ -701,6 +760,21 @@ export async function run(): Promise<Evidence> {
     await pumpFrames(map, () => ev.frames >= 6, 25000);
 
     for (const [id, p] of layer.getProjected()) ev.projected.push({ id, x: p.x, y: p.y });
+
+    // Wave 25 mesh phases (synthetic B738s): altitude placement first — the
+    // same pipeline that replaced the atlas silhouettes — then the surface
+    // placement. Instanced draws + orange mesh pixels must land in BOTH.
+    map.addImage(MESH_ICON, testRaster(), { pixelRatio: 2 });
+    const st = auditRef.st!;
+    st.meshPhase = "alt";
+    layer.setMeshes(true);
+    layer.setCraft(MESH_CRAFT);
+    await pumpFrames(map, () => ev.frames >= 12, 25000);
+    layer.setPlacement("surface");
+    st.meshPhase = "surf";
+    await pumpFrames(map, () => ev.frames >= 18, 25000);
+    st.meshPhase = "none";
+
     for (const [k, r] of auditRef.st?.attribsByKind ?? new Map<string, { enabled: Set<number>; sizes: Record<number, number> }>()) {
       ev.attribs.push({ kind: k, enabled: [...r.enabled].sort(), sizes: r.sizes });
     }

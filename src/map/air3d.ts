@@ -1371,12 +1371,14 @@ export function createAir3dLayer(deps: {
       const t = ensureMeshType(key);
       if (!t.geom) continue; // permanent miss: the partition keeps these on the raster path
       const rows = new Float32Array(list.length * MESH_INSTANCE_ROWS);
-      const rgb = parseHex(list[0].color);
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
+        // Tint is per-instance (rows 12-14): one table key can serve several
+        // domain colors (e.g. a military type riding a shared civil key).
+        const rgb = parseHex(c.color);
         const base = opts.projectBase?.(c);
         const mppC = opts.cameraMetersPerPx ? opts.cameraMetersPerPx(c, base) ?? mpp : mpp;
-        const halfM = ((meshSizeCss(c.icon) * mppC) / 2) * (uiIconScale / 100);
+        const halfM = (meshSizeCss(c.icon) * mppC) / 2;
         const m = attitudeMatrix(
           c.headingK ?? 0,
           flat ? 0 : opts.pitchDeg ? opts.pitchDeg(c) : 0,
@@ -1621,7 +1623,7 @@ export function createAir3dLayer(deps: {
     // zoom because the perspective globe is not that span — icon size is NOT
     // exaggerated. The nominal span stays as the icon-size reference (it maps
     // the 2D craft-icons curve) and as the off-screen bake fallback.
-    const nominalMpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom());
+    const nominalMpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom()) * (uiIconScale / 100);
     const pd = options.defaultProjectionData;
     const isGlobe = variant === "globe";
     const c2p = map?.transform?.clipSpaceToPixelsMatrix as ArrayLike<number> | undefined;
@@ -1648,13 +1650,13 @@ export function createAir3dLayer(deps: {
               const hit = probeCache.get(key);
               if (hit !== undefined) {
                 probeStats.hits++;
-                return hit * iconScale;
+                return hit * iconScale * (uiIconScale / 100);
               }
             }
             const m = cameraMetersPerPx(c, exag, true, pd.mainMatrix, c2p, base);
             if (bucketable && m !== null) probeCache.set(key, m);
             probeStats.misses++;
-            return m === null ? null : m * iconScale;
+            return m === null ? null : m * iconScale * (uiIconScale / 100);
           }
         : undefined;
     // Bake seam (#2): the base projection runs before the probe and hands it

@@ -217,6 +217,22 @@ export function createAir3dWiring(deps: {
     const placement = placementFor();
     if (placement === "altitude") enabled = false;
     else meshEnabled = false;
+    // The engine that threw is TERMINAL (its internal `disabled` never
+    // resets), so it must be unmounted like any other disable — including
+    // when the OTHER placement is still wished (the C1 bug: reusing it in
+    // place mounted a corpse — air hidden from the flat layers with nothing
+    // drawing it, picks ghosting). Restore the bases BEFORE dropping the
+    // instance so a survivor rebuild (sync below, from a FRESH engine)
+    // re-captures the true bases, not the composed filter.
+    if (layer !== null) {
+      if (map.getLayer(AIR3D_LAYER_ID) != null) map.removeLayer(AIR3D_LAYER_ID);
+      layer.dispose();
+      layer = null;
+      for (const id of FILTERED_LAYERS) {
+        if (map.getLayer(id) != null && baseFilters.has(id)) map.setFilter(id, baseFilters.get(id));
+      }
+      syncTrailVisibility();
+    }
     sync();
     deps.onSelfDisabled?.(placement);
   }

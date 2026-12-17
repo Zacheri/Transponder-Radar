@@ -441,7 +441,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   airMesh3dText.textContent = AIR_MESH3D_LABEL;
   airMesh3dLabel.append(airMesh3dCb, airMesh3dText);
   const airMesh3dHint = document.createElement("div");
-  airMesh3dHint.className = "settings-line";
+  airMesh3dHint.className = "settings-line settings-airmesh-hint";
   airMesh3dRow.append(airMesh3dLabel, airMesh3dHint);
   airMesh3dCb.addEventListener("change", () => opts.onAirMesh3d(airMesh3dCb.checked));
 

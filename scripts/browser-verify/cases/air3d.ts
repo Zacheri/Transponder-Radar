@@ -24,6 +24,8 @@ type Evidence = {
   bufferData: { buf: string; bytes: number | null }[];
   texUploads: { x: number; y: number; w: number; h: number; bytes: number; alphaNonZero: number; alphaMax: number }[];
   draws: { frame: number; program: string; mode: number; count: number }[];
+  meshDraws: { frame: number; program: string; mode: number; count: number; instances: number }[];
+  meshScan: Record<string, { samples: number; orange: number }>;
   atlasReadback: { w: number; h: number; status: number; alphaNonZero: number; alphaMax: number; rgbNonZero: number } | null;
   iconPixels: { samples: number; red: number; green: number; bright: number } | null;
   linePixels: { samples: number; red: number; maxR: number } | null;
@@ -60,6 +62,7 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   for (const s of ev.shaders) if (!s.ok || s.log) console.log(`  shader ${s.kind}: ok=${s.ok} ${s.log}`);
   for (const u of ev.texUploads.slice(0, 6)) console.log(`  texSubImage2D: ${JSON.stringify(u)}`);
   console.log(`  draws: ${JSON.stringify(ev.draws.slice(0, 24))}`);
+  console.log(`  meshDraws: ${JSON.stringify(ev.meshDraws.slice(0, 12))}  meshScan: ${JSON.stringify(ev.meshScan)}`);
   for (const s of ev.shaders.filter((x) => !x.ok)) console.log(`  SHADER FAIL ${s.kind}: ${s.log}`);
   for (const a of ev.attribs) console.log(`  attribs ${a.kind}: enabled=${JSON.stringify(a.enabled)} sizes=${JSON.stringify(a.sizes)}`);
   const uni = ev.uniforms.filter((u) => ["u_atlas", "(null-loc)"].includes(u.name));
@@ -119,6 +122,29 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
       name: "no residual GL errors",
       pass: ev.glErrors.length === 0,
       detail: ev.glErrors.length ? `${ev.glErrors.length}× error ${ev.glErrors[0]} (see CALL ERROR lines)` : "clean",
+    },
+    {
+      name: "instanced mesh draws issued (drawArraysInstanced, instances>0)",
+      pass: ev.meshDraws.some((d) => d.mode === 4 && d.instances > 0 && d.count >= 6),
+      detail: `${ev.meshDraws.filter((d) => d.instances > 0).length} instanced draws; all: ${JSON.stringify(ev.meshDraws.slice(0, 6))}`,
+    },
+    {
+      name: "mesh program compiled + linked clean",
+      pass:
+        ev.shaders.some((s) => s.kind === "mesh/link" && s.ok) &&
+        ev.shaders.filter((s) => s.kind.startsWith("mesh/compile")).length >= 2 &&
+        !ev.shaders.some((s) => s.kind.startsWith("mesh/") && !s.ok),
+      detail: JSON.stringify(ev.shaders.filter((s) => s.kind.startsWith("mesh/"))),
+    },
+    {
+      name: "mesh pixels visible — altitude placement",
+      pass: (ev.meshScan.alt?.orange ?? 0) >= 4,
+      detail: `${ev.meshScan.alt?.orange ?? 0} orange px (r>=210,g<=180,b<=80) over ${ev.meshScan.alt?.samples ?? 0} frames`,
+    },
+    {
+      name: "mesh pixels visible — surface placement",
+      pass: (ev.meshScan.surf?.orange ?? 0) >= 4,
+      detail: `${ev.meshScan.surf?.orange ?? 0} orange px over ${ev.meshScan.surf?.samples ?? 0} frames`,
     },
     {
       name: "hit-test projected cache populated",

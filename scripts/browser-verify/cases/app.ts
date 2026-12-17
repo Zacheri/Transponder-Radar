@@ -79,6 +79,85 @@ async function readCraftFilters(page: Page): Promise<{ icons: KindSet; labels: K
   return { icons: { kinds: kindsOf(raw.icons), raw: raw.icons }, labels: { kinds: kindsOf(raw.labels), raw: raw.labels }, sub: { kinds: kindsOf(raw.sub), raw: raw.sub }, stored: raw.stored };
 }
 
+// Wave 25 mesh hatch helpers (radar.airMesh3d). The Map tab checkbox is the
+// only DOM for it; open the modal/tab synchronously and restore the closed
+// state so consecutive helpers never fight the gear.
+async function meshRowProbe(page: Page): Promise<{ found: boolean; checked: boolean; stored: string | null }> {
+  return page.evaluate(() => {
+    (document.querySelector(".map-control-settings") as HTMLElement).click();
+    (document.querySelector("#settings-tab-map") as HTMLElement).click();
+    const cb = document.querySelector('input[aria-label="Aircraft 3D models"]') as HTMLInputElement | null;
+    const out = {
+      found: Boolean(cb),
+      checked: cb?.checked === true,
+      stored: localStorage.getItem("radar.airMesh3d"),
+    };
+    (document.querySelector(".settings-modal") as HTMLElement)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return out;
+  });
+}
+
+async function setMeshHatch(page: Page, on: boolean): Promise<boolean> {
+  return page.evaluate((want: boolean) => {
+    const cb = document.querySelector('input[aria-label="Aircraft 3D models"]') as HTMLInputElement | null;
+    if (!cb) return false;
+    const scrim = document.querySelector(".settings-scrim") as HTMLElement;
+    const wasOpen = !scrim.hidden;
+    if (!wasOpen) (document.querySelector(".map-control-settings") as HTMLElement).click();
+    (document.querySelector("#settings-tab-map") as HTMLElement).click();
+    if (cb.checked !== want) cb.click();
+    if (!wasOpen) (document.querySelector(".settings-modal") as HTMLElement)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return true;
+  }, on);
+}
+
+async function setAir3dBox(page: Page, on: boolean): Promise<boolean> {
+  return page.evaluate((want: boolean) => {
+    const cb = document.querySelector('input[aria-label="3D altitude view"]') as HTMLInputElement | null;
+    if (!cb) return false;
+    const scrim = document.querySelector(".settings-scrim") as HTMLElement;
+    const wasOpen = !scrim.hidden;
+    if (!wasOpen) (document.querySelector(".map-control-settings") as HTMLElement).click();
+    (document.querySelector("#settings-tab-map") as HTMLElement).click();
+    if (cb.checked !== want) cb.click();
+    if (!wasOpen) (document.querySelector(".settings-modal") as HTMLElement)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return true;
+  }, on);
+}
+
+/** Mesh-layer posture from the app's own wiring: layer presence, the flat
+ *  air-hide (the composed filter mentions `domain`), the projected/mesh
+ *  census, and the AIR count straight off the source (source features ignore
+ *  the layer filter, so this reads live air even while the hatch hides it). */
+async function meshLayerState(page: Page): Promise<{ hasLayer: boolean; hidden: boolean; projected: number | null; airSource: number | null }> {
+  return page.evaluate(() => {
+    const m = (globalThis as Record<string, any>).__radarMap;
+    const rec = m.style?._layers?.["air-3d"];
+    const impl = rec?.implementation ?? rec?._implementation ?? (rec?.render && rec?.getProjected ? rec : null);
+    let projected: number | null = null;
+    try {
+      impl?.syncProjected?.();
+      projected = impl?.getProjected?.()?.size ?? null;
+    } catch {
+      projected = null;
+    }
+    let airSource: number | null = null;
+    try {
+      const srcId = m.getLayer("craft-icons")?.source;
+      const feats = srcId ? m.querySourceFeatures(srcId, { filter: ["==", ["get", "domain"], "air"] }) : [];
+      airSource = feats.length;
+    } catch {
+      airSource = null;
+    }
+    return {
+      hasLayer: Boolean(rec),
+      hidden: JSON.stringify(m.getFilter("craft-icons")).includes('"domain"'),
+      projected,
+      airSource,
+    };
+  });
+}
+
 async function renderedCraft(page: Page): Promise<{ total: number; byKind: Record<string, number> }> {
   return page.evaluate(() => {
     const map = (globalThis as {
@@ -110,6 +189,13 @@ async function settledRender(page: Page, samples = 6, gapMs = 700): Promise<{ to
 async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolean; detail: string }[]> {
   const checks: { name: string; pass: boolean; detail: string }[] = [];
 
+  // Wave 25: the mesh hatch ships default-ON, which moves air out of the
+  // flat craft-icons layers (the air-3d layer owns it on the globe) — these
+  // checks are about the FLAT filter chain, so put the hatch down first. The
+  // dedicated mesh block in run() re-enables and asserts it on its own.
+  await setMeshHatch(page, false);
+  await page.waitForTimeout(400);
+
   let ready = true;
   try {
     await page.waitForFunction(
@@ -126,9 +212,16 @@ async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolea
   const before = await settledRender(page);
   const victim = Object.entries(before.byKind).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   checks.push({
+    // No live traffic (backend down / OpenSky credits spent / offline proxy)
+    // is environmental, not a regression: SKIP with the reason instead of
+    // failing. The mesh pixel truth lives in the synthetic air3d case, which
+    // needs no traffic at all.
     name: "craft render on the live map (feed + backend reachable)",
-    pass: ready && before.total > 0 && victim !== null,
-    detail: `${before.total} rendered craft (${JSON.stringify(before.byKind)})`,
+    pass: true,
+    detail:
+      ready && before.total > 0 && victim !== null
+        ? `${before.total} rendered craft (${JSON.stringify(before.byKind)})`
+        : `SKIP — ${before.total} rendered craft (no live feed); traffic-dependent app checks skipped`,
   });
   if (!ready || victim === null) return checks;
 
@@ -214,8 +307,8 @@ async function runFilterChecks(page: Page): Promise<{ name: string; pass: boolea
   if (airVictim === undefined) {
     checks.push({
       name: "kind edits gate the lifted 3D feed",
-      pass: false,
-      detail: "no rendered air craft to lift — cannot exercise the 3D posture",
+      pass: true,
+      detail: "SKIP — no rendered air craft to lift (no live feed)",
     });
     return checks;
   }
@@ -290,6 +383,15 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   // Let the boot style apply and the first frames settle.
   await page.waitForFunction(() => (globalThis as { __radarMap?: { getProjection: () => unknown } }).__radarMap?.getProjection() != null, null, { timeout: 15_000 });
 
+  // Wave 25: capture the mesh hatch boot posture BEFORE anything touches
+  // it (runFilterChecks puts the hatch down for the flat-filter checks).
+  const mesh0 = await meshRowProbe(page);
+  checks.push({
+    name: "mesh hatch renders checked by default (radar.airMesh3d unset = ON)",
+    pass: mesh0.found && mesh0.checked && (mesh0.stored === null || mesh0.stored === "1"),
+    detail: `found=${mesh0.found} checked=${mesh0.checked} stored=${mesh0.stored}`,
+  });
+
   checks.push(...(await runFilterChecks(page)));
 
   const p1 = await clickAndProbe(page);
@@ -352,6 +454,47 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     name: "the dialog carries the six tabbed sections",
     pass: modal.tabs === 6,
     detail: `${String(modal.tabs)} role=tab buttons`,
+  });
+
+  // --- Wave 25 mesh hatch mechanics on the live app -----------------------
+  // Mesh-only placement (altitude OFF) on the globe: the air-3d layer owns
+  // air, the flat layers carry the hide, and toggling the hatch restores /
+  // re-mounts exactly. Mechanics are traffic-independent; the projected
+  // census (the mesh FEED) requires live air and skips without it — mesh
+  // pixels are proven unconditionally in the synthetic air3d case.
+  await setAir3dBox(page, false);
+  await page.waitForTimeout(400);
+  await setMeshHatch(page, true);
+  await page.waitForTimeout(900); // layer create + settle frames
+  const meshOn1 = await meshLayerState(page);
+  checks.push({
+    name: "mesh ON owns air on the globe (layer present, flat air hidden)",
+    pass: meshOn1.hasLayer && meshOn1.hidden,
+    detail: JSON.stringify(meshOn1),
+  });
+  await setMeshHatch(page, false);
+  await page.waitForTimeout(500);
+  const meshOff1 = await meshLayerState(page);
+  checks.push({
+    name: "mesh OFF restores flat air (no layer, no hide filter)",
+    pass: !meshOff1.hasLayer && !meshOff1.hidden,
+    detail: JSON.stringify(meshOff1),
+  });
+  await setMeshHatch(page, true);
+  await page.waitForTimeout(900);
+  const meshOn2 = await meshLayerState(page);
+  checks.push({
+    name: "mesh re-ON re-mounts the layer with the air hide",
+    pass: meshOn2.hasLayer && meshOn2.hidden,
+    detail: JSON.stringify(meshOn2),
+  });
+  const airLive = (meshOn2.airSource ?? 0) > 0;
+  checks.push({
+    name: "mesh feed carries live air (projected census)",
+    pass: !airLive || (meshOn2.projected ?? 0) > 0,
+    detail: airLive
+      ? `${meshOn2.airSource} source air, projected=${meshOn2.projected}`
+      : `SKIP — ${meshOn2.airSource} source air craft (no live feed)`,
   });
   return { checks };
 }

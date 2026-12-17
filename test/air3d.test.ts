@@ -469,12 +469,13 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
   let boundBuf: number | null = null;
   let boundVao: number | null = null;
   const bufBytes = new Map<number, number>();
-  const vaoAttribs = new Map<number, Map<number, { buf: number | null; size: number; divisor: number }>>();
+  const vaoAttribs = new Map<number, Map<number, { buf: number | null; size: number; divisor: number; explicit: boolean; name: string | null }>>();
   // Named attrib locations: real WebGL assigns distinct indices; returning 0
   // for everything would collapse each VAO's table to its last binding and
   // make every bounds check below vacuous (and instanced meshes, whose static
   // and per-instance attributes live in the same VAO, uncheckable).
   const attribLoc = new Map<string, number>();
+  const locNames = new Map<number, string>();
   const next = () => handle++;
   const rec = (op: string, ret?: unknown) => (...args: unknown[]) => {
     calls.push({ op, args });
@@ -483,6 +484,7 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
   const gl: Record<string, unknown> = {
     calls,
     shaders,
+    vaoState: vaoAttribs,
     count: (op: string) => calls.filter((c) => c.op === op).length,
     VERTEX_SHADER: 0x8b31,
     FRAGMENT_SHADER: 0x8b30,
@@ -533,6 +535,7 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
       if (loc === undefined) {
         loc = attribLoc.size;
         attribLoc.set(name, loc);
+        locNames.set(loc, name);
       }
       return loc;
     },
@@ -572,19 +575,24 @@ function fakeGl(opts: { drawThrows?: unknown } = {}) {
       if (boundVao != null) {
         let m = vaoAttribs.get(boundVao);
         if (!m) vaoAttribs.set(boundVao, (m = new Map()));
-        m.set(loc, { buf: boundBuf, size, divisor: 0 });
+        m.set(loc, { buf: boundBuf, size, divisor: 0, explicit: false, name: locNames.get(loc) ?? null });
       }
     },
     // Instancing model (wave 25 mesh pass): divisor is part of the attribute
     // state; drawArraysInstanced bounds-checks per-instance attributes
     // against the INSTANCE count and per-vertex ones against the vertex
     // count — the same class of silent INVALID_OPERATION as the pilot bug.
+    // `explicit` records that the divisor was SET (a silent i_* at the GL
+    // default 0 would draw every instance from row 0 — a whole-draw failure
+    // that the bounds check alone cannot see).
     vertexAttribDivisor: (loc: number, divisor: number) => {
       calls.push({ op: "vertexAttribDivisor", args: [loc, divisor] });
       if (boundVao != null) {
-        const m = vaoAttribs.get(boundVao);
-        const a = m?.get(loc);
-        if (a) a.divisor = divisor;
+        const a = vaoAttribs.get(boundVao)?.get(loc);
+        if (a) {
+          a.divisor = divisor;
+          a.explicit = true;
+        }
       }
     },
     drawArraysInstanced: (mode: number, first: number, count: number, instanceCount: number) => {
@@ -1980,3 +1988,57 @@ describe("createAir3dLayer — wave 25 mesh pass", () => {
     warn.mockRestore();
   });
 });
+
+describe("createAir3dLayer — wave 25 review fixes", () => {
+  it("one type group with mixed colors bakes PER-INSTANCE rgb (no list[0] bleed)", () => {
+    const { gl, layer } = meshLayer({
+      "af:B738@#4fc3f7": raster(24),
+      "af:B738@#ef5350": raster(24),
+    });
+    layer.setCraft([
+      meshCraft("m1", "af:B738@#4fc3f7", { color: "#4fc3f7" }),
+      meshCraft("m2", "af:B738@#ef5350", { color: "#ef5350" }),
+    ]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const rows = lastMeshRows(gl);
+    expect(rows.length).toBe(32); // ONE type group, two instances
+    expect(rows[12]).toBeCloseTo(0x4f / 255, 4); // row 0 civil
+    expect(rows[13]).toBeCloseTo(0xc3 / 255, 4);
+    expect(rows[14]).toBeCloseTo(0xf7 / 255, 4);
+    expect(rows[16 + 12]).toBeCloseTo(0xef / 255, 4); // row 1 military tint
+    expect(rows[16 + 13]).toBeCloseTo(0x53 / 255, 4);
+    expect(rows[16 + 14]).toBeCloseTo(0x50 / 255, 4);
+  });
+
+  it("uiIconScale folds into the raster-half quad too (no seam pop at 150 %)", () => {
+    // raster(7) = 3.5 css: raster-half at 100 % AND at 150 % (LOD scales).
+    const rasterOnly = { "af:narrowbody@#4fc3f7": raster(7) };
+    const spanAt = (scalePct: number): number => {
+      const { gl, layer } = meshLayer(rasterOnly);
+      if (scalePct !== 100) layer.setIconScale(scalePct);
+      layer.setCraft([meshCraft("r1", "af:narrowbody@#4fc3f7", { altFt: null })]); // z=0: span is pure icon size
+      layer.render(gl as never, renderOptions("globe") as never);
+      const ups = gl.calls.filter(
+        (c) => c.op === "bufferData" && c.args[1] instanceof Float32Array && (c.args[1] as Float32Array).length === 18,
+      );
+      expect(ups.length).toBe(1); // exactly the quad-positions upload
+      const pos = Array.from(ups[0].args[1] as Float32Array);
+      const xy = pos.filter((_, i) => i % 3 !== 2); // z is 0 for a surface craft
+      return Math.max(...xy) - Math.min(...xy);
+    };
+    expect(spanAt(150) / spanAt(100)).toBeCloseTo(1.5, 6);
+  });
+  it("every instanced (i_*) attribute gets an EXPLICIT divisor (no silent GL default)", () => {
+    const { gl, layer } = meshLayer();
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7"), meshCraft("m2", "af:piston@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    const instanceAttrs = [...((gl as unknown as { vaoState: Map<number, Map<number, { name: string | null; divisor: number; explicit: boolean }>>}).vaoState)
+      .values()]
+      .flatMap((m) => [...m.values()])
+      .filter((a) => a.name?.startsWith("i_"));
+    expect(instanceAttrs.length).toBeGreaterThanOrEqual(6); // the six instance attrs, seen per VAO
+    for (const a of instanceAttrs) expect(a.explicit && a.divisor === 1).toBe(true);
+  });
+});
+
+

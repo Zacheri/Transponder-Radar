@@ -819,3 +819,48 @@ describe("wave 25 — mesh layer (radar.airMesh3d) on the globe", () => {
     expect(made[0].fed[0][0]!.icon).toBe("af:B738@#4fc3f7");
   });
 });
+
+describe("wave 25 review fix — self-disable rebuilds the survivor (C1)", () => {
+  it("altitude death with mesh on: dead instance disposed, survivor re-syncs from a FRESH engine", () => {
+    const { m, wiring, made, onSelfDisabled } = setup({ meshEnabledInitial: true });
+    wiring.apply(true); // altitude + mesh both on
+    expect(made.length).toBe(1);
+    made[0].selfDisable!(); // the altitude placement throws
+    expect(onSelfDisabled).toHaveBeenCalledWith("altitude");
+    // The terminal engine must not stay mounted: disposed + removed.
+    expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(wiring.active()).toBe(true);
+    expect(made.length).toBe(2); // rebuilt, not reused
+    expect(made[1]).not.toBe(made[0]);
+    expect(made[1].layer.setCraft).toBeDefined();
+    // Survivor = the still-wished mesh: surface placement on the new engine.
+    expect(made[1].state.placement).toBe("surface");
+    // Air stays hidden from the flat layers (the mesh renders it) — no ghost.
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+  });
+
+  it("survivor death next: flat air RESTORED, wiring inactive, no ghost picks (default-on state)", () => {
+    const { m, wiring, made, onSelfDisabled } = setup({ meshEnabledInitial: true });
+    wiring.apply(true);
+    made[0].selfDisable!(); // altitude dies → mesh survivor rebuilds
+    expect(made.length).toBe(2);
+    made[1].selfDisable!(); // and the rebuilt mesh engine dies too
+    expect(onSelfDisabled).toHaveBeenLastCalledWith("surface");
+    expect(made[1].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(wiring.active()).toBe(false);
+    expect(m.layers.has(AIR3D_LAYER_ID)).toBe(false);
+    expect(m.currentFilter.value).toBe(KIND_FILTER); // flat air back
+    expect(m.labelFilter.value).toBe(KIND_FILTER);
+    expect(m.sublabelFilter.value).toBe(KIND_FILTER);
+    expect(wiring.hitTest(101, 99)).toBeNull(); // picks fall through to the flat path
+  });
+
+  it("surface-only death (mesh-only boot) tears down and restores without a rebuild loop", () => {
+    const { m, wiring, made } = setup({ meshEnabledInitial: true });
+    wiring.sync(); // mesh-only (surface) boot
+    made[0].selfDisable!();
+    expect(wiring.active()).toBe(false);
+    expect(made.length).toBe(1); // nothing left to rebuild into
+    expect(m.currentFilter.value).toBe(KIND_FILTER);
+  });
+});

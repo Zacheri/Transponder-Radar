@@ -145,7 +145,7 @@ function setup(
     cartoAvailable?: boolean;
     hint?: SatelliteDateHint;
   } = {},
-  air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean } = {},
+  air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean; mesh?: boolean } = {},
   motionOn = true,
 ) {
   const root = new FakeEl("div");
@@ -159,7 +159,7 @@ function setup(
     onIconScale: vi.fn(),
     air3dOn: air3d.on ?? true,
     air3dExag: air3d.exag ?? "auto",
-    airMesh3dOn: true,
+    airMesh3dOn: air3d.mesh ?? true,
     globeInitial: air3d.globe ?? true,
     ...(mapDisplay.cartoAvailable === undefined ? {} : { cartoAvailable: mapDisplay.cartoAvailable }),
     updateImagery: vi.fn().mockResolvedValue(undefined),
@@ -227,6 +227,8 @@ function setup(
     exagAuto: () => byAria("Auto exaggeration", "input"),
     exagSlider: () => byAria("Altitude exaggeration", "input"),
     air3dHint: () => must(byClass(panel, "settings-air3d-hint"), "3D hint"),
+    airMesh3dCb: () => byAria("Aircraft 3D models", "input"),
+    airMesh3dHint: () => must(byClass(panel, "settings-airmesh-hint"), "mesh hint"),
     motion: () => byAria("Smooth motion", "input"),
   };
 }
@@ -522,5 +524,38 @@ describe("quick settings globe gating", () => {
     expect((air3dCb() as unknown as { disabled: boolean }).disabled).toBe(false);
     expect((exagAuto() as unknown as { disabled: boolean }).disabled).toBe(true);
     expect((exagSlider() as unknown as { disabled: boolean }).disabled).toBe(true);
+  });
+});
+
+describe("quick settings Aircraft 3D models row (wave 25 hatch)", () => {
+  it("checkbox change emits onAirMesh3d with the new value", () => {
+    const { opts, airMesh3dCb } = setup({}, { mesh: false, globe: true });
+    airMesh3dCb().checked = true;
+    airMesh3dCb().fire("change");
+    expect(opts.onAirMesh3d).toHaveBeenCalledTimes(1);
+    expect(opts.onAirMesh3d).toHaveBeenCalledWith(true);
+  });
+
+  it("mercator disables the mesh row with the hint; setGlobe restores it", () => {
+    const { ui, airMesh3dCb, airMesh3dHint } = setup({}, { globe: false });
+    expect((airMesh3dCb() as unknown as { disabled: boolean }).disabled).toBe(true);
+    expect(attr(airMesh3dCb(), "aria-disabled")).toBe("true");
+    expect(airMesh3dHint().textContent).toBe("Switch to globe to enable");
+    ui.setGlobe(true);
+    expect((airMesh3dCb() as unknown as { disabled: boolean }).disabled).toBe(false);
+    expect(airMesh3dHint().textContent).toBe("");
+    ui.setGlobe(false);
+    expect((airMesh3dCb() as unknown as { disabled: boolean }).disabled).toBe(true);
+    expect(airMesh3dHint().textContent).toBe("Switch to globe to enable");
+  });
+
+  it("sync({airMesh3d}) updates the checkbox without emitting (self-disable mirror)", () => {
+    const { ui, opts, airMesh3dCb } = setup({}, { mesh: true, globe: true });
+    expect(airMesh3dCb().checked).toBe(true);
+    ui.sync({ airMesh3d: false });
+    expect(airMesh3dCb().checked).toBe(false);
+    expect(opts.onAirMesh3d).not.toHaveBeenCalled();
+    ui.sync({ airMesh3d: true });
+    expect(airMesh3dCb().checked).toBe(true);
   });
 });
