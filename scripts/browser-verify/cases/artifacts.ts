@@ -43,7 +43,9 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   const { writeFile, mkdir } = await import("node:fs/promises");
   await mkdir(DEBUG_DIR, { recursive: true });
   for (const [ph, data] of Object.entries(ev.pngs)) {
-    const file = `${DEBUG_DIR}/artifact-${LETTER[ph] ?? ph}-${ph}.png`;
+    const file = ph.startsWith("oblique")
+      ? `${DEBUG_DIR}/alt-${ph.slice("oblique-".length)}.png`
+      : `${DEBUG_DIR}/artifact-${LETTER[ph] ?? ph}-${ph}.png`;
     await writeFile(file, Buffer.from(data.split(",")[1] ?? "", "base64"));
     console.log(`  png saved → ${file}`);
   }

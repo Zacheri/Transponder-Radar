@@ -139,6 +139,26 @@ const SEALEND: Craft[] = (["B738", "C172", "LJ35", "R44"] as const).flatMap((key
   ];
 });
 
+// Wave-25 artifact round-3: the user's 2026-12-18 oblique-altitude shots
+// (crumpled stars + parasol rotor discs at working zooms). Known types incl.
+// two helis (R44, B407) and a low-wing piston (PA28), spread so each solo
+// craft gets its own metrics window.
+const OBLIQUE: Craft[] = [
+  craft("ob-R44", -87.2, 34.9, 1500, `af:R44@${ORANGE}`, ORANGE, 40),
+  craft("ob-B407", -86.95, 34.9, 3000, `af:B407@${YELLOW}`, YELLOW, 130),
+  craft("ob-PA28", -86.7, 34.9, 2500, `af:PA28@${MAGENTA}`, MAGENTA, 210),
+  craft("ob-C172", -87.2, 34.6, 5000, `af:C172@${CYAN}`, CYAN, 320),
+  craft("ob-B738", -86.7, 34.6, 9000, `af:B738@${RED}`, RED, 80),
+];
+// Low-altitude variant: the floor-clamp zone (a few hundred ft AGL).
+const OBLIQUE_LOW: Craft[] = [
+  craft("obl-R44", -87.2, 34.9, 400, `af:R44@${ORANGE}`, ORANGE, 40),
+  craft("obl-B407", -86.95, 34.9, 900, `af:B407@${YELLOW}`, YELLOW, 130),
+  craft("obl-PA28", -86.7, 34.9, 600, `af:PA28@${MAGENTA}`, MAGENTA, 210),
+  craft("obl-C172", -87.2, 34.6, 1200, `af:C172@${CYAN}`, CYAN, 320),
+  craft("obl-B738", -86.7, 34.6, 2000, `af:B738@${RED}`, RED, 80),
+];
+
 // Hue classification with a sat/val gate: multiplicative facet shading keeps
 // hue and sat, so shaded mesh faces stay craft-colored; the neutral proxy
 // rects and the black backdrop fall outside the gate.
@@ -243,7 +263,7 @@ export async function run(): Promise<Evidence> {
     await new Promise((r) => requestAnimationFrame(r));
 
     const loader = createAirframeIconLoader(map);
-    const allIcons = [...SOLO, ...CLUSTER, ...SEALEND];
+    const allIcons = [...SOLO, ...CLUSTER, ...SEALEND, ...OBLIQUE, ...OBLIQUE_LOW];
     // ensure() takes the BASE icon spelling (the app passes airframeIconBase);
     // an `@hex`-suffixed value makes airframeKeyFromIcon miss the spec table.
     for (const c of allIcons) loader.ensure(c.icon.split("@")[0] ?? c.icon, c.color);
@@ -332,9 +352,15 @@ export async function run(): Promise<Evidence> {
       layer.syncProjected();
       const dpr = w / (map.getContainer().clientWidth || 1);
       const stats: Record<string, CraftMetric> = {};
-      const R = 70;
+      // Oblique phases draw the mesh LIFTED off the ground point (altitude
+      // placement + pitch): window on the projected drawn position, and wide
+      // enough for a 200% oblique silhouette.
+      const R = ph.startsWith("oblique") ? 150 : 70;
       for (const cr of list) {
-        const proj = map.project(new maplibregl.LngLat(cr.lon, cr.lat));
+        const pr = layer.getProjected().get(cr.id);
+        const proj = pr
+          ? { x: pr.x, y: pr.y }
+          : map.project(new maplibregl.LngLat(cr.lon, cr.lat));
         if (!proj) continue;
         const cx = Math.round(proj.x * dpr);
         const cy = Math.round(h - proj.y * dpr);
@@ -422,6 +448,14 @@ const phases: Array<[string, () => void, Craft[]]> = [
         map.setLayoutProperty("land-fill", "visibility", "none");
         map.setLayoutProperty("sea-fill", "visibility", "none");
       }, SEALEND],
+      // Wave-25 round 3: oblique ALTITUDE posture (the user's 2026-12-18
+      // shots) at both icon sizes, pitch controls, and a low-AGL variant.
+      ["oblique-p55-200", () => { map.setZoom(9); map.setPitch(55); map.setBearing(0); exagNow = 1; layer.setPlacement("altitude"); layer.setMeshes(true); layer.setIconScale(200); }, OBLIQUE],
+      ["oblique-p55-100", () => { layer.setIconScale(100); }, OBLIQUE],
+      ["oblique-p35-200", () => { map.setPitch(35); }, OBLIQUE],
+      ["oblique-p0-200", () => { map.setPitch(0); }, OBLIQUE],
+      ["oblique-low-200", () => { map.setPitch(55); }, OBLIQUE_LOW],
+      ["oblique-low-meshoff", () => { layer.setMeshes(false); }, OBLIQUE_LOW],
     ];
     let target = 4;
     for (const [ph, apply, list] of phases) {

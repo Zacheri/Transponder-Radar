@@ -126,6 +126,81 @@ describe("buildAirframe invariants (every template and table entry)", () => {
         expect(mirrorSymmetric(mesh)).toBe(true);
       });
 
+      it("emits no degenerate (zero-area) triangles", () => {
+        // The fan-anchor bug (2026-12-18) emitted (v0, v1, v0) slivers for
+        // every flipped quad and dropped the other half: zero-area tris in
+        // the soup, lost area on discs/tails/wings.
+        const p = mesh.positions;
+        for (let t = 0; t < p.length; t += 9) {
+          const ux = p[t + 3] - p[t];
+          const uy = p[t + 4] - p[t + 1];
+          const uz = p[t + 5] - p[t + 2];
+          const vx = p[t + 6] - p[t];
+          const vy = p[t + 7] - p[t + 1];
+          const vz = p[t + 8] - p[t + 2];
+          const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+          expect(area2, "triangle area").toBeGreaterThan(1e-9);
+        }
+      });
+
+      if (spec.rotor) {
+        it("covers the rotor disc annulus with no radial gaps", () => {
+          // Sample the mid-annulus ring at the disc plane: every angle must
+          // land inside a disc triangle (the starburst was uncovered wedges
+          // at each 15° boundary).
+          const p = mesh.positions;
+          const byZ = new Map<number, Array<[[number, number], [number, number], [number, number]]>>();
+          for (let t = 0; t < p.length; t += 9) {
+            const z = p[t + 2];
+            if (Math.abs(p[t + 5] - z) > 1e-9 || Math.abs(p[t + 8] - z) > 1e-9) continue;
+            const list = byZ.get(z) ?? [];
+            list.push([[p[t], p[t + 1]], [p[t + 3], p[t + 4]], [p[t + 6], p[t + 7]]]);
+            byZ.set(z, list);
+          }
+          let discZ = 0;
+          let best = 0;
+          for (const [z, tris] of byZ) {
+            if (tris.length > best) {
+              best = tris.length;
+              discZ = z;
+            }
+          }
+          const tris = byZ.get(discZ)!;
+          expect(tris.length).toBe(48);
+          let cx = 0;
+          let cy = 0;
+          const pts: Array<[number, number]> = [];
+          for (const tri of tris) {
+            for (const pt of tri) {
+              cx += pt[0] / (tris.length * 3);
+              cy += pt[1] / (tris.length * 3);
+              pts.push(pt);
+            }
+          }
+          let rHi = 0;
+          let rLo = Infinity;
+          for (const [x, y] of pts) {
+            const r = Math.hypot(x - cx, y - cy);
+            rHi = Math.max(rHi, r);
+            rLo = Math.min(rLo, r);
+          }
+          const rm = (rHi + rLo) / 2;
+          const inside = (x: number, y: number): boolean =>
+            tris.some(([a, b, c]) => {
+              const d0 = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+              const d1 = (c[0] - b[0]) * (y - b[1]) - (c[1] - b[1]) * (x - b[0]);
+              const d2 = (a[0] - c[0]) * (y - c[1]) - (a[1] - c[1]) * (x - c[0]);
+              return !((d0 < 0 || d1 < 0 || d2 < 0) && (d0 > 0 || d1 > 0 || d2 > 0));
+            });
+          for (let deg = 0; deg < 360; deg += 1) {
+            // +0.37°: never sample exactly on a wedge boundary ray (a
+            // measure-zero float artifact, not a gap).
+            const a = ((deg + 0.37) * Math.PI) / 180;
+            expect(inside(cx + rm * Math.sin(a), cy + rm * Math.cos(a)), `angle ${deg}`).toBe(true);
+          }
+        });
+      }
+
       it("has the nose at +y and the tail at -y", () => {
         let yLo = Infinity;
         let yHi = -Infinity;

@@ -4,9 +4,8 @@
 // of `buildAirframe` (shared/airframes-gen.ts), ported 1:1 so type icons and
 // globe meshes come off a wasm cdylib. The JS generator stays the permanent
 // reference; this port mirrors its arithmetic, operation order, part emission
-// order, and even its flip-reversal fan (anchored at literal vertex 0, not
-// the reversal head — degenerate triangles and lost quad area included), so
-// outputs are bit-identical.
+// order, and its flip-reversal fan (anchored at the first vertex of the
+// winding — see face()), so outputs are bit-identical.
 //
 // Data contract (mirrored by src/map/airframes-kernel.ts):
 // - Input: one row of STRIDE f64 words at byte offset `input`:
@@ -241,8 +240,8 @@ impl RingSink for PlanWriter {
     }
 }
 
-/// One flat-shaded convex polygon — JS Mesh.face verbatim, fan anchor and
-/// reversal quirks included (see header).
+/// One flat-shaded convex polygon — JS Mesh.face verbatim, fan anchored at the
+/// first vertex of the (possibly reversed) winding (see header).
 fn face<S: VertSink + ?Sized>(sink: &mut S, pts: &[[f64; 3]], refp: [f64; 3]) {
     let (ax, ay, az) = (pts[0][0], pts[0][1], pts[0][2]);
     let (bx, by, bz) = (pts[1][0], pts[1][1], pts[1][2]);
@@ -272,10 +271,14 @@ fn face<S: VertSink + ?Sized>(sink: &mut S, pts: &[[f64; 3]], refp: [f64; 3]) {
     let flip = nx * gx + ny * gy + nz * gz < 0.0;
     let (snx, sny, snz) = if flip { (-nx, -ny, -nz) } else { (nx, ny, nz) };
     let mut i = 1usize;
+    // Fan anchored at the first vertex of the (possibly reversed) winding —
+    // mirroring the JS fix: a literal 0 anchor emitted a degenerate sliver
+    // and dropped one half of every flipped quad.
+    let k0 = if flip { n - 1 } else { 0 };
     while i + 1 < n {
         let ki = if flip { n - 1 - i } else { i };
         let kj = if flip { n - 1 - (i + 1) } else { i + 1 };
-        for k in [0usize, ki, kj] {
+        for k in [k0, ki, kj] {
             sink.vert(pts[k][0], pts[k][1], pts[k][2], snx, sny, snz);
         }
         i += 1;

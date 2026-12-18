@@ -72,8 +72,13 @@ class Mesh {
     const flip = nx * gx + ny * gy + nz * gz < 0;
     const order = [...pts.keys()];
     if (flip) order.reverse();
+    // Fan anchored at order[0]: after a reversal the first vertex of the
+    // winding is order[0], not pts[0] — anchoring at 0 emitted a degenerate
+    // (v0, v1, v0) sliver and DROPPED the (v0, v3, v2) half of every flipped
+    // quad (rotor discs, tails, wings): radial gaps = the starburst/parasol
+    // artifacts at oblique altitude angles (2026-12-18).
     for (let i = 1; i + 1 < order.length; i++) {
-      for (const k of [0, order[i], order[i + 1]]) {
+      for (const k of [order[0], order[i], order[i + 1]]) {
         this.pos.push(pts[k][0], pts[k][1], pts[k][2]);
         this.nor.push(flip ? -nx : nx, flip ? -ny : ny, flip ? -nz : nz);
       }
