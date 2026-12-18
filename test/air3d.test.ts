@@ -1756,7 +1756,7 @@ describe("createAir3dLayer — orientation wiring", () => {
 
 describe("mesh LOD + helpers (pure)", () => {
   it("splits exactly at MESH_LOD_PX: boundary reads mesh", () => {
-    expect(MESH_LOD_PX).toBe(12);
+    expect(MESH_LOD_PX).toBe(36);
     expect(airMeshLOD(MESH_LOD_PX)).toBe("mesh");
     expect(airMeshLOD(MESH_LOD_PX - 0.01)).toBe("raster");
     expect(airMeshLOD(0)).toBe("raster");
@@ -1863,9 +1863,9 @@ describe("mesh LOD + helpers (pure)", () => {
 // 1 — the atlas raster's CSS size (width/pixelRatio) IS the LOD size.
 const MESH_ZOOM = 7.5;
 const meshIcons = {
-  "af:B738@#4fc3f7": raster(24), // 12 css → MESH at the inclusive threshold
-  "af:narrowbody@#4fc3f7": raster(23), // 11.5 css → raster quad
-  "af:piston@#4fc3f7": raster(24), // mesh, second type
+  "af:B738@#4fc3f7": raster(72), // 36 css → MESH at the inclusive threshold
+  "af:narrowbody@#4fc3f7": raster(70), // 35 css → raster quad
+  "af:piston@#4fc3f7": raster(72), // mesh, second type
 };
 const meshCraft = (id: string, icon: string, over: Partial<Air3dCraft> = {}): Air3dCraft =>
   craft({ id, lon: 0, lat: 0, altFt: 10000, icon, color: "#4fc3f7", ...over });
@@ -2079,8 +2079,8 @@ describe("createAir3dLayer — wave 25 mesh pass", () => {
 describe("createAir3dLayer — wave 25 review fixes", () => {
   it("one type group with mixed colors bakes PER-INSTANCE rgb (no list[0] bleed)", () => {
     const { gl, layer } = meshLayer({
-      "af:B738@#4fc3f7": raster(24),
-      "af:B738@#ef5350": raster(24),
+      "af:B738@#4fc3f7": raster(72),
+      "af:B738@#ef5350": raster(72),
     });
     layer.setCraft([
       meshCraft("m1", "af:B738@#4fc3f7", { color: "#4fc3f7" }),

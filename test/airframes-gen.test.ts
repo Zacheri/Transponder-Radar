@@ -440,27 +440,39 @@ describe("buildAirframe shapes follow the configuration", () => {
       });
       return [lo, hi];
     };
+    // Mounts ride ON the fuselage shell (MOUNT_Z fractions of the fuselage
+    // half-height): every band must stay embedded in the hull — a band fully
+    // outside ±fusHalf is a wing floating clear of the airframe.
     const mid = bandZ(withMount("mid"));
     expect(mid[1]).toBeLessThan(fusHalf);
     const high = bandZ(withMount("high"));
-    expect(high[0]).toBeGreaterThan(fusHalf);
+    expect(high[1]).toBeGreaterThan(0);
+    expect(high[0]).toBeLessThan(fusHalf);
     const low = bandZ(withMount("low"));
-    expect(low[1]).toBeLessThan(-fusHalf);
+    expect(low[0]).toBeLessThan(0);
+    expect(low[1]).toBeGreaterThan(-fusHalf);
   });
 
   it("wing-engine nacelles ride the mounted wing", () => {
     const dh8 = airframeFor("DH8D")!;
     const nacelleTopZ = (spec: AirframeSpec): number => {
       const { mesh } = buildAirframe(spec);
+      // Outside the hull width: the fuselage top would otherwise dominate
+      // the band at every mount.
+      const xOut = spec.fuselageWidthM / 2 + 1e-6;
       let hi = -Infinity;
-      forEachVertex(mesh, (_x, y, z) => {
-        if (Math.abs(y) < spec.lengthM * 0.15) hi = Math.max(hi, z);
+      forEachVertex(mesh, (x, y, z) => {
+        if (Math.abs(y) < spec.lengthM * 0.15 && Math.abs(x) > xOut) hi = Math.max(hi, z);
       });
       return hi;
     };
-    expect(nacelleTopZ(dh8)).toBeGreaterThan(dh8.heightM * 0.2);
-    const mid = structuredClone(dh8);
-    mid.wing.mount = "mid";
-    expect(nacelleTopZ(mid)).toBeLessThan(dh8.heightM * 0.2);
+    // Nacelles ride the wing station: the pod top tracks the mount height.
+    const top = (mount: "high" | "mid" | "low"): number => {
+      const spec = structuredClone(dh8);
+      spec.wing.mount = mount;
+      return nacelleTopZ(spec);
+    };
+    expect(top("high")).toBeGreaterThan(top("mid"));
+    expect(top("mid")).toBeGreaterThan(top("low"));
   });
 });

@@ -109,14 +109,16 @@ fn js_max(a: f64, b: f64) -> f64 {
 }
 
 #[inline]
-fn surface_z(mount: f64, height_m: f64) -> f64 {
+fn surface_z(mount: f64, height_m: f64, width_m: f64) -> f64 {
     let k = match mount {
         0.0 => 0.8,  // high
         1.0 => 0.0,  // mid
         2.0 => -0.6, // low
         _ => f64::NAN,
     };
-    (height_m / 2.0) * k
+    // The FUSELAGE half-height (min(H·0.34, W)/2, as in add_fuselage) — H/2
+    // put high/low surfaces clear of the hull. Mirrors JS verbatim.
+    (js_min(height_m * 0.34, width_m) / 2.0) * k
 }
 
 fn r_fus(t: f64) -> f64 {
@@ -414,8 +416,11 @@ fn add_fin_prism<S: VertSink + ?Sized>(
     z_base: f64,
     z_top: f64,
 ) {
-    let t_r = c_root * 0.07;
-    let t_t = c_tip * 0.07;
+    // Fin plate thickness ~22% of chord (was 14%): edge-on at oblique
+    // attitudes a thinner plate projects under a pixel at icon scale and the
+    // T-tail tailplane reads detached from the fuselage. Mirrors JS.
+    let t_r = c_root * 0.11;
+    let t_t = c_tip * 0.11;
     let corner = |side: f64, top: bool, le: bool| -> [f64; 3] {
         let t = if top { t_t } else { t_r };
         let y = if top {
@@ -541,7 +546,10 @@ fn add_rotodome<S: VertSink + ?Sized>(sink: &mut S, s: &Spec, y_c: f64) {
     let d = s.rotodome_d;
     let hub_z = s.height_m - d * 0.12;
     let mast = s.fus_w * 0.18;
-    let base = js_min(s.height_m * 0.34, s.fus_w) * 0.5;
+    // Mast root at the fuselage centerline, not tangent on top: a tangent root
+    // split the silhouette at oblique attitudes (rotodome read as a detached
+    // chunk in the 2026-12-18 shots). Mirrors JS.
+    let base = 0.0;
     let box_ = mast_box(y_c, mast, base);
     let ref_ = [0.0, y_c, (base + hub_z) / 2.0];
     for k in 0..4usize {
@@ -650,7 +658,7 @@ fn nacelles(s: &Spec) -> ([Pod; 5], usize) {
         };
         let len = if n == 4.0 { dia * 1.5 } else { dia * 1.25 };
         if s.e_mount == 0.0 {
-            let wing_z = surface_z(s.w_mount, s.height_m);
+            let wing_z = surface_z(s.w_mount, s.height_m, s.fus_w);
             let n_fr = if n == 2.0 { 1 } else { 2 };
             for fi in 0..n_fr {
                 let f = if n_fr == 1 { 0.3 } else if fi == 0 { 0.27 } else { 0.55 };
@@ -662,14 +670,24 @@ fn nacelles(s: &Spec) -> ([Pod; 5], usize) {
                     c += 1;
                 }
             }
-        } else if s.e_mount == 2.0 {
-            for side in [-1.0f64, 1.0] {
-                out[c] = Pod { x: side * s.fus_w * 0.75, y: -l * 0.3, z: fus_h * 0.28, dia, len };
-                c += 1;
-            }
         } else {
+            // Side pods sit ON the aft-fuselage ellipse (ring center on the
+            // surface, half embedded): the old outboard centers (0.75/0.6 · W)
+            // floated the pods clear of the hull — detached-empennage fragments
+            // and stray slivers in the 2026-12-18 oblique shots. Mirrors JS.
+            let tail_mount = s.e_mount == 2.0;
+            let t = if tail_mount { 0.8 } else { 0.78 };
+            let (sa, ca) = if tail_mount { (0.8, 0.6) } else { (0.85, 0.53) };
+            let rx = (s.fus_w / 2.0) * r_fus(t);
+            let rz = (fus_h / 2.0) * r_fus(t);
             for side in [-1.0f64, 1.0] {
-                out[c] = Pod { x: side * s.fus_w * 0.6, y: -l * 0.28, z: fus_h * 0.12, dia, len };
+                out[c] = Pod {
+                    x: side * rx * sa,
+                    y: if tail_mount { -l * 0.3 } else { -l * 0.28 },
+                    z: rz * ca,
+                    dia,
+                    len,
+                };
                 c += 1;
             }
         }
@@ -710,7 +728,7 @@ fn build_mesh<S: VertSink + ?Sized>(sink: &mut S, s: &Spec) {
             s.w_tip,
             s.w_sweep,
             s.w_dihed,
-            surface_z(s.w_mount, s.height_m),
+            surface_z(s.w_mount, s.height_m, s.fus_w),
         );
         add_lift_surface(
             sink,
@@ -720,7 +738,7 @@ fn build_mesh<S: VertSink + ?Sized>(sink: &mut S, s: &Spec) {
             s.t_chord * 0.5,
             s.t_sweep,
             s.t_dihed,
-            if s.t_tt { fin.z_top } else { surface_z(s.t_mount, s.height_m) },
+            if s.t_tt { fin.z_top } else { surface_z(s.t_mount, s.height_m, s.fus_w) },
         );
         let (pods, n_pods) = nacelles(s);
         for i in 0..n_pods {

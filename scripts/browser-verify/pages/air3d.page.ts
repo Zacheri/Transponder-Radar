@@ -64,8 +64,10 @@ const MAP_CENTER: [number, number] = [0, 40];
 // resolves through airframeKeyFromIcon to the B738 table spec). Orange
 // (#ff8800) is the mesh-only signature: the raster quad would render the
 // white test raster tinted orange too, so the instanced-draw evidence plus
-// the meshScan keys separate the passes; the 96px raster at pixelRatio 2 is
-// 48 css px — mesh half of the LOD split at every phase zoom.
+// the meshScan keys separate the passes; the 128px raster is 64 css px
+// (meshSizeCss divides by the fixed RASTER_PIXEL_RATIO), ×iconScaleAt(z1.5)
+// 0.6 = 38.4 css — mesh half of the LOD split (MESH_LOD_PX 36) at the page's
+// fixed zoom.
 const MESH_ICON = "af:B738@#ff8800";
 const MESH_CRAFT = [
   { id: "mesh-1", lon: -10, lat: 12, altFt: 20000, icon: MESH_ICON, color: "#ff8800" },
@@ -73,13 +75,17 @@ const MESH_CRAFT = [
 ];
 
 // White square raster (like pack pre-color art: white silhouette + alpha):
-// opaque 64×64 block inside a 96×96 transparent frame → icon renders RED
-// (craft color × white tex), leader line renders 0.7-red.
-function testRaster(): ImageData {
-  const d = new ImageData(96, 96);
-  for (let y = 16; y < 80; y++) {
-    for (let x = 16; x < 80; x++) {
-      const i = (y * 96 + x) * 4;
+// opaque block inside a transparent frame → icon renders RED (craft color ×
+// white tex), leader line renders 0.7-red. Size 128 device px = 64 css
+// (meshSizeCss divides by the fixed RASTER_PIXEL_RATIO) × iconScaleAt(z1.5)
+// 0.6 = 38.4 css ≥ MESH_LOD_PX 36 → the mesh phase meshes at the page zoom.
+function testRaster(size = 128): ImageData {
+  const lo = Math.round(size / 6);
+  const hi = size - lo;
+  const d = new ImageData(size, size);
+  for (let y = lo; y < hi; y++) {
+    for (let x = lo; x < hi; x++) {
+      const i = (y * size + x) * 4;
       d.data[i] = 255;
       d.data[i + 1] = 255;
       d.data[i + 2] = 255;

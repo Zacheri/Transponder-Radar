@@ -286,7 +286,11 @@ export type Air3dPlacement = "surface" | "altitude";
  *  below which the mesh pass hands a craft to the raster-quad path — at
  *  silhouette sizes a mesh and its raster read identically, and the raster
  *  is the cheaper draw. Boundary is inclusive to MESH (>= reads "mesh"). */
-export const MESH_LOD_PX = 12;
+// Mesh only above ~36 screen px: below that the fin/bridge plates project
+// under ~1.5 px at oblique attitudes and the empennage reads as fragments
+// detached from the fuselage (2026-12-18 user crops). The raster plan-art
+// half is one connected 2D silhouette — connected under ANY projection.
+export const MESH_LOD_PX = 36;
 
 /** LOD decision (pure): "mesh" at or above the threshold, "raster" below. */
 export function airMeshLOD(iconPx: number): "mesh" | "raster" {

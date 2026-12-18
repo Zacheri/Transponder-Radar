@@ -29,9 +29,12 @@ const TAIL_T = 0.72;
 
 // Wing/tailplane root stations as fractions of the fuselage half-height:
 // "high" rides the top, "low" the underside, "mid" (default) the origin.
+// The half-height is the FUSELAGE half-height (min(H·0.34, W)/2, as in
+// addFuselage) — scaling by H/2 instead put high/low surfaces clear of the
+// hull, and oblique attitudes read them as detached fragments.
 const MOUNT_Z = { high: 0.8, mid: 0, low: -0.6 } as const;
-const surfaceZ = (mount: "high" | "mid" | "low" | undefined, heightM: number): number =>
-  ((heightM / 2) * MOUNT_Z[mount ?? "mid"]);
+const surfaceZ = (mount: "high" | "mid" | "low" | undefined, heightM: number, widthM: number): number =>
+  ((Math.min(heightM * 0.34, widthM) / 2) * MOUNT_Z[mount ?? "mid"]);
 
 const rFus = (t: number): number => {
   if (t < NOSE_T) return 1 - (1 - t / NOSE_T) ** 2;
@@ -302,7 +305,7 @@ const nacellePlacements = (
     const dia = n === 4 ? Math.max(fusH * 0.36, spec.fuselageWidthM * 0.18) : Math.max(fusH * 0.44, spec.fuselageWidthM * 0.18);
     const len = n === 4 ? dia * 1.5 : dia * 1.25;
     if (spec.engines.mount === "wing") {
-      const wingZ = surfaceZ(spec.wing.mount, spec.heightM);
+      const wingZ = surfaceZ(spec.wing.mount, spec.heightM, spec.fuselageWidthM);
       const fr = n === 2 ? [0.3] : [0.27, 0.55];
       for (const f of fr) {
         for (const side of [-1, 1]) {
@@ -312,10 +315,25 @@ const nacellePlacements = (
           out.push({ x, y, z: z - dia * 0.62, dia, len });
         }
       }
-    } else if (spec.engines.mount === "tail") {
-      for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.75, y: -L * 0.3, z: fusH * 0.28, dia, len });
     } else {
-      for (const side of [-1, 1]) out.push({ x: side * spec.fuselageWidthM * 0.6, y: -L * 0.28, z: fusH * 0.12, dia, len });
+      // Side pods sit ON the aft-fuselage ellipse (ring center on the
+      // surface, half embedded): the old outboard centers (0.75/0.6 · W)
+      // floated the pods clear of the hull — detached-empennage fragments
+      // and stray slivers in the 2026-12-18 oblique shots. Ellipse radii at
+      // the station are (W/2)·rFus and (fusH/2)·rFus, as in addFuselage.
+      const tailMount = spec.engines.mount === "tail";
+      const t = tailMount ? 0.8 : 0.78;
+      const [sa, ca] = tailMount ? [0.8, 0.6] : [0.85, 0.53];
+      const rx = (spec.fuselageWidthM / 2) * rFus(t);
+      const rz = (fusH / 2) * rFus(t);
+      for (const side of [-1, 1])
+        out.push({
+          x: side * rx * sa,
+          y: tailMount ? -L * 0.3 : -L * 0.28,
+          z: rz * ca,
+          dia,
+          len,
+        });
     }
   }
   if (aux > 0) {
@@ -340,7 +358,10 @@ function addRotodome(m: Mesh, spec: AirframeSpec, yC: number): void {
   const d = spec.rotodome!.diameterM;
   const hubZ = spec.heightM - d * 0.12;
   const mast = spec.fuselageWidthM * 0.18;
-  const base = Math.min(spec.heightM * 0.34, spec.fuselageWidthM) * 0.5;
+  // Mast root at the fuselage centerline, not tangent on top: a tangent root
+  // split the silhouette at oblique attitudes (rotodome read as a detached
+  // chunk in the 2026-12-18 shots).
+  const base = 0;
   const box: Vec3[] = [
     [-mast, yC - mast, base],
     [mast, yC - mast, base],
@@ -390,7 +411,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
       spec.wing.tipChordM,
       spec.wing.sweepDeg,
       spec.wing.dihedralDeg,
-      surfaceZ(spec.wing.mount, spec.heightM),
+      surfaceZ(spec.wing.mount, spec.heightM, spec.fuselageWidthM),
     );
     addLiftSurface(
       m,
@@ -400,7 +421,7 @@ const buildMesh = (spec: AirframeSpec, heli: boolean): Mesh => {
       spec.tail.chordM * 0.5,
       spec.tail.sweepDeg,
       spec.tail.dihedralDeg,
-      spec.tail.tTail ? fin.zTop : surfaceZ(spec.tail.mount, spec.heightM),
+      spec.tail.tTail ? fin.zTop : surfaceZ(spec.tail.mount, spec.heightM, spec.fuselageWidthM),
     );
     for (const g of nacellePlacements(spec)) {
       addNacelle(m, g.x, g.y, g.z, g.dia, g.len);
@@ -422,8 +443,12 @@ function addFinPrism(
   zBase: number,
   zTop: number,
 ): void {
-  const tR = cRoot * 0.07;
-  const tT = cTip * 0.07;
+  // Fin plate thickness: ~22% of chord, not 14%. Edge-on at oblique
+  // attitudes a 14%-chord plate projects under a pixel at icon scale and
+  // the T-tail tailplane reads as a fragment detached from the fuselage
+  // (2026-12-18 user crops). Mirrors rust.
+  const tR = cRoot * 0.11;
+  const tT = cTip * 0.11;
   const corner = (side: number, top: boolean, le: boolean): Vec3 => {
     const t = top ? tT : tR;
     const y = top ? (le ? yTipLE : yTipLE - cTip) : le ? yRootLE : yRootLE - cRoot;

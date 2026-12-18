@@ -150,6 +150,33 @@ const OBLIQUE: Craft[] = [
   craft("ob-C172", -87.2, 34.6, 5000, `af:C172@${CYAN}`, CYAN, 320),
   craft("ob-B738", -86.7, 34.6, 9000, `af:B738@${RED}`, RED, 80),
 ];
+// Wave-25 round 4: the user's 2026-12-18 morning shots — oblique camera,
+// BANKED + NOSE-UP attitude (ADS-B climb: vRate gives pitch γ, a heading ramp
+// gives bank through the turn smoother), lifted altitude with leader lines,
+// over the bright sea proxy (the satellite-like backdrop). Types include the
+// offline-detachment failures (CRJ9, C25B, F28, LJ35) and the rotodome E3TF.
+const USER_BASE: Craft[] = (
+  [
+    ["B738", YELLOW],
+    ["CRJ9", CYAN],
+    ["C25B", MAGENTA],
+    ["F28", ORANGE],
+    ["LJ35", RED],
+    ["E3TF", GRAY],
+  ] as Array<[string, string]>
+).map(([key, color], i) => ({
+  id: `us-${key}`,
+  lon: -86.9 + i * 0.35,
+  lat: 34.8,
+  altFt: 30000,
+  icon: `af:${key}@${color}`,
+  color,
+  headingK: 45,
+  speedKt: 300,
+  vRateFpm: 25000, // γ ≈ 39° nose-up (clamped ≤45)
+}));
+const userBanked = (heading: number): Craft[] => USER_BASE.map((c) => ({ ...c, headingK: heading }));
+
 // Low-altitude variant: the floor-clamp zone (a few hundred ft AGL).
 const OBLIQUE_LOW: Craft[] = [
   craft("obl-R44", -87.2, 34.9, 400, `af:R44@${ORANGE}`, ORANGE, 40),
@@ -355,7 +382,7 @@ export async function run(): Promise<Evidence> {
       // Oblique phases draw the mesh LIFTED off the ground point (altitude
       // placement + pitch): window on the projected drawn position, and wide
       // enough for a 200% oblique silhouette.
-      const R = ph.startsWith("oblique") ? 150 : 70;
+      const R = ph.startsWith("user") ? 200 : ph.startsWith("oblique") ? 150 : 70;
       for (const cr of list) {
         const pr = layer.getProjected().get(cr.id);
         const proj = pr
@@ -430,7 +457,7 @@ export async function run(): Promise<Evidence> {
   craft("probe-north", -87.0, 34.95, 8000, `af:C172@${YELLOW}`, YELLOW),
 ];
 
-const phases: Array<[string, () => void, Craft[]]> = [
+const phases: Array<[string, () => void | Promise<void>, Craft[]]> = [
       ["probe", () => { layer.setPlacement("altitude"); layer.setMeshes(true); layer.setIconScale(100); exagNow = 1; }, PROBE],
       ["solo-mesh", () => { layer.setPlacement("altitude"); layer.setMeshes(true); layer.setIconScale(200); exagNow = 1; }, SOLO],
       // Posture bisect: which knob kills the fixed-wing types at z9?
@@ -456,13 +483,34 @@ const phases: Array<[string, () => void, Craft[]]> = [
       ["oblique-p0-200", () => { map.setPitch(0); }, OBLIQUE],
       ["oblique-low-200", () => { map.setPitch(55); }, OBLIQUE_LOW],
       ["oblique-low-meshoff", () => { layer.setMeshes(false); }, OBLIQUE_LOW],
+      // Round 4: the user's banked nose-up oblique posture. apply may be async
+      // (the bank ramp steps the heading through the turn smoother).
+      ["user-a", async () => {
+        map.jumpTo({ center: [-86.0, 34.8], zoom: 7, pitch: 50, bearing: 0 });
+        exagNow = 4;
+        layer.setPlacement("altitude");
+        layer.setMeshes(true);
+        layer.setIconScale(150);
+      }, userBanked(45)],
+      ["user-b", async () => {
+        for (let k = 1; k <= 10; k++) {
+          layer.setCraft(userBanked(45 + k * 5));
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }, userBanked(95)],
+      ["user-b-p0", async () => { map.setPitch(0); }, userBanked(95)],
+      ["user-c-e12", async () => { map.setPitch(65); exagNow = 12; }, userBanked(95)],
+      ["user-d-meshoff", async () => { map.setPitch(50); exagNow = 4; layer.setMeshes(false); }, userBanked(95)],
+      // Large craft (mesh half): the fin bridge must resolve at ≥36 px.
+      ["user-e-mesh9", async () => { map.jumpTo({ center: [-86.0, 34.8], zoom: 9, pitch: 50, bearing: 0 }); exagNow = 1; layer.setMeshes(true); layer.setIconScale(200); }, userBanked(95)],
     ];
     let target = 4;
     for (const [ph, apply, list] of phases) {
       phase = ph;
       capturedPhase = "";
       setCraft(list);
-      apply();
+      await apply();
       captureAt = Math.max(target, frames + 2);
       const ok = await pumpFrames(map, () => capturedPhase === ph, 25000);
       if (!ok) ev.errors.push(`phase ${ph} never captured (frames=${frames})`);
