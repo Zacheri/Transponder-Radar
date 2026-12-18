@@ -347,8 +347,9 @@ export function meshInstanceRow(
  *  [pos×3, normal×3] at the MESH_STATIC_ATTRS stride (24 B), positions
  *  scaled so the longest half-extent is 1 (the instance's i_half then IS
  *  the world half-span, matching the raster quad's extent at the same
- *  size). Triangle soup (indices is the identity), flat normals — the
- *  vertex program rotates normals with the attitude basis. The pre-fix
+ *  size). Triangle soup (indices is the identity); normals are welded-smooth
+ *  at render time (weldNormals) so flat facets do not band at magnification
+ *  — the vertex program rotates normals with the attitude basis. The pre-fix
  *  component-wise interleave made the VAO read (px, nx, py) per vertex:
  *  the length axis landed on the up axis and every face collapsed to a
  *  line in top-down view — the stick/sliver artifacts (2026-12-17). */
@@ -358,15 +359,66 @@ export function meshStaticData(geom: AirframeMesh): Float32Array {
   let maxHalf = 0;
   for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
   const s = maxHalf > 0 ? 1 / maxHalf : 1;
+  // Smooth shading from flat face normals: the generator emits a triangle
+  // soup with one normal per face, so an 8-facet fuselage tube bands into
+  // lattice lines once a facet strip is a couple of screen px (200% icon
+  // scale at z7+). Welding coincident vertices and averaging their face
+  // normals in the renderer (NOT the generator — the wasm parity suite
+  // compares generator output bit-exact) turns the tube into a continuous
+  // gradient without touching positions or the parity contract.
+  const smooth = weldNormals(p, n);
   const out = new Float32Array(p.length * 2);
   for (let v = 0; v < p.length; v += 3) {
     const o = v * 2;
     out[o] = p[v] * s;
     out[o + 1] = p[v + 1] * s;
     out[o + 2] = p[v + 2] * s;
-    out[o + 3] = n[v];
-    out[o + 4] = n[v + 1];
-    out[o + 5] = n[v + 2];
+    out[o + 3] = smooth[v];
+    out[o + 4] = smooth[v + 1];
+    out[o + 5] = smooth[v + 2];
+  }
+  return out;
+}
+
+/** Per-vertex averaged normals for coincident soup vertices (weld key =
+ *  position rounded to 1e-6 m). A degenerate average (hard-edge vertex
+ *  whose neighbours cancel) falls back to its own face normal. */
+export function weldNormals(
+  positions: Float32Array | number[],
+  normals: Float32Array | number[],
+): Float32Array {
+  const count = positions.length / 3;
+  const sums = new Map<string, [number, number, number]>();
+  const keyOf = (v: number): string => {
+    const x = Math.round(positions[v * 3] * 1e6);
+    const y = Math.round(positions[v * 3 + 1] * 1e6);
+    const z = Math.round(positions[v * 3 + 2] * 1e6);
+    return `${x},${y},${z}`;
+  };
+  for (let v = 0; v < count; v++) {
+    const k = keyOf(v);
+    const acc = sums.get(k);
+    if (acc) {
+      acc[0] += normals[v * 3];
+      acc[1] += normals[v * 3 + 1];
+      acc[2] += normals[v * 3 + 2];
+    } else {
+      sums.set(k, [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]]);
+    }
+  }
+  const out = new Float32Array(positions.length);
+  for (let v = 0; v < count; v++) {
+    const acc = sums.get(keyOf(v))!;
+    const len = Math.hypot(acc[0], acc[1], acc[2]);
+    if (len > 1e-9) {
+      out[v * 3] = acc[0] / len;
+      out[v * 3 + 1] = acc[1] / len;
+      out[v * 3 + 2] = acc[2] / len;
+    } else {
+      out[v * 3] = normals[v * 3];
+      out[v * 3 + 1] = normals[v * 3 + 1];
+      out[v * 3 + 2] = normals[v * 3 + 2];
+    }
   }
   return out;
 }

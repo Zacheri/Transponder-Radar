@@ -19,7 +19,11 @@ export interface AirframePlan {
 }
 
 const DEG = Math.PI / 180;
-const FUSELAGE_SIDES = 8;
+// 24 sides: at 8 the fuselage tube bands into a visible 8-band ladder once a
+// facet strip is a couple of screen px (200% icon scale at z7+ — the
+// 2026-12-17 lattice report). 24 keeps the facet shade steps under the
+// pixel grid at every map zoom; the wasm kernel mirrors this constant.
+const FUSELAGE_SIDES = 24;
 const NOSE_T = 0.22;
 const TAIL_T = 0.72;
 

@@ -51,7 +51,7 @@ const STRIDE: usize = 28;
 
 // Constants shared with shared/airframes-gen.ts — keep in sync.
 const DEG: f64 = PI / 180.0;
-const FUSELAGE_SIDES: usize = 8;
+const FUSELAGE_SIDES: usize = 24;
 const NOSE_T: f64 = 0.22;
 const TAIL_T: f64 = 0.72;
 const ROTODOME_Y: f64 = -0.32;

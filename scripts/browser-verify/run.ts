@@ -3,6 +3,7 @@ import { ensureDevServer, launchBrowser, openAppPage, openScratchPage } from "./
 import * as air3d from "./cases/air3d";
 import * as airframesRepro from "./cases/airframes-repro";
 import * as app from "./cases/app";
+import * as artifacts from "./cases/artifacts";
 import * as orient from "./cases/orient";
 import * as projection from "./cases/projection";
 import * as satellite from "./cases/satellite";
@@ -38,6 +39,7 @@ type VerifyCase = {
 const CASES: VerifyCase[] = [
   air3d as VerifyCase,
   airframesRepro as VerifyCase,
+  { ...artifacts, timeoutMs: 300_000 } as VerifyCase,
   app as VerifyCase,
   orient as VerifyCase,
   sizeorder as VerifyCase,

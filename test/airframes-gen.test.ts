@@ -97,7 +97,13 @@ describe("buildAirframe invariants (every template and table entry)", () => {
         expect(mesh.normals.length).toBe(mesh.positions.length);
         const triCount = mesh.indices.length / 3;
         expect(triCount).toBeGreaterThanOrEqual(150);
-        expect(triCount).toBeLessThanOrEqual(400);
+        // Budget guard, not a design limit: the 24-facet fuselage tube (the
+        // 8-facet tube banded into a visible ladder at 200% icons — the
+        // 2026-12-17 lattice report) puts the heaviest type at 556 tris
+        // (E3TF/E8 rotodome four-ents). Still a few thousand tris across the
+        // whole instanced set; the cap only catches accidental geometry
+        // blowups.
+        expect(triCount).toBeLessThanOrEqual(600);
         let maxIndex = 0;
         for (const idx of mesh.indices) maxIndex = Math.max(maxIndex, idx);
         expect(maxIndex).toBe(mesh.positions.length / 3 - 1);

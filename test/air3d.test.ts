@@ -22,6 +22,7 @@ import {
   meshInstanceRow,
   meshKeyFor,
   meshStaticData,
+  weldNormals,
   projectCraftToScreen,
   worldMetersPerPx,
   type Air3dCraft,
@@ -1791,7 +1792,7 @@ describe("mesh LOD + helpers (pure)", () => {
     const geom = meshGeometry("B738")!;
     const out = meshStaticData(geom);
     const p = geom.positions;
-    const n = geom.normals;
+    const n = weldNormals(p, geom.normals);
     expect(out.length).toBe(p.length * 2);
     let maxHalf = 0;
     for (let i = 0; i < p.length; i++) maxHalf = Math.max(maxHalf, Math.abs(p[i]));
@@ -1802,6 +1803,57 @@ describe("mesh LOD + helpers (pure)", () => {
         expect(out[o + c]).toBeCloseTo(p[v + c] * s, 6);
         expect(out[o + 3 + c]).toBeCloseTo(n[v + c], 6);
       }
+    }
+  });
+
+  // Lattice-band fix pin: the generator emits flat per-face normals (wasm
+  // parity compares them bit-exact), so smoothing lives in the renderer:
+  // coincident soup vertices share one averaged normal, which turns the
+  // 8-facet fuselage tube into a continuous gradient at magnification.
+  it("weldNormals averages coincident vertices and leaves isolated ones alone", () => {
+    const positions = Float32Array.from([0, 0, 0, 1, 0, 0, 0, 0, 0, 5, 5, 5]);
+    const normals = Float32Array.from([0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const out = weldNormals(positions, normals);
+    // the two (0,0,0) vertices: (0,1,0)+(1,0,0) = (1,1,0) normalized
+    const len = Math.hypot(1, 1, 0);
+    expect(out[0]).toBeCloseTo(1 / len, 6);
+    expect(out[1]).toBeCloseTo(1 / len, 6);
+    expect(out[2]).toBeCloseTo(0, 6);
+    expect(out[6]).toBeCloseTo(1 / len, 6);
+    expect(out[7]).toBeCloseTo(1 / len, 6);
+    expect(out[8]).toBeCloseTo(0, 6);
+    // isolated vertices keep their own normal
+    expect(out[3]).toBeCloseTo(1, 6);
+    expect(out[9]).toBeCloseTo(0, 6);
+    expect(out[10]).toBeCloseTo(0, 6);
+    expect(out[11]).toBeCloseTo(1, 6);
+  });
+
+  it("weldNormals falls back to the face normal when neighbours cancel", () => {
+    const positions = Float32Array.from([0, 0, 0, 0, 0, 0]);
+    const normals = Float32Array.from([0, 1, 0, 0, -1, 0]);
+    const out = weldNormals(positions, normals);
+    expect(out[0]).toBeCloseTo(0, 6);
+    expect(out[1]).toBeCloseTo(1, 6);
+    expect(out[2]).toBeCloseTo(0, 6);
+    expect(out[3]).toBeCloseTo(0, 6);
+    expect(out[4]).toBeCloseTo(-1, 6);
+    expect(out[5]).toBeCloseTo(0, 6);
+  });
+
+  it("welding changes B738 tube normals but not positions (parity untouched)", () => {
+    const geom = meshGeometry("B738")!;
+    const welded = weldNormals(geom.positions, geom.normals);
+    expect(welded.length).toBe(geom.normals.length);
+    let changed = 0;
+    for (let i = 0; i < welded.length; i++) {
+      if (Math.abs(welded[i] - geom.normals[i]) > 1e-6) changed++;
+    }
+    expect(changed).toBeGreaterThan(0); // the soup really shares vertices
+    for (let v = 0; v < welded.length; v += 3) {
+      const l = Math.hypot(welded[v], welded[v + 1], welded[v + 2]);
+      expect(l).toBeGreaterThan(0.999);
+      expect(l).toBeLessThan(1.001);
     }
   });
 });
