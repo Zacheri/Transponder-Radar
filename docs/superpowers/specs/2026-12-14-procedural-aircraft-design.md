@@ -279,3 +279,19 @@ rate). MapLibre's camera has no roll — the wave-26 design starts there.
   (inclusive-to-mesh). Disjoint and total either way — every craft draws
   exactly one art form per frame, no boundary vanish or double-draw; only
   the exact-12 px case picks mesh where the letter said quad.
+
+## User-requested additions (2026-12-18, post-eyeball; for the next wave)
+
+Quoted by the user during the wave-25 eyeball rounds; not in wave-25 scope:
+
+1. **Labels-only mode**: an option in quick settings AND the settings modal
+   to hide aircraft icons and show only labels.
+2. **Settings modal closes on section drawing**: clicking to add an ADS-B or
+   AIS section from the Sections tab must close the settings modal (drawing
+   needs the map visible).
+3. **World-locked icon size option**: an option in quick + normal settings
+   for a fixed-in-3D icon size that changes with zoom, versus the current
+   default where icons stay the same screen size regardless of zoom.
+4. **Icon-size range to 500%**: expand the icon-size scaler from 50-200% to
+   500%, affecting BOTH icon means (the flat icon-size curve and the 3D mesh
+   world span / raster LOD sizing).
