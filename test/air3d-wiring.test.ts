@@ -904,7 +904,7 @@ describe("labels-only mode gate", () => {
     expect(m.sublabelFilter.value).toBe(KIND_FILTER);
   });
 
-  it("turning labels-only back on re-adds with the air subset hidden again", () => {
+  it("turning labels-only off re-adds the layer with the air subset hidden", () => {
     const { m, wiring, made } = setup({ labelsOnly: true });
     wiring.apply(true);
     expect(made.length).toBe(0);

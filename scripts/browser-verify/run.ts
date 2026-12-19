@@ -40,7 +40,9 @@ const CASES: VerifyCase[] = [
   air3d as VerifyCase,
   airframesRepro as VerifyCase,
   { ...artifacts, timeoutMs: 300_000 } as VerifyCase,
-  app as VerifyCase,
+  // Wave 25b: the app case grew a storage-seeded reload + label-drawing poll;
+  // the 90 s default went tight on a cold feed.
+  { ...app, timeoutMs: 180_000 } as VerifyCase,
   orient as VerifyCase,
   sizeorder as VerifyCase,
   satellite as VerifyCase,

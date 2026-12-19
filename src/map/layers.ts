@@ -24,8 +24,9 @@ export const WORLD_ICON_ANCHOR_MULT = 31 / 30;
  *  only allows ["zoom"] inside a TOP-LEVEL interpolate, so the [1, 512] px
  *  device band (measured on the 48 px reference raster, i.e. a factor of
  *  1/48…512/48) is baked in as constant-output plateau stops at the ends,
- *  with one doubling stop per octave between them — maplibre's exponential
- *  interpolation is geometric only across exactly 1-octave stop spans. */
+ *  with one doubling stop per octave between them — exponential
+ *  interpolation is exact for any stop span whose value ratio equals
+ *  2^(zoom-span), which is what those stops guarantee. */
 export function iconSizeExpr(scale: number, mode: "screen" | "world" = "screen"): unknown[] {
   const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
   if (mode === "world") {

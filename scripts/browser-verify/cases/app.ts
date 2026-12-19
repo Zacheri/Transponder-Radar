@@ -174,6 +174,30 @@ async function renderedCraft(page: Page): Promise<{ total: number; byKind: Recor
   });
 }
 
+/** Rendered-feature count on one layer (0 when it draws nothing). */
+async function renderedOn(page: Page, layerId: string): Promise<number> {
+  return page.evaluate((id: string) => {
+    const map = (globalThis as {
+      __radarMap?: { queryRenderedFeatures: (o?: { layers?: string[] }) => unknown[] };
+    }).__radarMap;
+    if (!map) throw new Error("__radarMap missing (dev hook)");
+    return map.queryRenderedFeatures({ layers: [id] }).length;
+  }, layerId);
+}
+
+/** Craft currently on the craft source (viewport-tile features — reads
+ *  live traffic regardless of any layer's visibility or filter). */
+async function sourceCraft(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const m = (globalThis as Record<string, any>).__radarMap;
+    try {
+      return m.querySourceFeatures("craft").length;
+    } catch {
+      return 0;
+    }
+  });
+}
+
 // Sample repeatedly and keep the LAST sample: pack-icon registration and
 // source re-renders churn for a few seconds after boot, and a single early
 // sample can read pre-filter tiles.
@@ -495,6 +519,93 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     detail: airLive
       ? `${meshOn2.airSource} source air, projected=${meshOn2.projected}`
       : `SKIP — ${meshOn2.airSource} source air craft (no live feed)`,
+  });
+
+  // --- Wave 25b: labels-only boot posture ---------------------------------
+  // radar.labelsOnly=1 rides a reload (the satelliteapp pattern): boot then
+  // runs applyLabelsOnly from setupStyleLayers (craft-icons → visibility
+  // none, the two text layers untouched) and the wiring gate keeps air-3d
+  // OUT even with the mesh hatch default-ON on the globe. Mechanism checks
+  // are traffic-independent; the drawing proof needs zoom ≥ 8 (label
+  // minzooms; boot zoom is 1.5) and a live feed — skipped without one.
+  await page.evaluate(() => {
+    localStorage.setItem("radar.labelsOnly", "1");
+    localStorage.setItem("radar.projection", "globe");
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  let relaunched = false;
+  try {
+    await page.waitForFunction(
+      () => {
+        const m = (globalThis as { __radarMap?: { getLayer: (id: string) => unknown } }).__radarMap;
+        return Boolean(m && m.getLayer("craft-icons"));
+      },
+      null,
+      { timeout: 30_000 },
+    );
+    relaunched = true;
+  } catch {
+    /* reported by the checks below (null reads fail them) */
+  }
+  const lo = relaunched
+    ? await page.evaluate(() => {
+        // No named functions inside: tsx's __name keepNames wrapper is
+        // undefined in page scope (the kindsOf rule above). An unset
+        // visibility reads "visible".
+        const m = (globalThis as Record<string, any>).__radarMap;
+        return {
+          stored: localStorage.getItem("radar.labelsOnly"),
+          icons: m.getLayer("craft-icons") ? (m.getLayoutProperty("craft-icons", "visibility") ?? "visible") : null,
+          labels: m.getLayer("craft-labels") ? (m.getLayoutProperty("craft-labels", "visibility") ?? "visible") : null,
+          sub: m.getLayer("craft-sublabels") ? (m.getLayoutProperty("craft-sublabels", "visibility") ?? "visible") : null,
+          has3d: Boolean(m.getLayer("air-3d")),
+        };
+      })
+    : null;
+  checks.push({
+    name: "labels-only boot hides craft-icons (visibility none)",
+    pass: lo !== null && lo.icons === "none",
+    detail: JSON.stringify(lo),
+  });
+  checks.push({
+    name: "labels-only boot keeps both text layers visible",
+    pass: lo !== null && lo.labels === "visible" && lo.sub === "visible",
+    detail: JSON.stringify(lo),
+  });
+  checks.push({
+    name: "labels-only boot leaves air-3d out (mesh hatch ON, globe)",
+    pass: lo !== null && !lo.has3d,
+    detail: JSON.stringify(lo),
+  });
+  let labelsDrawn = 0;
+  let subsDrawn = 0;
+  let srcCraft = 0;
+  if (lo !== null) {
+    await page.evaluate(() => {
+      (globalThis as Record<string, any>).__radarMap.setZoom(9);
+    });
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(1000);
+      labelsDrawn = await renderedOn(page, "craft-labels");
+      if (labelsDrawn > 0) break;
+      srcCraft = await sourceCraft(page);
+      if (srcCraft === 0) continue; // socket snapshot may still be in flight
+      // Traffic is on screen and labels stay empty for a full second —
+      // give it one more sample before judging.
+      labelsDrawn = await renderedOn(page, "craft-labels");
+      if (labelsDrawn > 0) break;
+      srcCraft = await sourceCraft(page);
+      if (srcCraft > 0 && i >= 12) break;
+    }
+    if (labelsDrawn > 0) subsDrawn = await renderedOn(page, "craft-sublabels");
+  }
+  const feedLive = labelsDrawn > 0 || srcCraft > 0;
+  checks.push({
+    name: "labels-only boot still draws the text layers (live feed)",
+    pass: !feedLive || (labelsDrawn > 0 && subsDrawn > 0),
+    detail: feedLive
+      ? `labels=${labelsDrawn} sublabels=${subsDrawn} sourceCraft=${srcCraft} at z9`
+      : "SKIP — no live feed to label (0 source craft after 20 s)",
   });
   return { checks };
 }

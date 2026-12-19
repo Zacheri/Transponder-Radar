@@ -683,10 +683,18 @@ raster quads (with the hatch off AND altitude off the layer leaves the
 map and the native flat icons return). Surface placement forces
 pitch/roll to zero (top-down); altitude placement rides the full
 smoothed attitude; altitude wins the placement when both are on.
-`radar.iconScale` (50–200 %, Map tab "Icon size" slider + quick settings;
+`radar.iconScale` (50–500 %, Map tab "Icon size" slider + quick settings;
 corrupt → 100, `src/data/airframe-cfg.ts`) scales the flat `craft-icons`
 `icon-size` expression, the mesh world span, the LOD size decision and
-the pick radius. While the layer is live — layer presence decides, either
+the pick radius. `radar.iconSizeMode` ("World-locked icons" on both
+surfaces) swaps both means for constant world sizes: the flat curve
+becomes `iconSizeExpr`'s base-2 doubling form (z8 anchor, [1, 512] device
+px band; `WORLD_ICON_ANCHOR_ZOOM/MULT` in `layers.ts`), and the mesh bake
+pins one meters size at that anchor, skipping the camera screen-size
+normalization whose whole job IS screen-constancy; the LOD decision and
+pick radius stay screen-mode. With `radar.labelsOnly` on, the wiring gate
+(`want` additionally requires !labelsOnly) keeps this layer OUT of the
+style in either placement — icons hidden, labels kept. While the layer is live — layer presence decides, either
 placement — the flat air subset hides via
 `["!=",["get","domain"],"air"]` composed on top of the kind filter on
 **all three craft layers** — `craft-icons`, `craft-labels`,
@@ -941,8 +949,9 @@ the Rust-WASM kernel pilot lives in `rust/` +
   23,623 → 1,261 source features), the Motion
   checkbox flips
   the flag + persists + rebuilds immediately; 3D altitude view (wave 15) +
-  wave-25 mesh hatch + icon scale — restores `radar.air3d`/`radar.air3dExag`/
-  `radar.airMesh3d`/`radar.iconScale` at boot, re-runs `applyAir3d`
+  wave-25 mesh hatch + icon scale + wave-25b labels-only/size-mode — restores
+  `radar.air3d`/`radar.air3dExag`/`radar.airMesh3d`/`radar.iconScale`/
+  `radar.labelsOnly`/`radar.iconSizeMode` at boot, re-runs `applyAir3d`
   on every style build + `projectiontransition`, feeds the layer from both
   settled seams, routes click/hover through the 3D pick while live, the
   icon-size slider re-writes the `craft-icons` `icon-size` expression
@@ -987,9 +996,11 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `radar.motion` load/save ("1"/"0"; absent/corrupt/throw → on),
   `air3d-cfg.ts` = `radar.air3d` ("1"/"0", default off) + `radar.air3dExag`
   ("auto" | number clamped [1,20]; corrupt/throw → default),
-  `airframe-cfg.ts` = `radar.iconScale` (50–200, step 5; corrupt/out-of-range/
+  `airframe-cfg.ts` = `radar.iconScale` (50–500, step 5; corrupt/out-of-range/
   off-grid → 100) + `radar.airMesh3d` (only the literal "0" reads as off —
-  default ON),
+  default ON) + `radar.labelsOnly` (only the literal "1" is on — default
+  OFF) + `radar.iconSizeMode` (only the literal "world" reads as world —
+  default "screen"),
   `browser-tx.ts` = 5 s resource-timing harvest of external-origin WAN
   downloads (transferSize only, name+startTime dedupe) reported via
   `traffic.report`), `ui/` (panel (FAA info
@@ -1031,10 +1042,15 @@ the Rust-WASM kernel pilot lives in `rust/` +
   the Sections tab has the "AIS fill" home-tile park/clear control (posts
   `settings.update {homeRegion}`); the Map tab holds the "Map display"
   group, the "Smooth motion" checkbox (→ `opts.setMotion`), the wave-25
-  "Icon size" slider (50–200 %, → `opts.setIconScale`), the wave 15
+  "Icon size" slider (50–500 %, → `opts.setIconScale`), the wave 15
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
-  `opts.setAir3d`/`setAir3dExag`) and the wave-25 "Aircraft 3D models"
-  hatch (default on → `opts.setAirMesh3d`) — all the 3D rows disabled with
+  `opts.setAir3d`/`setAir3dExag`), the wave-25 "Aircraft 3D models"
+  hatch (default on → `opts.setAirMesh3d`), and the wave-25b "Labels
+  only" checkbox (→ `opts.setLabelsOnly` — `applyLabelsOnly` hides
+  `craft-icons` via visibility, the text layers keep drawing, re-applied
+  after every style build) and "World-locked icons" checkbox (→
+  `opts.setIconSizeMode` — also forwards `setIconSizeMode` to the 3D
+  layer) — all the 3D rows disabled with
   the hint on mercator,
   the exaggeration pair also while 3D is off); the Data tab owns storage/
   RAM caps, pins and the usage lines, plus the API keys group (masked
@@ -1052,7 +1068,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   0/1/2 — the latter three disabled while auto is off), and the Sections
   tab's "Map sections" group
   arms rectangle drawing per kind (+ ADS-B area / + AIS area,
-  `aria-pressed`) and lists regions as chip+label+size rows — row click
+  `aria-pressed`; any press that leaves a kind armed — fresh arm or a
+  switch from another kind — closes the modal so the map is visible to
+  draw on, and only the re-press that disarms stays inside) and lists
+  regions as chip+label+size rows — row click
   removes, and ADS-B rows carry a chevron (never on AIS rows) revealing the
   per-section boost editor (enable, activation kinds, rate, `~X cr/day`
   via `creditsPerDay`, live `active/idle` badge, section rows also surface
@@ -1064,8 +1083,8 @@ the Rust-WASM kernel pilot lives in `rust/` +
   pointers and keyboards), closes on pointer-leave with a 300 ms grace /
   control re-click / outside click / Escape (focus returns); rows mirror the
   Settings Map tab (basemap, satellite date + Update imagery, blend, icon
-  size, the 3D rows incl. the models hatch, with mercator gating, smooth
-  motion), labels imported from settings.ts
+  size, the 3D rows incl. the models hatch, labels-only + world-lock, with
+  mercator gating, smooth motion), labels imported from settings.ts
   so they can't drift — in the 280px panel the satellite-date row stacks its
   label over the controls (`settings-date-row`, style.css panel-scoped; the
   shrinkable label used to ride squished beside the date input) — writes go

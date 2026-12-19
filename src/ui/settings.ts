@@ -1156,9 +1156,9 @@ export function createSettings(
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
       // Arming means drawing on the map behind the scrim, so the modal steps
-      // aside — but only when THIS press arms (armed was null); a disarming
-      // press keeps the drawer open.
-      const willArm = armed === null;
+      // aside on any press that leaves a kind armed — only the re-press that
+      // DISARMS keeps the modal open (the user stays to manage rows).
+      const willArm = armed !== kind;
       opts.onArmRegion(armed === kind ? null : kind);
       if (willArm) setOpen(false);
     });

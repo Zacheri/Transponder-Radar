@@ -1813,12 +1813,23 @@ describe("modal posture on arming a section", () => {
     expect(s.isOpen()).toBe(true);
   });
 
-  it("a press while a different kind is armed keeps the modal open", () => {
+  it("a press while a different kind is armed arms it and closes the modal (drawing needs the map)", () => {
     const s = setup();
     s.ui.setRegionArmed("ais");
     s.armAds.fire("click");
     expect(s.opts.onArmRegion).toHaveBeenCalledWith("adsb");
-    expect(s.isOpen()).toBe(true);
+    expect(s.isOpen()).toBe(false);
+  });
+
+  it("reopen then switch kinds closes the modal again", () => {
+    const s = setup();
+    s.armAds.fire("click"); // an ARM: the modal closes for drawing
+    expect(s.isOpen()).toBe(false);
+    s.ui.setRegionArmed("adsb"); // main's echo: adsb stays armed while closed
+    s.ui.open(); // reopen to switch kinds
+    s.armAis.fire("click");
+    expect(s.opts.onArmRegion).toHaveBeenLastCalledWith("ais");
+    expect(s.isOpen()).toBe(false);
   });
 });
 
