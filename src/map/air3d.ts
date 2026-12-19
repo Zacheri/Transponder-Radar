@@ -18,6 +18,7 @@
 //   settled setCraft seam (R2).
 
 import type { Air3dKernel } from "./air3d-kernel";
+import { WORLD_ICON_ANCHOR_MULT, WORLD_ICON_ANCHOR_ZOOM } from "./layers.js";
 import { airframeFor } from "../../shared/airframes.js";
 import { buildAirframe, type AirframeMesh } from "../../shared/airframes-gen.js";
 import { airframeKeyFromIcon } from "../../shared/craft.js";
@@ -992,9 +993,13 @@ export type Air3dLayer = {
    *  on the surface placement (never meshes). Default false — the wiring
    *  enables it from radar.airMesh3d. */
   setMeshes(on: boolean): void;
-  /** UI icon-size percent (radar.iconScale, 50–200): multiplies the mesh
+  /** UI icon-size percent (radar.iconScale, 50–500): multiplies the mesh
    *  world span, the LOD size decision and the pick radius. */
   setIconScale(pct: number): void;
+  /** "world" locks the baked icons to a constant world size (grows with
+   *  zoom) instead of normalizing to the camera's screen size; the LOD
+   *  decision keeps riding the screen-px curve. Default "screen". */
+  setIconSizeMode(mode: "screen" | "world"): void;
   /** Pick radius in CSS px for hitTestAir3d (24 × iconScale/100) — the
    *  wiring picks with this so the hit target tracks the drawn size. */
   getPickRadiusPx(): number;
@@ -1205,6 +1210,7 @@ export function createAir3dLayer(deps: {
   let placement: Air3dPlacement = "altitude";
   let meshEnabled = false;
   let uiIconScale = 100;
+  let uiSizeMode: "screen" | "world" = "screen";
   let lastMeshCount = 0;
   let lastRasterCount = 0;
 
@@ -1699,7 +1705,15 @@ export function createAir3dLayer(deps: {
     // zoom because the perspective globe is not that span — icon size is NOT
     // exaggerated. The nominal span stays as the icon-size reference (it maps
     // the 2D craft-icons curve) and as the off-screen bake fallback.
-    const nominalMpp = worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom()) * (uiIconScale / 100);
+    // World-lock: one constant world size — the screen-mode meters at the
+    // anchor zoom — so baked vertices never change with zoom and the globe's
+    // own projection makes them double per zoom; the camera normalization
+    // (whose whole job is screen-constancy) is skipped. The LOD decision and
+    // pick radius below stay on the screen-px curve untouched.
+    const uiScaleFrac = uiIconScale / 100;
+    const nominalMpp = uiSizeMode === "world"
+      ? worldMetersPerPx(WORLD_ICON_ANCHOR_ZOOM) * WORLD_ICON_ANCHOR_MULT * uiScaleFrac
+      : worldMetersPerPx(deps.zoom()) * iconScaleAt(deps.zoom()) * uiScaleFrac;
     const pd = options.defaultProjectionData;
     const isGlobe = variant === "globe";
     const c2p = map?.transform?.clipSpaceToPixelsMatrix as ArrayLike<number> | undefined;
@@ -1714,7 +1728,7 @@ export function createAir3dLayer(deps: {
       probeCam = { mm: Array.from(pd.mainMatrix), c2p: Array.from(c2p), exag };
     }
     const cameraMppAt =
-      isGlobe && c2p
+      isGlobe && c2p && uiSizeMode === "screen"
         ? (c: Air3dCraft, base?: { x: number; y: number } | null): number | null => {
             if (base === null) {
               probeStats.culled++; // far side: the probe could only answer null → nominal
@@ -1970,6 +1984,12 @@ export function createAir3dLayer(deps: {
       if (!Number.isFinite(pct) || pct <= 0 || pct === uiIconScale) return;
       uiIconScale = pct;
       dataDirty = true; // span, LOD boundary and pick radius all move
+    },
+
+    setIconSizeMode(mode: "screen" | "world"): void {
+      if (mode === uiSizeMode) return;
+      uiSizeMode = mode;
+      dataDirty = true; // the whole bake switches meters reference
     },
 
     getPickRadiusPx(): number {

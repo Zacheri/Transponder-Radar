@@ -15,6 +15,9 @@ type Listener = (e?: unknown) => void;
 
 class FakeEl {
   value = "";
+  min = "";
+  max = "";
+  step = "";
   type = "";
   checked = false;
   disabled = false;
@@ -147,6 +150,7 @@ function setup(
   } = {},
   air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean; mesh?: boolean } = {},
   motionOn = true,
+  wave25b: { labelsOnly?: boolean; sizeMode?: "screen" | "world" } = {},
 ) {
   const root = new FakeEl("div");
   const opts: QuickSettingsOpts = {
@@ -157,6 +161,10 @@ function setup(
     motionOn,
     iconScaleInitial: 100,
     onIconScale: vi.fn(),
+    labelsOnlyOn: wave25b.labelsOnly ?? false,
+    onLabelsOnly: vi.fn(),
+    iconSizeMode: wave25b.sizeMode ?? "screen",
+    onIconSizeMode: vi.fn(),
     air3dOn: air3d.on ?? true,
     air3dExag: air3d.exag ?? "auto",
     airMesh3dOn: air3d.mesh ?? true,
@@ -230,6 +238,9 @@ function setup(
     airMesh3dCb: () => byAria("Aircraft 3D models", "input"),
     airMesh3dHint: () => must(byClass(panel, "settings-airmesh-hint"), "mesh hint"),
     motion: () => byAria("Smooth motion", "input"),
+    labelsCb: () => byAria("Labels only", "input"),
+    worldCb: () => byAria("World-locked icons", "input"),
+    iconScaleSlider: () => byAria("Icon size", "input"),
   };
 }
 
@@ -557,5 +568,48 @@ describe("quick settings Aircraft 3D models row (wave 25 hatch)", () => {
     expect(opts.onAirMesh3d).not.toHaveBeenCalled();
     ui.sync({ airMesh3d: true });
     expect(airMesh3dCb().checked).toBe(true);
+  });
+});
+
+describe("quick settings labels-only row (wave 25b)", () => {
+  it("seeds from boot and emits onLabelsOnly on change", () => {
+    const { opts, labelsCb } = setup({}, {}, true, { labelsOnly: true });
+    expect(labelsCb().checked).toBe(true);
+    labelsCb().checked = false;
+    labelsCb().fire("change");
+    expect(opts.onLabelsOnly).toHaveBeenCalledWith(false);
+  });
+
+  it("sync({labelsOnly}) updates the checkbox without emitting", () => {
+    const { ui, opts, labelsCb } = setup();
+    expect(labelsCb().checked).toBe(false);
+    ui.sync({ labelsOnly: true });
+    expect(labelsCb().checked).toBe(true);
+    expect(opts.onLabelsOnly).not.toHaveBeenCalled();
+  });
+});
+
+describe("quick settings world-lock row (wave 25b)", () => {
+  it("seeds from boot and emits onIconSizeMode on change", () => {
+    const { opts, worldCb } = setup({}, {}, true, { sizeMode: "world" });
+    expect(worldCb().checked).toBe(true);
+    worldCb().checked = false;
+    worldCb().fire("change");
+    expect(opts.onIconSizeMode).toHaveBeenCalledWith("screen");
+  });
+
+  it("sync({iconSizeMode}) updates the checkbox without emitting", () => {
+    const { ui, opts, worldCb } = setup();
+    expect(worldCb().checked).toBe(false);
+    ui.sync({ iconSizeMode: "world" });
+    expect(worldCb().checked).toBe(true);
+    expect(opts.onIconSizeMode).not.toHaveBeenCalled();
+  });
+
+  it("the icon-size slider carries min 50 / max 500 / step 5", () => {
+    const { iconScaleSlider } = setup();
+    expect(iconScaleSlider().min).toBe("50");
+    expect(iconScaleSlider().max).toBe("500");
+    expect(iconScaleSlider().step).toBe("5");
   });
 });

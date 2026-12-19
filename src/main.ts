@@ -64,8 +64,15 @@ import { createSatRecheck } from "./data/sat-recheck.js";
 import { createAir3dLayer, type Air3dTrailPoint } from "./map/air3d.js";
 import { createAir3dWiring } from "./map/air3d-wiring.js";
 import { loadAir3dEnabled, loadAir3dExag, saveAir3dEnabled, saveAir3dExag } from "./data/air3d-cfg.js";
-import { loadAirMesh3d, saveAirMesh3d } from "./data/airframe-cfg.js";
-import { loadIconScale, sanitizeIconScale, saveIconScale } from "./data/airframe-cfg.js";
+import { loadAirMesh3d, loadLabelsOnly, saveAirMesh3d, saveLabelsOnly } from "./data/airframe-cfg.js";
+import {
+  loadIconScale,
+  loadIconSizeMode,
+  sanitizeIconScale,
+  saveIconScale,
+  saveIconSizeMode,
+  type IconSizeMode,
+} from "./data/airframe-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -161,6 +168,7 @@ let stopMotion: (() => void) | null = null;
 // flat craft-icons layer is built with it (style build below) and live
 // changes ride setLayoutProperty.
 let iconScale = loadIconScale(localStorage);
+let iconSizeMode: IconSizeMode = loadIconSizeMode(localStorage);
 // 3D altitude view (wave 15): boot-restored like radar.motion (default off),
 // exaggeration "auto" or a manual 1–20. Main owns persistence and the apply
 // glue (air3d-wiring); the Display rows only edit. Globe-only (R3): on
@@ -172,6 +180,9 @@ let air3dExag: "auto" | number = loadAir3dExag(localStorage);
 // altitude view off; OFF forces the raster-quad path (and with altitude
 // also off, the native flat icons). Boot-restored; the wiring owns runtime.
 let airMesh3dOn = loadAirMesh3d(localStorage);
+// Labels-only (radar.labelsOnly): craft icons hidden, text labels kept, and
+// both 3D air modes stay out.
+let labelsOnlyOn = loadLabelsOnly(localStorage);
 // Map sections (spec 2026-11-26 §B): main owns the persisted list and the
 // live draw drawer; the settings drawer renders rows and forwards arm/remove
 // clicks. Armed state lives here — the drawer can also end from Escape, blur
@@ -296,9 +307,17 @@ const changeIconScale = (v: number): void => {
   saveIconScale(iconScale, localStorage);
   // The layer may be mid-rebuild (style event); setupStyleLayers re-applies
   // the current state when it lands, so a skip here is never a lost change.
-  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(iconScale));
+  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(iconScale, iconSizeMode));
   air3d.setIconScale(iconScale); // air-3d span + LOD + pick radius (wave 25)
   mirrorMapRows({ iconScale });
+};
+const changeIconSizeMode = (mode: IconSizeMode): void => {
+  iconSizeMode = mode;
+  saveIconSizeMode(mode, localStorage);
+  if (map.getLayer("craft-icons")) map.setLayoutProperty("craft-icons", "icon-size", iconSizeExpr(iconScale, iconSizeMode));
+  air3d.setIconSizeMode(mode);
+  map.triggerRepaint(); // the 3D bake switches meters reference
+  mirrorMapRows({ iconSizeMode: mode });
 };
 const changeAir3d = (on: boolean): void => {
   saveAir3dEnabled(on, localStorage);
@@ -311,6 +330,14 @@ const changeAirMesh3d = (on: boolean): void => {
   air3d.setMeshEnabled(on);
   map.triggerRepaint();
   mirrorMapRows({ airMesh3d: on });
+};
+const changeLabelsOnly = (on: boolean): void => {
+  labelsOnlyOn = on;
+  saveLabelsOnly(on, localStorage);
+  applyLabelsOnly();
+  air3d.setLabelsOnly(on);
+  map.triggerRepaint();
+  mirrorMapRows({ labelsOnly: on });
 };
 const changeAir3dExag = (v: "auto" | number): void => {
   // The live layer reads this through its getter closure — no re-apply.
@@ -375,12 +402,16 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   setMotion: changeMotion,
   iconScaleInitial: iconScale,
   setIconScale: changeIconScale,
+  iconSizeMode,
+  setIconSizeMode: changeIconSizeMode,
   air3dOn,
   setAir3d: changeAir3d,
   air3dExag,
   setAir3dExag: changeAir3dExag,
   airMesh3dOn,
   setAirMesh3d: changeAirMesh3d,
+  labelsOnlyOn,
+  setLabelsOnly: changeLabelsOnly,
   globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
   removeRegion: (id) => {
@@ -441,6 +472,8 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   motionOn,
   iconScaleInitial: iconScale,
   onIconScale: changeIconScale,
+  iconSizeMode,
+  onIconSizeMode: changeIconSizeMode,
   air3dOn,
   air3dExag,
   airMesh3dOn,
@@ -456,6 +489,8 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   onAir3d: changeAir3d,
   onAir3dExag: changeAir3dExag,
   onAirMesh3d: changeAirMesh3d,
+  labelsOnlyOn,
+  onLabelsOnly: changeLabelsOnly,
 });
 
 // Single writer of the hint: settings renders it, the mirror feeds
@@ -519,6 +554,8 @@ const air3d = createAir3dWiring({
   // setMeshEnabled/setIconScale (changeAirMesh3d/changeIconScale).
   meshEnabledInitial: () => airMesh3dOn,
   iconScaleInitial: () => iconScale,
+  iconSizeModeInitial: () => iconSizeMode,
+  labelsOnlyInitial: () => labelsOnlyOn,
   // Seed policy at layer creation (final review I-1): the live store must
   // never paint under the REPLAY badge, so a rewound enable seeds from the
   // last replay frame instead of a live refresh.
@@ -573,6 +610,14 @@ function applyAir3d(on: boolean): void {
   air3d.apply(on);
 }
 applyAir3d(air3dOn); // boot restore — deferred until craft-icons exists
+// Labels-only (radar.labelsOnly): the flat air+sea icons hide with the
+// craft-icons layer, the two text layers keep drawing. A style rebuild
+// re-creates the layers at default visibility — setupStyleLayers re-applies,
+// so a mid-build skip here is never a lost change.
+function applyLabelsOnly(): void {
+  if (!map.getLayer("craft-icons")) return;
+  map.setLayoutProperty("craft-icons", "visibility", labelsOnlyOn ? "none" : "visible");
+}
 // Playback engine, created at module scope after the timeline; the rewind
 // gates read it as null until then.
 let engine: PlaybackApi | null = null;
@@ -1090,7 +1135,8 @@ document.addEventListener("visibilitychange", () => {
 // socket connects so no style event can race past it.
 function setupStyleLayers(): void {
   addCraftSource(map);
-  addCraftLayers(map, buildIconFilter(visible), iconScale);
+  addCraftLayers(map, buildIconFilter(visible), iconScale, iconSizeMode);
+  applyLabelsOnly(); // style rebuild re-created the layers at default visibility
   addTrackLayers(map);
   addHotzoneLayer(map);
   addAisTileLayers(map); // after hotzone: lands above it, below craft-icons

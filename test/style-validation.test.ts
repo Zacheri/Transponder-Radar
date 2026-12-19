@@ -76,6 +76,16 @@ describe("full style validation (filter variants)", () => {
     };
     expect(validateStyleMin(style as any)).toEqual([]);
   });
+
+  it("world-mode icon-size validates (min/max// arithmetic on an exponential interpolate)", () => {
+    const carto = cartoStyle() as any;
+    const style = {
+      ...carto,
+      sources: { ...carto.sources, [CRAFT_SOURCE_ID]: craftSource },
+      layers: withBounds(craftLayerDefs(buildIconFilter(ALL_KINDS), 500, "world")),
+    };
+    expect(validateStyleMin(style as any)).toEqual([]);
+  });
 });
 
 describe("full style validation (globe projection)", () => {

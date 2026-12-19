@@ -25,6 +25,10 @@ import {
   DATE_LABEL_TODAY_HINT,
   ICON_SCALE_LABEL,
   AIR_MESH3D_LABEL,
+  LABELS_ONLY_LABEL,
+  LABELS_ONLY_HINT,
+  WORLD_LOCK_LABEL,
+  WORLD_LOCK_HINT,
 } from "./settings.js";
 
 // Quick settings menu: a compact dropdown of the Settings Map-tab
@@ -44,6 +48,8 @@ export interface QuickSettingsPatch {
   airMesh3d?: boolean;
   motion?: boolean;
   iconScale?: number;
+  labelsOnly?: boolean;
+  iconSizeMode?: "screen" | "world";
   globe?: boolean;
 }
 
@@ -63,8 +69,12 @@ export interface QuickSettingsOpts {
   satelliteDateHint?: SatelliteDateHint;
   blendInitial: number; // 0–100
   motionOn: boolean;
-  iconScaleInitial: number; // 50–200
+  iconScaleInitial: number; // 50–500
   onIconScale: (v: number) => void;
+  labelsOnlyOn: boolean;
+  onLabelsOnly: (on: boolean) => void;
+  iconSizeMode: "screen" | "world";
+  onIconSizeMode: (mode: "screen" | "world") => void;
   air3dOn: boolean;
   air3dExag: "auto" | number;
   airMesh3dOn: boolean;
@@ -500,7 +510,41 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
 
-  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow, motionRow, iconScaleRow);
+  // -- Labels only (mirrors the settings Display row): hides the craft
+  // icons (flat and 3D), keeps their text labels; both 3D modes stay out.
+  const labelsRow = document.createElement("div");
+  labelsRow.className = "settings-row";
+  const labelsLabel = document.createElement("label");
+  const labelsCb = document.createElement("input");
+  labelsCb.type = "checkbox";
+  labelsCb.checked = opts.labelsOnlyOn;
+  labelsCb.setAttribute("aria-label", LABELS_ONLY_LABEL);
+  const labelsText = document.createElement("span");
+  labelsText.textContent = LABELS_ONLY_LABEL;
+  labelsLabel.append(labelsCb, labelsText);
+  labelsLabel.title = LABELS_ONLY_HINT;
+  labelsRow.append(labelsLabel);
+  labelsCb.addEventListener("change", () => opts.onLabelsOnly(labelsCb.checked));
+
+  // -- World-locked icons (mirrors the settings Display row): constant world
+  // size on the flat layer and the 3D bake.
+  const worldRow = document.createElement("div");
+  worldRow.className = "settings-row";
+  const worldLabel = document.createElement("label");
+  const worldCb = document.createElement("input");
+  worldCb.type = "checkbox";
+  worldCb.checked = opts.iconSizeMode === "world";
+  worldCb.setAttribute("aria-label", WORLD_LOCK_LABEL);
+  const worldText = document.createElement("span");
+  worldText.textContent = WORLD_LOCK_LABEL;
+  worldLabel.append(worldCb, worldText);
+  worldLabel.title = WORLD_LOCK_HINT;
+  worldRow.append(worldLabel);
+  worldCb.addEventListener("change", () =>
+    opts.onIconSizeMode(worldCb.checked ? "world" : "screen"),
+  );
+
+  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow, motionRow, iconScaleRow, labelsRow, worldRow);
 
   // Mirror main-owned state into the rows without emitting: the change
   // already ran through main's setters, so this is display-only posture.
@@ -537,6 +581,8 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;
     }
+    if (patch.labelsOnly !== undefined) labelsCb.checked = patch.labelsOnly;
+    if (patch.iconSizeMode !== undefined) worldCb.checked = patch.iconSizeMode === "world";
     if (patch.globe !== undefined) globeOn = patch.globe;
     syncAir3dRows();
   }

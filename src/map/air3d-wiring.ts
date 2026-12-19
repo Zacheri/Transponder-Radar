@@ -69,8 +69,13 @@ export type Air3dWiring = {
    * globe (with altitude also off, the layer goes away entirely and the
    * native flat icons return). Persists nothing; the host stores the wish. */
   setMeshEnabled(on: boolean): void;
-  /** radar.iconScale (50–200): forwarded live for span + pick radius. */
+  /** radar.iconScale (50–500): forwarded live for span + pick radius. */
   setIconScale(pct: number): void;
+  /** radar.iconSizeMode: forwarded live for the bake's meters reference. */
+  setIconSizeMode(mode: "screen" | "world"): void;
+  /** Labels-only mode (radar.labelsOnly): while on, the layer stays out no
+   *  matter what the mode wishes say; turning it off re-syncs. */
+  setLabelsOnly(on: boolean): void;
   /** Re-reconcile after a projection change or a style rebuild. */
   sync(): void;
   /** Push the freshly built feature collection (both settled seams). */
@@ -100,6 +105,12 @@ export function createAir3dWiring(deps: {
   meshEnabledInitial?: () => boolean;
   /** Boot value of radar.iconScale. */
   iconScaleInitial?: () => number;
+  /** Boot value of radar.labelsOnly: labels-only is the air craft display
+   *  with the icons hidden, so the 3D layer stays out while it is on
+   *  (runtime flips ride setLabelsOnly). */
+  labelsOnlyInitial?: () => boolean;
+  /** Boot value of radar.iconSizeMode (runtime flips ride setIconSizeMode). */
+  iconSizeModeInitial?: () => "screen" | "world";
   /** The host builds the engine layer, handing it the self-disable handler
    * (R5): a throwing render lands in `selfDisabled` below. */
   createLayer: (onSelfDisable: () => void) => Air3dLayer;
@@ -124,6 +135,8 @@ export function createAir3dWiring(deps: {
   let enabled = false; // the wave-15 3D altitude wish
   let meshEnabled = deps.meshEnabledInitial ? deps.meshEnabledInitial() : false;
   let iconScale = deps.iconScaleInitial ? deps.iconScaleInitial() : 100;
+  let labelsOnly = deps.labelsOnlyInitial ? deps.labelsOnlyInitial() : false;
+  let iconSizeMode: "screen" | "world" = deps.iconSizeModeInitial ? deps.iconSizeModeInitial() : "screen";
   let layer: Air3dLayer | null = null;
   // The base filters to restore on disable: captured per layer at enable,
   // kept fresh through kind-filter edits while live (setKindFilter). The
@@ -156,8 +169,11 @@ export function createAir3dWiring(deps: {
     }
     // Wave 25: on the globe the layer owns air whenever EITHER mode is on —
     // altitude (lifted) or the mesh hatch (surface). Flat never hosts it
-    // (R3); with both off the native flat icons render air.
-    const want = deps.isGlobe() && (enabled || meshEnabled) && map.getLayer(CRAFT_ICONS) != null;
+    // (R3); with both off the native flat icons render air. Labels-only (the
+    // user's own air display: labels, no icons) vetoes the layer regardless
+    // of what the mode wishes say.
+    const want =
+      !labelsOnly && deps.isGlobe() && (enabled || meshEnabled) && map.getLayer(CRAFT_ICONS) != null;
     if (want && layer === null) {
       // Capture each present layer's base; a layer not in the style keeps
       // whatever base setKindFilter recorded for it (boot-before-style).
@@ -168,6 +184,7 @@ export function createAir3dWiring(deps: {
       layer.setPlacement(placementFor());
       layer.setMeshes(meshEnabled);
       layer.setIconScale(iconScale);
+      layer.setIconSizeMode(iconSizeMode);
       map.addLayer(layer, CRAFT_ICONS);
       for (const id of FILTERED_LAYERS) {
         if (map.getLayer(id) != null) map.setFilter(id, composeAirHiddenFilter(baseFilters.get(id)));
@@ -253,6 +270,18 @@ export function createAir3dWiring(deps: {
       if (!Number.isFinite(pct) || pct <= 0 || pct === iconScale) return;
       iconScale = pct;
       if (layer !== null) layer.setIconScale(pct);
+    },
+
+    setIconSizeMode(mode: "screen" | "world"): void {
+      if (mode === iconSizeMode) return;
+      iconSizeMode = mode;
+      if (layer !== null) layer.setIconSizeMode(mode);
+    },
+
+    setLabelsOnly(on: boolean): void {
+      if (on === labelsOnly) return;
+      labelsOnly = on;
+      sync();
     },
 
     sync,

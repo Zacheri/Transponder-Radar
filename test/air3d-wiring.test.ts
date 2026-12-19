@@ -74,7 +74,12 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
   // Records the pick-seam call order: a fresh pick must sync before reading.
   const pickOrder: string[] = [];
   // Wave 25 state a test can read back: last-applied placement/meshes/scale.
-  const state = { placement: "altitude" as string, meshes: false, iconScale: 100 };
+  const state = {
+    placement: "altitude" as string,
+    meshes: false,
+    iconScale: 100,
+    iconSizeMode: "screen" as "screen" | "world",
+  };
   const layer = {
     id: AIR3D_LAYER_ID,
     onAdd: () => {},
@@ -91,6 +96,7 @@ function fakeLayer(projected: ReadonlyMap<string, ProjectedCraft> = new Map()) {
     setPlacement: vi.fn((p: string) => (state.placement = p)),
     setMeshes: vi.fn((on: boolean) => (state.meshes = on)),
     setIconScale: vi.fn((pct: number) => (state.iconScale = pct)),
+    setIconSizeMode: vi.fn((mode: "screen" | "world") => (state.iconSizeMode = mode)),
     getPickRadiusPx: vi.fn(() => 24 * (state.iconScale / 100)),
     meshStats: vi.fn(() => ({ types: 0, instances: 0, rasterCraft: 0 })),
     dispose: vi.fn(),
@@ -119,6 +125,8 @@ function setup(opts: {
   hasReplayFrame?: boolean;
   meshEnabledInitial?: boolean;
   iconScaleInitial?: number;
+  labelsOnly?: boolean;
+  sizeMode?: "screen" | "world";
 } = {}) {
   const m = opts.map ?? fakeWiringMap();
   const made: ReturnType<typeof fakeLayer>[] = [];
@@ -136,6 +144,8 @@ function setup(opts: {
     isGlobe,
     colorFor,
     meshEnabledInitial: () => opts.meshEnabledInitial ?? false,
+    labelsOnlyInitial: () => opts.labelsOnly ?? false,
+    iconSizeModeInitial: () => opts.sizeMode ?? "screen",
     ...(opts.iconScaleInitial === undefined ? {} : { iconScaleInitial: () => opts.iconScaleInitial! }),
     isRewound,
     hasReplayFrame,
@@ -862,5 +872,75 @@ describe("wave 25 review fix — self-disable rebuilds the survivor (C1)", () =>
     expect(wiring.active()).toBe(false);
     expect(made.length).toBe(1); // nothing left to rebuild into
     expect(m.currentFilter.value).toBe(KIND_FILTER);
+  });
+});
+
+describe("labels-only mode gate", () => {
+  it("an altitude enable while labels-only is on never adds the layer", () => {
+    const { m, wiring } = setup({ labelsOnly: true });
+    wiring.apply(true);
+    expect(wiring.active()).toBe(false);
+    expect(m.addLayer).not.toHaveBeenCalled();
+    expect(m.setFilter).not.toHaveBeenCalled();
+    expect(m.currentFilter.value).toBe(KIND_FILTER);
+  });
+
+  it("the mesh-only posture is gated too (both modes wished)", () => {
+    const { m, wiring } = setup({ meshEnabledInitial: true, labelsOnly: true });
+    wiring.sync();
+    expect(m.addLayer).not.toHaveBeenCalled();
+  });
+
+  it("turning labels-only on tears the live layer down and restores the bases (air labels survive)", () => {
+    const { m, wiring, made } = setup();
+    wiring.apply(true);
+    expect(made.length).toBe(1);
+    wiring.setLabelsOnly(true);
+    expect(wiring.active()).toBe(false);
+    expect(m.removeLayer).toHaveBeenCalledWith(AIR3D_LAYER_ID);
+    expect(made[0].layer.dispose).toHaveBeenCalledTimes(1);
+    expect(m.currentFilter.value).toBe(KIND_FILTER); // air subset visible again
+    expect(m.labelFilter.value).toBe(KIND_FILTER);
+    expect(m.sublabelFilter.value).toBe(KIND_FILTER);
+  });
+
+  it("turning labels-only back on re-adds with the air subset hidden again", () => {
+    const { m, wiring, made } = setup({ labelsOnly: true });
+    wiring.apply(true);
+    expect(made.length).toBe(0);
+    wiring.setLabelsOnly(false);
+    expect(made.length).toBe(1);
+    expect(m.currentFilter.value).toEqual(composeAirHiddenFilter(KIND_FILTER));
+    expect(wiring.active()).toBe(true);
+  });
+
+  it("a kind-filter edit while labels-only stays un-composed (no hidden air subset)", () => {
+    const { m, wiring } = setup({ labelsOnly: true });
+    wiring.apply(true);
+    const OTHER = ["all", ["in", ["get", "kind"], ["literal", ["military"]]]];
+    wiring.setKindFilter(OTHER);
+    expect(m.currentFilter.value).toBe(OTHER);
+    expect(m.labelFilter.value).toBe(OTHER);
+    expect(m.sublabelFilter.value).toBe(OTHER);
+  });
+
+  it("boot-on labels-only keeps a re-enable (style rebuild) silent", () => {
+    const map = fakeWiringMap({ withCraftIcons: false });
+    const { wiring, m } = setup({ map, labelsOnly: true });
+    wiring.apply(true);
+    map.layers.add("craft-icons");
+    map.currentFilter.value = KIND_FILTER;
+    wiring.sync(); // the post-style-build re-apply every style rebuild runs
+    expect(m.addLayer).not.toHaveBeenCalled();
+  });
+});
+
+describe("icon size mode forward", () => {
+  it("the boot value lands on the created layer; runtime flips forward live", () => {
+    const { wiring, made } = setup({ meshEnabledInitial: true, sizeMode: "world" });
+    wiring.sync();
+    expect(made[0].state.iconSizeMode).toBe("world"); // creation seed
+    wiring.setIconSizeMode("screen");
+    expect(made[0].state.iconSizeMode).toBe("screen");
   });
 });

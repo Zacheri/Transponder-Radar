@@ -15,6 +15,9 @@ type Listener = (e?: unknown) => void;
 
 class FakeEl {
   value = "";
+  min = "";
+  max = "";
+  step = "";
   type = "";
   checked = false;
   disabled = false;
@@ -200,8 +203,10 @@ function setup(
     loadKeys?: () => Promise<Record<string, boolean>>;
     saveKey?: (name: string, value: string) => Promise<void>;
   } = {},
+  wave25b: { labelsOnly?: boolean; sizeMode?: "screen" | "world" } = {},
 ) {
   const root = new FakeEl("div");
+  let quickApply: ((patch: Record<string, unknown>) => void) | null = null;
   Object.assign(globalThis as object, { localStorage: storage });
   // Live-config holder: getZones() reads it, and tests mutate it to prove
   // every emit merges onto the CURRENT config (the auto-clobber guard).
@@ -240,6 +245,13 @@ function setup(
     airMesh3dOn: air3d.mesh ?? true,
     setAirMesh3d: vi.fn(),
     globeInitial: air3d.globe ?? true,
+    labelsOnlyOn: wave25b.labelsOnly ?? false,
+    setLabelsOnly: vi.fn(),
+    iconSizeMode: wave25b.sizeMode ?? "screen",
+    setIconSizeMode: vi.fn(),
+    onQuickSettingsChange: (apply: (patch: Record<string, unknown>) => void) => {
+      quickApply = apply;
+    },
     loadKeys: vi.fn(keys.loadKeys ?? (async () => ({}) as Record<string, boolean>)),
     saveKey: vi.fn(keys.saveKey ?? (async () => {})),
   };
@@ -338,6 +350,10 @@ function setup(
     air3dHint: () => must(byClass(root, "settings-air3d-hint"), "3D hint"),
     airMesh3dCb: () => byAria("Aircraft 3D models", "input"),
     airMesh3dHint: () => must(byClass(root, "settings-airmesh-hint"), "mesh hint"),
+    labelsCb: () => byAria("Labels only", "input"),
+    worldCb: () => byAria("World-locked icons", "input"),
+    iconScaleSlider: () => byAria("Icon size", "input"),
+    applyQuick: () => quickApply,
   };
 }
 
@@ -1754,5 +1770,84 @@ describe("settings Aircraft 3D models row (wave 25 hatch)", () => {
     expect(opts.setAirMesh3d).not.toHaveBeenCalled(); // the stored wish stays untouched
     ui.setAirMesh3dChecked(true);
     expect(airMesh3dCb().checked).toBe(true);
+  });
+});
+
+describe("labels-only row (Map tab)", () => {
+  it("defaults unchecked and emits setLabelsOnly on change", () => {
+    const s = setup();
+    expect(s.labelsCb().checked).toBe(false);
+    s.labelsCb().checked = true;
+    s.labelsCb().fire("change");
+    expect(s.opts.setLabelsOnly).toHaveBeenCalledWith(true);
+  });
+
+  it("seeds checked from the boot value", () => {
+    const s = setup(true, undefined, DEFAULT_CFG, {}, {}, {}, { labelsOnly: true });
+    expect(s.labelsCb().checked).toBe(true);
+  });
+
+  it("the quick-menu patch mirrors labelsOnly display-only (no emit)", () => {
+    const s = setup();
+    const apply = s.applyQuick();
+    expect(apply).not.toBeNull();
+    apply!({ labelsOnly: true });
+    expect(s.labelsCb().checked).toBe(true);
+    expect(s.opts.setLabelsOnly).not.toHaveBeenCalled();
+  });
+});
+
+describe("modal posture on arming a section", () => {
+  it("arming from the open modal closes it and emits the kind", () => {
+    const s = setup();
+    s.armAds.fire("click");
+    expect(s.opts.onArmRegion).toHaveBeenCalledWith("adsb");
+    expect(s.isOpen()).toBe(false);
+  });
+
+  it("disarming (a press while armed) closes nothing", () => {
+    const s = setup();
+    s.ui.setRegionArmed("adsb"); // main's echo: the adsb button is armed
+    s.armAds.fire("click");
+    expect(s.opts.onArmRegion).toHaveBeenCalledWith(null);
+    expect(s.isOpen()).toBe(true);
+  });
+
+  it("a press while a different kind is armed keeps the modal open", () => {
+    const s = setup();
+    s.ui.setRegionArmed("ais");
+    s.armAds.fire("click");
+    expect(s.opts.onArmRegion).toHaveBeenCalledWith("adsb");
+    expect(s.isOpen()).toBe(true);
+  });
+});
+
+describe("icon-size bounds to 500 % and the world-lock row", () => {
+  it("the slider carries min 50 / max 500 / step 5", () => {
+    const s = setup();
+    const slider = s.iconScaleSlider();
+    expect(slider.min).toBe("50");
+    expect(slider.max).toBe("500");
+    expect(slider.step).toBe("5");
+  });
+
+  it("world-lock defaults unchecked and emits setIconSizeMode on change", () => {
+    const s = setup();
+    expect(s.worldCb().checked).toBe(false);
+    s.worldCb().checked = true;
+    s.worldCb().fire("change");
+    expect(s.opts.setIconSizeMode).toHaveBeenCalledWith("world");
+  });
+
+  it("seeds checked from a world boot value", () => {
+    const s = setup(true, undefined, DEFAULT_CFG, {}, {}, {}, { sizeMode: "world" });
+    expect(s.worldCb().checked).toBe(true);
+  });
+
+  it("the quick-menu patch mirrors iconSizeMode display-only (no emit)", () => {
+    const s = setup();
+    s.applyQuick()!({ iconSizeMode: "world" });
+    expect(s.worldCb().checked).toBe(true);
+    expect(s.opts.setIconSizeMode).not.toHaveBeenCalled();
   });
 });

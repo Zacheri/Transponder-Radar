@@ -8,7 +8,7 @@ import type { StorageLike } from "./icon-colors.js";
 const KEY = "radar.iconScale";
 
 export const ICON_SCALE_MIN = 50;
-export const ICON_SCALE_MAX = 200;
+export const ICON_SCALE_MAX = 500;
 export const ICON_SCALE_STEP = 5;
 const DEFAULT_SCALE = 100;
 
@@ -20,7 +20,7 @@ export function sanitizeIconScale(v: number): number {
   return Math.round(v / ICON_SCALE_STEP) * ICON_SCALE_STEP;
 }
 
-/** `radar.iconScale`: 50–200, step 5; corrupt or out-of-range → 100. */
+/** `radar.iconScale`: 50–500, step 5; corrupt or out-of-range → 100. */
 export function loadIconScale(storage?: StorageLike): number {
   try {
     const raw = resolve(storage).getItem(KEY);
@@ -47,6 +47,47 @@ export function saveIconScale(v: number, storage?: StorageLike): void {
 // yield the default-on truth).
 
 const MESH_KEY = "radar.airMesh3d";
+const LABELS_KEY = "radar.labelsOnly";
+
+export function loadLabelsOnly(storage?: StorageLike): boolean {
+  try {
+    return resolve(storage).getItem(LABELS_KEY) === "1";
+  } catch {
+    return false; // storage unavailable or blocked — icons stay visible
+  }
+}
+
+export function saveLabelsOnly(on: boolean, storage?: StorageLike): void {
+  try {
+    resolve(storage).setItem(LABELS_KEY, on ? "1" : "0");
+  } catch {
+    // storage unavailable
+  }
+}
+
+// Icon-size mode (radar.iconSizeMode): "screen" (today's constant-on-screen
+// size curve) or "world" (icons fixed in the world, growing with zoom).
+// Only the exact string "world" reads as world; everything else is screen.
+
+export type IconSizeMode = "screen" | "world";
+
+const SIZE_MODE_KEY = "radar.iconSizeMode";
+
+export function loadIconSizeMode(storage?: StorageLike): IconSizeMode {
+  try {
+    return resolve(storage).getItem(SIZE_MODE_KEY) === "world" ? "world" : "screen";
+  } catch {
+    return "screen"; // storage unavailable or blocked — the known-good curve
+  }
+}
+
+export function saveIconSizeMode(mode: IconSizeMode, storage?: StorageLike): void {
+  try {
+    resolve(storage).setItem(SIZE_MODE_KEY, mode === "world" ? "world" : "screen");
+  } catch {
+    // storage unavailable
+  }
+}
 
 export function loadAirMesh3d(storage?: StorageLike): boolean {
   try {

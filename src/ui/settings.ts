@@ -60,6 +60,12 @@ export const DATE_LABEL_TODAY_HINT =
 // label and must never drift).
 export const ICON_SCALE_LABEL = "Icon size";
 export const AIR_MESH3D_LABEL = "Aircraft 3D models";
+export const LABELS_ONLY_LABEL = "Labels only";
+export const LABELS_ONLY_HINT =
+  "Hide craft icons and show only their labels — declutter the map at the cost of silhouettes.";
+export const WORLD_LOCK_LABEL = "World-locked icons";
+export const WORLD_LOCK_HINT =
+  "Icons become real-world objects: one fixed size on the ground, growing as you zoom in. Off keeps them a constant size on screen.";
 
 // Exported for the quick settings menu (same options, same order).
 export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
@@ -226,10 +232,14 @@ export function createSettings(
     clearHome: () => void;
     motionOn: boolean;
     setMotion: (on: boolean) => void;
-    // Icon size (50–200 %): boot value + change sink (main owns persistence
+    // Icon size (50–500 %): boot value + change sink (main owns persistence
     // and the setLayoutProperty; the row only edits).
     iconScaleInitial: number;
     setIconScale: (v: number) => void;
+    // World-locked icons (radar.iconSizeMode): the flat curve and the 3D
+    // bake both switch meters reference. Boot value + change sink.
+    iconSizeMode: "screen" | "world";
+    setIconSizeMode: (mode: "screen" | "world") => void;
     // 3D altitude view (wave 15 §C): boot values + change sinks (main owns
     // persistence and the apply glue). Exaggeration is "auto" (zoom-driven)
     // or a manual 1–20. globeInitial seeds the mercator-disabled posture;
@@ -243,6 +253,10 @@ export function createSettings(
     // LOD size); boot value + change sink, main owns persistence.
     airMesh3dOn: boolean;
     setAirMesh3d: (on: boolean) => void;
+    // Labels only (radar.labelsOnly): hide the craft icons (flat and 3D),
+    // keep their text labels. Boot value + change sink; main owns persistence.
+    labelsOnlyOn: boolean;
+    setLabelsOnly: (on: boolean) => void;
     globeInitial: boolean;
     onArmRegion: (kind: RegionKind | null) => void;
     removeRegion: (id: string) => void;
@@ -590,7 +604,8 @@ export function createSettings(
   iconScaleRow.className = "settings-row";
   const iconScaleLabel = document.createElement("label");
   iconScaleLabel.textContent = ICON_SCALE_LABEL;
-  iconScaleLabel.title = "Scales aircraft icons on the map (50–200 %). Ships keep the default size.";
+  iconScaleLabel.title =
+    "Scales craft icons on the map (50–500 %). Screen mode keeps ships at the default size; world-locked mode scales everything.";
   const iconScaleInput = document.createElement("input");
   iconScaleInput.type = "range";
   iconScaleInput.min = String(ICON_SCALE_MIN);
@@ -698,6 +713,41 @@ export function createSettings(
     syncAir3dRows();
   });
 
+  // Labels only (radar.labelsOnly): hides the craft icons everywhere (flat
+  // and 3D) and keeps their text labels; both 3D modes stay off while it is
+  // on. Applies on every projection, so no globe gating.
+  const labelsRow = document.createElement("div");
+  labelsRow.className = "settings-row";
+  const labelsLabel = document.createElement("label");
+  const labelsCb = document.createElement("input");
+  labelsCb.type = "checkbox";
+  labelsCb.checked = opts.labelsOnlyOn;
+  labelsCb.setAttribute("aria-label", LABELS_ONLY_LABEL);
+  const labelsText = document.createElement("span");
+  labelsText.textContent = LABELS_ONLY_LABEL;
+  labelsLabel.append(labelsCb, labelsText);
+  labelsLabel.title = LABELS_ONLY_HINT;
+  labelsRow.append(labelsLabel);
+  labelsCb.addEventListener("change", () => opts.setLabelsOnly(labelsCb.checked));
+
+  // World-locked icons (radar.iconSizeMode): constant world size on both the
+  // flat layer and the 3D bake. Applies on every projection, so no globe gating.
+  const worldRow = document.createElement("div");
+  worldRow.className = "settings-row";
+  const worldLabel = document.createElement("label");
+  const worldCb = document.createElement("input");
+  worldCb.type = "checkbox";
+  worldCb.checked = opts.iconSizeMode === "world";
+  worldCb.setAttribute("aria-label", WORLD_LOCK_LABEL);
+  const worldText = document.createElement("span");
+  worldText.textContent = WORLD_LOCK_LABEL;
+  worldLabel.append(worldCb, worldText);
+  worldLabel.title = WORLD_LOCK_HINT;
+  worldRow.append(worldLabel);
+  worldCb.addEventListener("change", () =>
+    opts.setIconSizeMode(worldCb.checked ? "world" : "screen"),
+  );
+
   let globeOn = opts.globeInitial;
   function syncAir3dRows(): void {
     const dead = !globeOn;
@@ -715,7 +765,17 @@ export function createSettings(
     airMesh3dHint.textContent = dead ? "Switch to globe to enable" : "";
   }
 
-  displayGroup.append(displayTitle, motionRow, iconScaleRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow);
+  displayGroup.append(
+    displayTitle,
+    motionRow,
+    iconScaleRow,
+    air3dRow,
+    exagAutoRow,
+    exagRow,
+    airMesh3dRow,
+    labelsRow,
+    worldRow,
+  );
   syncAir3dRows();
 
   // Map display (spec 2026-11-30 §C): basemap select (the drawer's only
@@ -1094,7 +1154,14 @@ export function createSettings(
     btn.className = "settings-btn settings-region-arm";
     btn.textContent = `+ ${regionLabel(kind)}`;
     btn.setAttribute("aria-pressed", "false");
-    btn.addEventListener("click", () => opts.onArmRegion(armed === kind ? null : kind));
+    btn.addEventListener("click", () => {
+      // Arming means drawing on the map behind the scrim, so the modal steps
+      // aside — but only when THIS press arms (armed was null); a disarming
+      // press keeps the drawer open.
+      const willArm = armed === null;
+      opts.onArmRegion(armed === kind ? null : kind);
+      if (willArm) setOpen(false);
+    });
     regionBtns.set(kind, btn);
     regionBtnRow.appendChild(btn);
   }
@@ -1461,6 +1528,8 @@ export function createSettings(
     }
     if (patch.motion !== undefined) motionInput.checked = patch.motion;
     if (patch.airMesh3d !== undefined) airMesh3dCb.checked = patch.airMesh3d;
+    if (patch.labelsOnly !== undefined) labelsCb.checked = patch.labelsOnly;
+    if (patch.iconSizeMode !== undefined) worldCb.checked = patch.iconSizeMode === "world";
     if (patch.iconScale !== undefined) {
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;

@@ -27,6 +27,7 @@ import {
   worldMetersPerPx,
   type Air3dCraft,
 } from "../src/map/air3d.js";
+import { WORLD_ICON_ANCHOR_MULT, WORLD_ICON_ANCHOR_ZOOM } from "../src/map/layers.js";
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -2129,3 +2130,37 @@ describe("createAir3dLayer — wave 25 review fixes", () => {
 });
 
 
+
+describe("world-locked 3D size (setIconSizeMode)", () => {
+  // Bake halfM for the mesh-capable craft at a given zoom under a size mode.
+  const halfMAt = (zoom: number, mode: "screen" | "world", pct?: number): number => {
+    const gl = fakeGl();
+    const layer = createAir3dLayer({ exag: () => 1, zoom: () => zoom });
+    layer.onAdd(fakeMap(meshIcons) as never, gl as never);
+    layer.setMeshes(true);
+    if (mode === "world") layer.setIconSizeMode("world");
+    if (pct !== undefined) layer.setIconScale(pct);
+    layer.setCraft([meshCraft("m1", "af:B738@#4fc3f7")]);
+    layer.render(gl as never, renderOptions("globe") as never);
+    return lastMeshRows(gl)[15];
+  };
+
+  it("world mode bakes zoom-independent meters: rows identical across zooms", () => {
+    expect(halfMAt(11, "world")).toBe(halfMAt(7.5, "world"));
+  });
+
+  it("screen mode stays zoom-normalized (rows move across zooms)", () => {
+    expect(halfMAt(11, "screen")).not.toBe(halfMAt(7.5, "screen"));
+  });
+
+  it("the locked half-span is the anchor zoom's screen meters (36 css @ z8)", () => {
+    const anchorMpp = worldMetersPerPx(WORLD_ICON_ANCHOR_ZOOM) * WORLD_ICON_ANCHOR_MULT;
+    // z9 keeps the craft above the mesh LOD boundary at any zoom (the LOD
+    // decision rides the screen-px curve in both size modes).
+    expect(halfMAt(9, "world")).toBeCloseTo((36 * anchorMpp) / 2, 3);
+  });
+
+  it("the ui scale rides the locked meters (200 % doubles the half-span)", () => {
+    expect(halfMAt(9, "world", 200) / halfMAt(9, "world")).toBeCloseTo(2, 9);
+  });
+});

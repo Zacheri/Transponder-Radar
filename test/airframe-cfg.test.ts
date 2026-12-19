@@ -1,5 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { loadAirMesh3d, loadIconScale, sanitizeIconScale, saveAirMesh3d, saveIconScale } from "../src/data/airframe-cfg.js";
+import {
+  ICON_SCALE_MAX,
+  ICON_SCALE_MIN,
+  loadAirMesh3d,
+  loadIconScale,
+  loadIconSizeMode,
+  loadLabelsOnly,
+  sanitizeIconScale,
+  saveAirMesh3d,
+  saveIconScale,
+  saveIconSizeMode,
+  saveLabelsOnly,
+} from "../src/data/airframe-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 function stubStorage(initial: Record<string, string> = {}): StorageLike & { map: Map<string, string> } {
@@ -124,5 +136,84 @@ describe("loadAirMesh3d / saveAirMesh3d (mesh hatch, default ON)", () => {
   it("no-arg never throws (localStorage may be absent)", () => {
     expect(() => loadAirMesh3d()).not.toThrow();
     expect(() => saveAirMesh3d(true)).not.toThrow();
+  });
+});
+
+describe("loadLabelsOnly / saveLabelsOnly (labels-only mode, default OFF)", () => {
+  it("defaults to off when absent", () => {
+    expect(loadLabelsOnly(stubStorage())).toBe(false);
+  });
+
+  it("only the literal \"1\" reads as on", () => {
+    expect(loadLabelsOnly(stubStorage({ "radar.labelsOnly": "1" }))).toBe(true);
+    for (const raw of ["0", "banana", "", "true", "false"]) {
+      expect(loadLabelsOnly(stubStorage({ "radar.labelsOnly": raw }))).toBe(false);
+    }
+  });
+
+  it("a throwing getItem yields the default (off), not an exception", () => {
+    expect(loadLabelsOnly(throwingStorage())).toBe(false);
+  });
+
+  it("save writes 1/0 and round-trips", () => {
+    const s = stubStorage();
+    saveLabelsOnly(true, s);
+    expect(s.map.get("radar.labelsOnly")).toBe("1");
+    expect(loadLabelsOnly(s)).toBe(true);
+    saveLabelsOnly(false, s);
+    expect(s.map.get("radar.labelsOnly")).toBe("0");
+    expect(loadLabelsOnly(s)).toBe(false);
+  });
+
+  it("a throwing setItem is swallowed; no-arg never throws", () => {
+    expect(() => saveLabelsOnly(true, throwingStorage())).not.toThrow();
+    expect(() => loadLabelsOnly()).not.toThrow();
+    expect(() => saveLabelsOnly(false)).not.toThrow();
+  });
+});
+
+describe("loadIconSizeMode / saveIconSizeMode (default screen)", () => {
+  it("defaults to screen when absent", () => {
+    expect(loadIconSizeMode(stubStorage())).toBe("screen");
+  });
+
+  it("only the exact string world reads as world", () => {
+    expect(loadIconSizeMode(stubStorage({ "radar.iconSizeMode": "world" }))).toBe("world");
+    for (const raw of ["", "WORLD", "World", "screen", "banana", "1", "0"]) {
+      expect(loadIconSizeMode(stubStorage({ "radar.iconSizeMode": raw }))).toBe("screen");
+    }
+  });
+
+  it("a throwing getItem yields the default (screen), not an exception", () => {
+    expect(loadIconSizeMode(throwingStorage())).toBe("screen");
+  });
+
+  it("save writes the exact literal and round-trips", () => {
+    const s = stubStorage();
+    saveIconSizeMode("world", s);
+    expect(s.map.get("radar.iconSizeMode")).toBe("world");
+    expect(loadIconSizeMode(s)).toBe("world");
+    saveIconSizeMode("screen", s);
+    expect(s.map.get("radar.iconSizeMode")).toBe("screen");
+    expect(loadIconSizeMode(s)).toBe("screen");
+  });
+
+  it("a throwing setItem is swallowed; no-arg never throws", () => {
+    expect(() => saveIconSizeMode("world", throwingStorage())).not.toThrow();
+    expect(() => loadIconSizeMode()).not.toThrow();
+    expect(() => saveIconSizeMode("screen")).not.toThrow();
+  });
+});
+
+describe("sanitizeIconScale bounds to 500 (wave 25b)", () => {
+  it("500 is legal, 501 reads corrupt", () => {
+    expect(sanitizeIconScale(500)).toBe(500);
+    expect(sanitizeIconScale(501)).toBe(100);
+    expect(sanitizeIconScale(505)).toBe(100);
+  });
+
+  it("the bounds constants read 50/500", () => {
+    expect(ICON_SCALE_MIN).toBe(50);
+    expect(ICON_SCALE_MAX).toBe(500);
   });
 });

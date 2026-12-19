@@ -8,16 +8,46 @@ export const CRAFT_SOURCE_ID = "craft";
 // (used by the Carto raster style) and OpenFreeMap (the vector fallback).
 export const CRAFT_TEXT_FONT = ["Noto Sans Regular"] as const;
 
-/** The craft-icons size curve (0.5@z0 → 1.1@z9) scaled by a percent. 100
- * returns the bare curve, so the default style is untouched; otherwise a
- * case keeps sea craft on the bare curve and multiplies only air. */
-export function iconSizeExpr(scale: number): unknown[] {
+/** World-lock anchor: the constant world size is chosen so the icon matches
+ *  its screen-mode size at this zoom, then screen px double per zoom below
+ *  and above it (base-2 interpolation). WORLD_ICON_ANCHOR_MULT is the
+ *  screen curve's value at the anchor zoom (0.5 + 8/9 × 0.6 = 31/30). */
+export const WORLD_ICON_ANCHOR_ZOOM = 8;
+export const WORLD_ICON_ANCHOR_MULT = 31 / 30;
+
+/** The craft-icon size curve (0.5@z0 → 1.1@z9) scaled by a percent.
+ *
+ *  Screen mode (default, byte-identical at 100 %): today's curve; a scale
+ *  wraps it in a case that keeps sea craft bare and multiplies only air.
+ *
+ *  World mode: one constant world size — screen px double per zoom. maplibre
+ *  only allows ["zoom"] inside a TOP-LEVEL interpolate, so the [1, 512] px
+ *  device band (measured on the 48 px reference raster, i.e. a factor of
+ *  1/48…512/48) is baked in as constant-output plateau stops at the ends,
+ *  with one doubling stop per octave between them — maplibre's exponential
+ *  interpolation is geometric only across exactly 1-octave stop spans. */
+export function iconSizeExpr(scale: number, mode: "screen" | "world" = "screen"): unknown[] {
   const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
+  if (mode === "world") {
+    const ref = WORLD_ICON_ANCHOR_MULT * (scale / 100);
+    const LO = 1 / 48;
+    const HI = 512 / 48;
+    const OCTAVES = Math.round(Math.log2(HI / LO)); // exactly 9 by construction
+    const zLo = Math.min(
+      22 - OCTAVES,
+      Math.max(0, WORLD_ICON_ANCHOR_ZOOM + Math.log2(LO / ref)),
+    );
+    const stops: number[] = [];
+    if (zLo > 0) stops.push(0, LO);
+    for (let k = 0; k <= OCTAVES; k++) stops.push(zLo + k, LO * Math.pow(2, k));
+    if (zLo + OCTAVES < 22) stops.push(22, HI);
+    return ["interpolate", ["exponential", 2], ["zoom"], ...stops];
+  }
   if (scale === 100) return curve;
   return ["case", ["==", ["get", "domain"], "sea"], curve, ["*", scale / 100, curve]];
 }
 
-export function craftLayerDefs(filter: any, scale = 100): LayerSpecification[] {
+export function craftLayerDefs(filter: any, scale = 100, mode: "screen" | "world" = "screen"): LayerSpecification[] {
   const common = { source: CRAFT_SOURCE_ID, filter, type: "symbol" as const };
   return [
     {
@@ -25,7 +55,7 @@ export function craftLayerDefs(filter: any, scale = 100): LayerSpecification[] {
       id: "craft-icons",
       layout: {
         "icon-image": ["get", "icon"],
-        "icon-size": iconSizeExpr(scale) as any,
+        "icon-size": iconSizeExpr(scale, mode) as any,
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
         "icon-rotate": ["get", "heading"],
@@ -92,9 +122,14 @@ export function setCraftData(map: maplibregl.Map, data: FeatureCollection): void
   src?.setData(data as any);
 }
 
-export function addCraftLayers(map: maplibregl.Map, filter: any, scale = 100): void {
+export function addCraftLayers(
+  map: maplibregl.Map,
+  filter: any,
+  scale = 100,
+  mode: "screen" | "world" = "screen",
+): void {
   if (map.getLayer("craft-icons")) return;
-  for (const layer of craftLayerDefs(filter, scale)) map.addLayer(layer);
+  for (const layer of craftLayerDefs(filter, scale, mode)) map.addLayer(layer);
 }
 
 // Playback mode: labels stay visible but skip collision (dense frames).
