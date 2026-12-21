@@ -7,7 +7,7 @@ import type { StorageLike } from "./icon-colors.js";
 
 const KEY = "radar.iconScale";
 
-export const ICON_SCALE_MIN = 50;
+export const ICON_SCALE_MIN = 25;
 export const ICON_SCALE_MAX = 500;
 export const ICON_SCALE_STEP = 5;
 const DEFAULT_SCALE = 100;
@@ -20,7 +20,7 @@ export function sanitizeIconScale(v: number): number {
   return Math.round(v / ICON_SCALE_STEP) * ICON_SCALE_STEP;
 }
 
-/** `radar.iconScale`: 50–500, step 5; corrupt or out-of-range → 100. */
+/** `radar.iconScale`: 25–500, step 5; corrupt or out-of-range → 100. */
 export function loadIconScale(storage?: StorageLike): number {
   try {
     const raw = resolve(storage).getItem(KEY);

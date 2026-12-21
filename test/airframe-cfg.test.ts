@@ -212,8 +212,14 @@ describe("sanitizeIconScale bounds to 500 (wave 25b)", () => {
     expect(sanitizeIconScale(505)).toBe(100);
   });
 
-  it("the bounds constants read 50/500", () => {
-    expect(ICON_SCALE_MIN).toBe(50);
+  it("25 is legal, 24 reads corrupt", () => {
+    expect(sanitizeIconScale(25)).toBe(25);
+    expect(sanitizeIconScale(24)).toBe(100);
+    expect(sanitizeIconScale(20)).toBe(100);
+  });
+
+  it("the bounds constants read 25/500", () => {
+    expect(ICON_SCALE_MIN).toBe(25);
     expect(ICON_SCALE_MAX).toBe(500);
   });
 });

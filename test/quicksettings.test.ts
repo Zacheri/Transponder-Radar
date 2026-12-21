@@ -606,9 +606,9 @@ describe("quick settings world-lock row (wave 25b)", () => {
     expect(opts.onIconSizeMode).not.toHaveBeenCalled();
   });
 
-  it("the icon-size slider carries min 50 / max 500 / step 5", () => {
+  it("the icon-size slider carries min 25 / max 500 / step 5", () => {
     const { iconScaleSlider } = setup();
-    expect(iconScaleSlider().min).toBe("50");
+    expect(iconScaleSlider().min).toBe("25");
     expect(iconScaleSlider().max).toBe("500");
     expect(iconScaleSlider().step).toBe("5");
   });

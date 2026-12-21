@@ -1834,10 +1834,10 @@ describe("modal posture on arming a section", () => {
 });
 
 describe("icon-size bounds to 500 % and the world-lock row", () => {
-  it("the slider carries min 50 / max 500 / step 5", () => {
+  it("the slider carries min 25 / max 500 / step 5", () => {
     const s = setup();
     const slider = s.iconScaleSlider();
-    expect(slider.min).toBe("50");
+    expect(slider.min).toBe("25");
     expect(slider.max).toBe("500");
     expect(slider.step).toBe("5");
   });

@@ -683,7 +683,7 @@ raster quads (with the hatch off AND altitude off the layer leaves the
 map and the native flat icons return). Surface placement forces
 pitch/roll to zero (top-down); altitude placement rides the full
 smoothed attitude; altitude wins the placement when both are on.
-`radar.iconScale` (50–500 %, Map tab "Icon size" slider + quick settings;
+`radar.iconScale` (25–500 %, Map tab "Icon size" slider + quick settings;
 corrupt → 100, `src/data/airframe-cfg.ts`) scales the flat `craft-icons`
 `icon-size` expression, the mesh world span, the LOD size decision and
 the pick radius. `radar.iconSizeMode` ("World-locked icons" on both
@@ -996,7 +996,7 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `radar.motion` load/save ("1"/"0"; absent/corrupt/throw → on),
   `air3d-cfg.ts` = `radar.air3d` ("1"/"0", default off) + `radar.air3dExag`
   ("auto" | number clamped [1,20]; corrupt/throw → default),
-  `airframe-cfg.ts` = `radar.iconScale` (50–500, step 5; corrupt/out-of-range/
+  `airframe-cfg.ts` = `radar.iconScale` (25–500, step 5; corrupt/out-of-range/
   off-grid → 100) + `radar.airMesh3d` (only the literal "0" reads as off —
   default ON) + `radar.labelsOnly` (only the literal "1" is on — default
   OFF) + `radar.iconSizeMode` (only the literal "world" reads as world —
@@ -1042,7 +1042,7 @@ the Rust-WASM kernel pilot lives in `rust/` +
   the Sections tab has the "AIS fill" home-tile park/clear control (posts
   `settings.update {homeRegion}`); the Map tab holds the "Map display"
   group, the "Smooth motion" checkbox (→ `opts.setMotion`), the wave-25
-  "Icon size" slider (50–500 %, → `opts.setIconScale`), the wave 15
+  "Icon size" slider (25–500 %, → `opts.setIconScale`), the wave 15
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
   `opts.setAir3d`/`setAir3dExag`), the wave-25 "Aircraft 3D models"
   hatch (default on → `opts.setAirMesh3d`), and the wave-25b "Labels
