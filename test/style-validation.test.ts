@@ -86,6 +86,22 @@ describe("full style validation (filter variants)", () => {
     };
     expect(validateStyleMin(style as any)).toEqual([]);
   });
+
+  it("the per-stop sea x2 icon-size validates at any scale; a domain-WRAPPED zoom pair does not", () => {
+    const carto = cartoStyle() as any;
+    const icons = craftLayerDefs(buildIconFilter(ALL_KINDS), 150)[0] as any;
+    const styleWith = (iconSize: unknown) => ({
+      ...carto,
+      sources: { ...carto.sources, [CRAFT_SOURCE_ID]: craftSource },
+      layers: withBounds([{ ...icons, layout: { ...icons.layout, "icon-size": iconSize } }]),
+    });
+    expect(validateStyleMin(styleWith(icons.layout["icon-size"]) as any)).toEqual([]);
+    // maplibre allows exactly one zoom-based interpolate per expression —
+    // pinning the rule iconSizeExpr's per-stop `case` branching exists for.
+    const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
+    const wrapped = ["case", ["==", ["get", "domain"], "sea"], curve, ["*", 1.5, curve]];
+    expect(validateStyleMin(styleWith(wrapped) as any).some((e) => /zoom/.test(e.message))).toBe(true);
+  });
 });
 
 describe("full style validation (globe projection)", () => {

@@ -15,12 +15,25 @@ export const CRAFT_TEXT_FONT = ["Noto Sans Regular"] as const;
 export const WORLD_ICON_ANCHOR_ZOOM = 8;
 export const WORLD_ICON_ANCHOR_MULT = 31 / 30;
 
-/** The craft-icon size curve (0.5@z0 → 1.1@z9) scaled by a percent.
+/** Sea icons ride the size curve twice over: the 24 px sea silhouettes draw
+ *  at half the 48 px air rasters' reference size, so AIS craft read tiny
+ *  beside aircraft at every zoom. The slider stays air-only (the exemption
+ *  predates this constant and still holds — sea never carries the scale). */
+export const SEA_ICON_SIZE_MULT = 2;
+
+/** The craft-icon size curve (0.5@z0 → 1.1@z9), branched per domain inside
+ *  each stop value: sea rides curve × SEA_ICON_SIZE_MULT at every scale, air
+ *  rides curve × scale/100 (byte-identical to the bare curve at 100 %).
  *
- *  Screen mode (default, byte-identical at 100 %): today's curve; a scale
- *  wraps it in a case that keeps sea craft bare and multiplies only air.
+ *  The per-stop `case` shape is load-bearing: maplibre allows exactly ONE
+ *  zoom-based interpolate per expression and forbids wrapping a zoom curve
+ *  in a `case`/`*`, so a per-domain curve can only be expressed as stop
+ *  values of one top-level zoom interpolate (a domain-wrapped pair fails
+ *  style validation; pinned in test/style-validation.test.ts).
  *
- *  World mode: one constant world size — screen px double per zoom. maplibre
+ *  World mode: one constant world size — screen px double per zoom, drawn
+ *  equal for both domains (world-lock is an opt-in toggle; keeping sea/air
+ *  equal there leaves the pinned anchor/band fixtures untouched). maplibre
  *  only allows ["zoom"] inside a TOP-LEVEL interpolate, so the [1, 512] px
  *  device band (measured on the 48 px reference raster, i.e. a factor of
  *  1/48…512/48) is baked in as constant-output plateau stops at the ends,
@@ -28,7 +41,6 @@ export const WORLD_ICON_ANCHOR_MULT = 31 / 30;
  *  interpolation is exact for any stop span whose value ratio equals
  *  2^(zoom-span), which is what those stops guarantee. */
 export function iconSizeExpr(scale: number, mode: "screen" | "world" = "screen"): unknown[] {
-  const curve = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
   if (mode === "world") {
     const ref = WORLD_ICON_ANCHOR_MULT * (scale / 100);
     const LO = 1 / 48;
@@ -44,8 +56,16 @@ export function iconSizeExpr(scale: number, mode: "screen" | "world" = "screen")
     if (zLo + OCTAVES < 22) stops.push(22, HI);
     return ["interpolate", ["exponential", 2], ["zoom"], ...stops];
   }
-  if (scale === 100) return curve;
-  return ["case", ["==", ["get", "domain"], "sea"], curve, ["*", scale / 100, curve]];
+  // Float-noise cleanup: 1.1 * 1.5 = 1.6500000000000001, and these stop
+  // values ship in style JSON — keep them tidy and deterministic.
+  const stop = (base: number, mult: number): number => Math.round(base * mult * 1e9) / 1e9;
+  const branch = (base: number): unknown[] => [
+    "case",
+    ["==", ["get", "domain"], "sea"],
+    stop(base, SEA_ICON_SIZE_MULT),
+    stop(base, scale / 100),
+  ];
+  return ["interpolate", ["linear"], ["zoom"], 0, branch(0.5), 9, branch(1.1)];
 }
 
 export function craftLayerDefs(filter: any, scale = 100, mode: "screen" | "world" = "screen"): LayerSpecification[] {

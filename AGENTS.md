@@ -686,7 +686,12 @@ smoothed attitude; altitude wins the placement when both are on.
 `radar.iconScale` (25–500 %, Map tab "Icon size" slider + quick settings;
 corrupt → 100, `src/data/airframe-cfg.ts`) scales the flat `craft-icons`
 `icon-size` expression, the mesh world span, the LOD size decision and
-the pick radius. `radar.iconSizeMode` ("World-locked icons" on both
+the pick radius — for AIR only: sea craft stay exempt from the slider and
+ride the curve × `SEA_ICON_SIZE_MULT` (2, `layers.ts`) at every scale (the
+24 px sea art would otherwise draw half-size beside the 48 px air rasters).
+`iconSizeExpr` branches per domain inside each zoom-stop value — maplibre
+allows one zoom interpolate per expression, so domain-wrapped curves fail
+style validation. `radar.iconSizeMode` ("World-locked icons" on both
 surfaces) swaps both means for constant world sizes: the flat curve
 becomes `iconSizeExpr`'s base-2 doubling form (z8 anchor, [1, 512] device
 px band; `WORLD_ICON_ANCHOR_ZOOM/MULT` in `layers.ts`), and the mesh bake

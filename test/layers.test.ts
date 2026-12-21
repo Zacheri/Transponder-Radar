@@ -1,24 +1,75 @@
 import { describe, it, expect } from "vitest";
-import { CRAFT_SOURCE_ID, craftLayerDefs, iconSizeExpr, WORLD_ICON_ANCHOR_MULT, WORLD_ICON_ANCHOR_ZOOM } from "../src/map/layers.js";
+import { createPropertyExpression, v8 } from "@maplibre/maplibre-gl-style-spec";
+import { CRAFT_SOURCE_ID, craftLayerDefs, iconSizeExpr, SEA_ICON_SIZE_MULT, WORLD_ICON_ANCHOR_MULT, WORLD_ICON_ANCHOR_ZOOM } from "../src/map/layers.js";
 
 const SIZE_CURVE = ["interpolate", ["linear"], ["zoom"], 0, 0.5, 9, 1.1];
 
+// Real maplibre evaluation of an icon-size expression at a zoom for a domain
+// (the style-spec engine the runtime compiles through). The SIZE_CURVE shape
+// mirrors the bare curve; evaluate() drives the compiled expression exactly
+// as the symbol layout does — globals plus a feature context.
+const SIZE_SPEC = (v8 as unknown as { layout_symbol: Record<string, unknown> }).layout_symbol["icon-size"];
+const CURVE = (z: number): number => 0.5 + (Math.min(Math.max(z, 0), 9) / 9) * 0.6;
+const evaluate = (expr: unknown[], zoom: number, domain: "air" | "sea"): number => {
+  const r = createPropertyExpression(expr as never, SIZE_SPEC as never);
+  if (r.result === "error") throw new Error(r.value.map((e) => e.message).join("; "));
+  const feature = {
+    type: "Feature",
+    properties: { domain },
+    geometry: { type: "Point", coordinates: [0, 0] },
+  };
+  const ev = (r.value as unknown as {
+    evaluate: (g: unknown, f: unknown, s: unknown, c: unknown, i: unknown[]) => number;
+  }).evaluate;
+  return ev.call(r.value, { zoom, now: 0 }, feature, {}, { z: Math.floor(zoom) }, []);
+};
+
 describe("iconSizeExpr", () => {
-  it("returns the bare curve at 100 % (the default style stays byte-identical)", () => {
-    expect(iconSizeExpr(100)).toEqual(SIZE_CURVE);
+  it("pins the sea size multiplier at 2x the curve", () => {
+    expect(SEA_ICON_SIZE_MULT).toBe(2);
   });
 
-  it("at a scale the sea branch stays bare and the multiplier rides air only", () => {
-    expect(iconSizeExpr(150)).toEqual([
-      "case",
-      ["==", ["get", "domain"], "sea"],
-      SIZE_CURVE,
-      ["*", 1.5, SIZE_CURVE],
+  it("at 100 % sea rides 2x the curve and air stays bare (per-stop domain branching)", () => {
+    expect(iconSizeExpr(100)).toEqual([
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      0,
+      ["case", ["==", ["get", "domain"], "sea"], 1, 0.5],
+      9,
+      ["case", ["==", ["get", "domain"], "sea"], 2.2, 1.1],
     ]);
-    expect(iconSizeExpr(50)[3]).toEqual(["*", 0.5, SIZE_CURVE]);
   });
 
-  it("craft-icons carries the bare curve by default and the wrapped expression when scaled", () => {
+  it("at a scale the sea stops stay 2x bare and the multiplier rides air only", () => {
+    expect(iconSizeExpr(150)).toEqual([
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      0,
+      ["case", ["==", ["get", "domain"], "sea"], 1, 0.75],
+      9,
+      ["case", ["==", ["get", "domain"], "sea"], 2.2, 1.65],
+    ]);
+  });
+
+  it("sea draws 2x the curve at every zoom and scale; air draws scale x curve", () => {
+    for (const scale of [25, 100, 150, 500]) {
+      for (const z of [0, 2, 3, 5, 7, 9, 11]) {
+        expect(evaluate(iconSizeExpr(scale), z, "sea")).toBeCloseTo(2 * CURVE(z), 10);
+        expect(evaluate(iconSizeExpr(scale), z, "air")).toBeCloseTo((scale / 100) * CURVE(z), 10);
+      }
+    }
+  });
+
+  it("air at 100 % evaluates byte-identically to the bare curve", () => {
+    const bare = (z: number): number => evaluate(SIZE_CURVE, z, "air");
+    for (const z of [0, 2, 3, 5, 7, 9, 11]) {
+      expect(evaluate(iconSizeExpr(100), z, "air")).toBeCloseTo(bare(z), 12);
+    }
+  });
+
+  it("craft-icons carries the expression by default and when scaled", () => {
     const at = (defs: ReturnType<typeof craftLayerDefs>) =>
       (defs.find((l) => l.id === "craft-icons")!.layout as Record<string, unknown>)["icon-size"];
     expect(at(craftLayerDefs(["all"]))).toEqual(iconSizeExpr(100));
