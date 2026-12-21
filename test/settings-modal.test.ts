@@ -204,6 +204,7 @@ function setup(
     saveKey?: (name: string, value: string) => Promise<void>;
   } = {},
   wave25b: { labelsOnly?: boolean; sizeMode?: "screen" | "world" } = {},
+  wave27: { lod?: number; stream?: boolean; deep?: boolean } = {},
 ) {
   const root = new FakeEl("div");
   let quickApply: ((patch: Record<string, unknown>) => void) | null = null;
@@ -249,6 +250,12 @@ function setup(
     setLabelsOnly: vi.fn(),
     iconSizeMode: wave25b.sizeMode ?? "screen",
     setIconSizeMode: vi.fn(),
+    mapLodInitial: wave27.lod ?? 0,
+    setMapLod: vi.fn(),
+    lodStreamOn: wave27.stream ?? true,
+    setLodStream: vi.fn(),
+    lodDeepOn: wave27.deep ?? false,
+    setLodDeep: vi.fn(),
     onQuickSettingsChange: (apply: (patch: Record<string, unknown>) => void) => {
       quickApply = apply;
     },
@@ -353,6 +360,15 @@ function setup(
     labelsCb: () => byAria("Labels only", "input"),
     worldCb: () => byAria("World-locked icons", "input"),
     iconScaleSlider: () => byAria("Icon size", "input"),
+    lodSlider: () => byAria("Map detail", "input"),
+    lodStreamCb: () => byAria("Stream at this detail", "input"),
+    lodDeepCb: () => byAria("Pre-warm deeper zooms", "input"),
+    lodDeepRow: () =>
+      must(
+        find(root, (el) => el.tag === "div" && el.className.split(" ").includes("settings-lod-deep-row")),
+        "deep-warm row",
+      ),
+    lodNote: () => must(byClass(root, "settings-note"), "LOD note"),
     applyQuick: () => quickApply,
   };
 }
@@ -1860,5 +1876,79 @@ describe("icon-size bounds to 500 % and the world-lock row", () => {
     s.applyQuick()!({ iconSizeMode: "world" });
     expect(s.worldCb().checked).toBe(true);
     expect(s.opts.setIconSizeMode).not.toHaveBeenCalled();
+  });
+});
+
+// The hidden property is only exercised by the scrim/date rows in this shim;
+// read it through a cast like isOpen() does.
+const lodHidden = (el: FakeEl): boolean => (el as unknown as { hidden?: boolean }).hidden === true;
+const lodReadout = (s: { lodSlider: () => FakeEl }): FakeEl =>
+  must(s.lodSlider().parent?.children.find((c) => c.tag === "span"), "LOD readout span");
+
+describe("map-detail (LOD) rows (Map tab, wave 27)", () => {
+  it("the slider carries min 0 / max 6 / step 1 and seeds the readout from boot", () => {
+    const s = setup();
+    const slider = s.lodSlider();
+    expect(slider.min).toBe("0");
+    expect(slider.max).toBe("6");
+    expect(slider.step).toBe("1");
+    expect(slider.value).toBe("0");
+    expect(lodReadout(s).textContent).toBe("Full detail");
+
+    const s3 = setup(true, undefined, DEFAULT_CFG, {}, {}, {}, {}, { lod: 3 });
+    expect(s3.lodSlider().value).toBe("3");
+    expect(lodReadout(s3).textContent).toBe("+3 stages coarse");
+  });
+
+  it("the slider emits setMapLod with the parsed value and updates the readout", () => {
+    const s = setup();
+    s.lodSlider().value = "2";
+    s.lodSlider().fire("input");
+    expect(s.opts.setMapLod).toHaveBeenCalledTimes(1);
+    expect(s.opts.setMapLod).toHaveBeenCalledWith(2);
+    expect(lodReadout(s).textContent).toBe("+2 stages coarse");
+  });
+
+  it("stream defaults on and emits setLodStream on change", () => {
+    const s = setup();
+    expect(s.lodStreamCb().checked).toBe(true);
+    s.lodStreamCb().checked = false;
+    s.lodStreamCb().fire("change");
+    expect(s.opts.setLodStream).toHaveBeenCalledWith(false);
+  });
+
+  it("the deep row stays hidden while stream is on, and follows the checkbox off", () => {
+    const s = setup();
+    expect(lodHidden(s.lodDeepRow())).toBe(true);
+    s.lodStreamCb().checked = false;
+    s.lodStreamCb().fire("change");
+    expect(lodHidden(s.lodDeepRow())).toBe(false);
+  });
+
+  it("the deep row seeds visible with a stored stream-off, and emits setLodDeep", () => {
+    const s = setup(true, undefined, DEFAULT_CFG, {}, {}, {}, {}, { stream: false, deep: true });
+    expect(lodHidden(s.lodDeepRow())).toBe(false);
+    expect(s.lodDeepCb().checked).toBe(true);
+    s.lodDeepCb().checked = false;
+    s.lodDeepCb().fire("change");
+    expect(s.opts.setLodDeep).toHaveBeenCalledWith(false);
+  });
+
+  it("the raster note row renders", () => {
+    const s = setup();
+    expect(s.lodNote().textContent).toBe("Vector basemaps always render at full detail.");
+  });
+
+  it("the quick-menu patch mirrors mapLod/lodStream/lodDeep display-only (no emit)", () => {
+    const s = setup();
+    s.applyQuick()!({ mapLod: 4, lodStream: false, lodDeep: true });
+    expect(s.lodSlider().value).toBe("4");
+    expect(lodReadout(s).textContent).toBe("+4 stages coarse");
+    expect(s.lodStreamCb().checked).toBe(false);
+    expect(lodHidden(s.lodDeepRow())).toBe(false);
+    expect(s.lodDeepCb().checked).toBe(true);
+    expect(s.opts.setMapLod).not.toHaveBeenCalled();
+    expect(s.opts.setLodStream).not.toHaveBeenCalled();
+    expect(s.opts.setLodDeep).not.toHaveBeenCalled();
   });
 });

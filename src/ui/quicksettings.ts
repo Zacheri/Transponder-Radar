@@ -1,5 +1,6 @@
 import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
 import { ICON_SCALE_MAX, ICON_SCALE_MIN, ICON_SCALE_STEP } from "../data/airframe-cfg.js";
+import { MAP_LOD_MAX } from "../data/lod-cfg.js";
 import {
   clampSatelliteBlend,
   isBasemapChoice,
@@ -29,6 +30,10 @@ import {
   LABELS_ONLY_HINT,
   WORLD_LOCK_LABEL,
   WORLD_LOCK_HINT,
+  MAP_LOD_LABEL,
+  LOD_STREAM_LABEL,
+  LOD_DEEP_LABEL,
+  lodValueText,
 } from "./settings.js";
 
 // Quick settings menu: a compact dropdown of the Settings Map-tab
@@ -50,6 +55,9 @@ export interface QuickSettingsPatch {
   iconScale?: number;
   labelsOnly?: boolean;
   iconSizeMode?: "screen" | "world";
+  mapLod?: number;
+  lodStream?: boolean;
+  lodDeep?: boolean;
   globe?: boolean;
 }
 
@@ -75,6 +83,12 @@ export interface QuickSettingsOpts {
   onLabelsOnly: (on: boolean) => void;
   iconSizeMode: "screen" | "world";
   onIconSizeMode: (mode: "screen" | "world") => void;
+  mapLodInitial: number; // 0–MAP_LOD_MAX
+  onMapLod: (n: number) => void;
+  lodStreamOn: boolean;
+  onLodStream: (on: boolean) => void;
+  lodDeepOn: boolean;
+  onLodDeep: (on: boolean) => void;
   air3dOn: boolean;
   air3dExag: "auto" | number;
   airMesh3dOn: boolean;
@@ -510,6 +524,64 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
 
+  // -- Map detail (LOD, wave 27): mirrors the settings Display rows; the
+  // deep-warm row rides only while streaming is OFF.
+  const lodRow = document.createElement("div");
+  lodRow.className = "settings-row";
+  const lodLabel = document.createElement("label");
+  lodLabel.textContent = MAP_LOD_LABEL;
+  const lodInput = document.createElement("input");
+  lodInput.type = "range";
+  lodInput.min = "0";
+  lodInput.max = String(MAP_LOD_MAX);
+  lodInput.step = "1";
+  lodInput.value = String(opts.mapLodInitial);
+  lodInput.setAttribute("aria-label", MAP_LOD_LABEL);
+  const lodVal = document.createElement("span");
+  lodVal.className = "settings-value";
+  lodVal.textContent = lodValueText(opts.mapLodInitial);
+  lodInput.addEventListener("input", () => {
+    const n = Number(lodInput.value);
+    if (!Number.isFinite(n)) return;
+    lodVal.textContent = lodValueText(n);
+    opts.onMapLod(n);
+  });
+  lodRow.append(lodLabel, lodInput, lodVal);
+
+  const lodStreamRow = document.createElement("div");
+  lodStreamRow.className = "settings-row";
+  const lodStreamLabel = document.createElement("label");
+  const lodStreamCb = document.createElement("input");
+  lodStreamCb.type = "checkbox";
+  lodStreamCb.checked = opts.lodStreamOn;
+  lodStreamCb.setAttribute("aria-label", LOD_STREAM_LABEL);
+  const lodStreamText = document.createElement("span");
+  lodStreamText.textContent = LOD_STREAM_LABEL;
+  lodStreamLabel.append(lodStreamCb, lodStreamText);
+  lodStreamRow.append(lodStreamLabel);
+  lodStreamCb.addEventListener("change", () => {
+    opts.onLodStream(lodStreamCb.checked);
+    syncLodDeepRow();
+  });
+
+  const lodDeepRow = document.createElement("div");
+  lodDeepRow.className = "settings-row settings-lod-deep-row";
+  const lodDeepLabel = document.createElement("label");
+  const lodDeepCb = document.createElement("input");
+  lodDeepCb.type = "checkbox";
+  lodDeepCb.checked = opts.lodDeepOn;
+  lodDeepCb.setAttribute("aria-label", LOD_DEEP_LABEL);
+  const lodDeepText = document.createElement("span");
+  lodDeepText.textContent = LOD_DEEP_LABEL;
+  lodDeepLabel.append(lodDeepCb, lodDeepText);
+  lodDeepRow.append(lodDeepLabel);
+  lodDeepCb.addEventListener("change", () => opts.onLodDeep(lodDeepCb.checked));
+
+  function syncLodDeepRow(): void {
+    lodDeepRow.hidden = lodStreamCb.checked;
+  }
+  syncLodDeepRow();
+
   // -- Labels only (mirrors the settings Display row): hides the craft
   // icons (flat and 3D), keeps their text labels; both 3D modes stay out.
   const labelsRow = document.createElement("div");
@@ -544,7 +616,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     opts.onIconSizeMode(worldCb.checked ? "world" : "screen"),
   );
 
-  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow, motionRow, iconScaleRow, labelsRow, worldRow);
+  panel.append(bmRow, dateRow, productRow, blendRow, air3dRow, exagAutoRow, exagRow, airMesh3dRow, motionRow, iconScaleRow, lodRow, lodStreamRow, lodDeepRow, labelsRow, worldRow);
 
   // Mirror main-owned state into the rows without emitting: the change
   // already ran through main's setters, so this is display-only posture.
@@ -581,6 +653,13 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;
     }
+    if (patch.mapLod !== undefined) {
+      lodInput.value = String(patch.mapLod);
+      lodVal.textContent = lodValueText(patch.mapLod);
+    }
+    if (patch.lodStream !== undefined) lodStreamCb.checked = patch.lodStream;
+    if (patch.lodDeep !== undefined) lodDeepCb.checked = patch.lodDeep;
+    syncLodDeepRow();
     if (patch.labelsOnly !== undefined) labelsCb.checked = patch.labelsOnly;
     if (patch.iconSizeMode !== undefined) worldCb.checked = patch.iconSizeMode === "world";
     if (patch.globe !== undefined) globeOn = patch.globe;

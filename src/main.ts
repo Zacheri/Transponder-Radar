@@ -73,6 +73,14 @@ import {
   saveIconSizeMode,
   type IconSizeMode,
 } from "./data/airframe-cfg.js";
+import {
+  loadLodDeep,
+  loadLodStream,
+  loadMapLod,
+  saveLodDeep,
+  saveLodStream,
+  saveMapLod,
+} from "./data/lod-cfg.js";
 import { loadProjection } from "./data/projection-cfg.js";
 import { bootRegions, commitRegion, dropRegion, setRegionBoost } from "./data/regions-actions.js";
 import { type Region, type RegionKind } from "./data/regions.js";
@@ -183,6 +191,13 @@ let airMesh3dOn = loadAirMesh3d(localStorage);
 // Labels-only (radar.labelsOnly): craft icons hidden, text labels kept, and
 // both 3D air modes stay out.
 let labelsOnlyOn = loadLabelsOnly(localStorage);
+// Map detail (LOD, wave 27): stages of raster render detail given up, plus
+// the stream-at-the-cap and deep-warm switches. Boot-restored like
+// radar.labelsOnly; Task 2 wires the render cap and the warm queue, so the
+// sinks below stay store-only until then.
+let mapLod = loadMapLod(localStorage);
+let lodStreamOn = loadLodStream(localStorage);
+let lodDeepOn = loadLodDeep(localStorage);
 // Map sections (spec 2026-11-26 §B): main owns the persisted list and the
 // live draw drawer; the settings drawer renders rows and forwards arm/remove
 // clicks. Armed state lives here — the drawer can also end from Escape, blur
@@ -348,6 +363,24 @@ const changeAir3dExag = (v: "auto" | number): void => {
   map.triggerRepaint();
   mirrorMapRows({ air3dExag: v });
 };
+const changeMapLod = (n: number): void => {
+  mapLod = n;
+  saveMapLod(localStorage, n);
+  mirrorMapRows({ mapLod: n });
+  // TODO(task-2): rebuild the basemap through the sanctioned applyBasemap path.
+};
+const changeLodStream = (on: boolean): void => {
+  lodStreamOn = on;
+  saveLodStream(localStorage, on);
+  mirrorMapRows({ lodStream: on });
+  // TODO(task-2): fire one immediate warm-aim when streaming flips ON→OFF.
+};
+const changeLodDeep = (on: boolean): void => {
+  lodDeepOn = on;
+  saveLodDeep(localStorage, on);
+  mirrorMapRows({ lodDeep: on });
+  // TODO(task-2): read this through the warm aim range.
+};
 // "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
 // (product, date) from scratch — the server drops its cached day, we drop
 // our probe verdicts for that pair, and the source rebuilds through the
@@ -412,6 +445,12 @@ const settingsUi = createSettings(document.getElementById("app") as HTMLElement,
   setAirMesh3d: changeAirMesh3d,
   labelsOnlyOn,
   setLabelsOnly: changeLabelsOnly,
+  mapLodInitial: mapLod,
+  setMapLod: changeMapLod,
+  lodStreamOn,
+  setLodStream: changeLodStream,
+  lodDeepOn,
+  setLodDeep: changeLodDeep,
   globeInitial: isGlobeProjection(),
   onArmRegion: armRegion,
   removeRegion: (id) => {
@@ -491,6 +530,12 @@ const quickUi = createQuickSettings(document.getElementById("app") as HTMLElemen
   onAirMesh3d: changeAirMesh3d,
   labelsOnlyOn,
   onLabelsOnly: changeLabelsOnly,
+  mapLodInitial: mapLod,
+  onMapLod: changeMapLod,
+  lodStreamOn,
+  onLodStream: changeLodStream,
+  lodDeepOn,
+  onLodDeep: changeLodDeep,
 });
 
 // Single writer of the hint: settings renders it, the mirror feeds

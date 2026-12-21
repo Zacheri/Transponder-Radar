@@ -13,6 +13,7 @@ import {
 } from "../data/basemap-cfg.js";
 import { EXAG_MAX, EXAG_MIN } from "../data/air3d-cfg.js";
 import { ICON_SCALE_MAX, ICON_SCALE_MIN, ICON_SCALE_STEP } from "../data/airframe-cfg.js";
+import { MAP_LOD_MAX } from "../data/lod-cfg.js";
 import {
   AUTO_CREATE_MAX,
   AUTO_CREATE_MIN,
@@ -66,6 +67,18 @@ export const LABELS_ONLY_HINT =
 export const WORLD_LOCK_LABEL = "World-locked icons";
 export const WORLD_LOCK_HINT =
   "Icons become real-world objects: one fixed size on the ground, growing as you zoom in. Off keeps them a constant size on screen.";
+
+// Map-detail (LOD) rows (wave 27, exported: the quick settings menu renders
+// the same rows and must never drift). The readout spelling lives here for
+// the same reason.
+export const MAP_LOD_LABEL = "Map detail";
+export const LOD_STREAM_LABEL = "Stream at this detail";
+export const LOD_DEEP_LABEL = "Pre-warm deeper zooms";
+export const LOD_RASTER_NOTE = "Vector basemaps always render at full detail.";
+
+export function lodValueText(n: number): string {
+  return n > 0 ? `+${n} stages coarse` : "Full detail";
+}
 
 // Exported for the quick settings menu (same options, same order).
 export const BASEMAP_OPTIONS: Array<[BasemapChoice, string]> = [
@@ -257,6 +270,15 @@ export function createSettings(
     // keep their text labels. Boot value + change sink; main owns persistence.
     labelsOnlyOn: boolean;
     setLabelsOnly: (on: boolean) => void;
+    // Map detail (LOD, wave 27): stages of raster render detail to give up
+    // (0 = Full detail), stream-only-at-the-cap, and the eager deep warm.
+    // Boot values + change sinks; main owns persistence.
+    mapLodInitial: number;
+    setMapLod: (n: number) => void;
+    lodStreamOn: boolean;
+    setLodStream: (on: boolean) => void;
+    lodDeepOn: boolean;
+    setLodDeep: (on: boolean) => void;
     globeInitial: boolean;
     onArmRegion: (kind: RegionKind | null) => void;
     removeRegion: (id: string) => void;
@@ -624,6 +646,71 @@ export function createSettings(
   });
   iconScaleRow.append(iconScaleLabel, iconScaleInput, iconScaleVal);
 
+  // Map detail (LOD, wave 27): stages of raster detail to give up — the
+  // slider's own min/max/step keep every emitted value legal, same posture
+  // as the icon-size row above it. The deep-warm row rides only while
+  // streaming is OFF (its machinery exists exactly then — wave 27 design);
+  // hidden while stream is on, the value is ignored too.
+  const lodRow = document.createElement("div");
+  lodRow.className = "settings-row";
+  const lodLabel = document.createElement("label");
+  lodLabel.textContent = MAP_LOD_LABEL;
+  const lodInput = document.createElement("input");
+  lodInput.type = "range";
+  lodInput.min = "0";
+  lodInput.max = String(MAP_LOD_MAX);
+  lodInput.step = "1";
+  lodInput.value = String(opts.mapLodInitial);
+  lodInput.setAttribute("aria-label", MAP_LOD_LABEL);
+  const lodVal = document.createElement("span");
+  lodVal.className = "settings-value";
+  lodVal.textContent = lodValueText(opts.mapLodInitial);
+  lodInput.addEventListener("input", () => {
+    const n = Number(lodInput.value);
+    if (!Number.isFinite(n)) return;
+    lodVal.textContent = lodValueText(n);
+    opts.setMapLod(n);
+  });
+  lodRow.append(lodLabel, lodInput, lodVal);
+
+  const lodStreamRow = document.createElement("div");
+  lodStreamRow.className = "settings-row";
+  const lodStreamLabel = document.createElement("label");
+  const lodStreamCb = document.createElement("input");
+  lodStreamCb.type = "checkbox";
+  lodStreamCb.checked = opts.lodStreamOn;
+  lodStreamCb.setAttribute("aria-label", LOD_STREAM_LABEL);
+  const lodStreamText = document.createElement("span");
+  lodStreamText.textContent = LOD_STREAM_LABEL;
+  lodStreamLabel.append(lodStreamCb, lodStreamText);
+  lodStreamRow.append(lodStreamLabel);
+  lodStreamCb.addEventListener("change", () => {
+    opts.setLodStream(lodStreamCb.checked);
+    syncLodDeepRow();
+  });
+
+  const lodDeepRow = document.createElement("div");
+  lodDeepRow.className = "settings-row settings-lod-deep-row";
+  const lodDeepLabel = document.createElement("label");
+  const lodDeepCb = document.createElement("input");
+  lodDeepCb.type = "checkbox";
+  lodDeepCb.checked = opts.lodDeepOn;
+  lodDeepCb.setAttribute("aria-label", LOD_DEEP_LABEL);
+  const lodDeepText = document.createElement("span");
+  lodDeepText.textContent = LOD_DEEP_LABEL;
+  lodDeepLabel.append(lodDeepCb, lodDeepText);
+  lodDeepRow.append(lodDeepLabel);
+  lodDeepCb.addEventListener("change", () => opts.setLodDeep(lodDeepCb.checked));
+
+  const lodNote = document.createElement("span");
+  lodNote.className = "settings-line settings-note";
+  lodNote.textContent = LOD_RASTER_NOTE;
+
+  function syncLodDeepRow(): void {
+    lodDeepRow.hidden = lodStreamCb.checked;
+  }
+  syncLodDeepRow();
+
   // 3D altitude view (wave 15 §C): globe-only (R3) — every row here goes
   // disabled with the honest hint while mercator, and the exaggeration pair
   // additionally while 3D is off. The 3D checkbox keeps the stored wish as
@@ -769,6 +856,10 @@ export function createSettings(
     displayTitle,
     motionRow,
     iconScaleRow,
+    lodRow,
+    lodStreamRow,
+    lodDeepRow,
+    lodNote,
     air3dRow,
     exagAutoRow,
     exagRow,
@@ -1534,6 +1625,13 @@ export function createSettings(
       iconScaleInput.value = String(patch.iconScale);
       iconScaleVal.textContent = `${patch.iconScale} %`;
     }
+    if (patch.mapLod !== undefined) {
+      lodInput.value = String(patch.mapLod);
+      lodVal.textContent = lodValueText(patch.mapLod);
+    }
+    if (patch.lodStream !== undefined) lodStreamCb.checked = patch.lodStream;
+    if (patch.lodDeep !== undefined) lodDeepCb.checked = patch.lodDeep;
+    syncLodDeepRow();
     if (patch.globe !== undefined) globeOn = patch.globe;
     syncAir3dRows();
   });

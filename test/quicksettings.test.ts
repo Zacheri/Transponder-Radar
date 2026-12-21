@@ -151,6 +151,7 @@ function setup(
   air3d: { on?: boolean; exag?: "auto" | number; globe?: boolean; mesh?: boolean } = {},
   motionOn = true,
   wave25b: { labelsOnly?: boolean; sizeMode?: "screen" | "world" } = {},
+  wave27: { lod?: number; stream?: boolean; deep?: boolean } = {},
 ) {
   const root = new FakeEl("div");
   const opts: QuickSettingsOpts = {
@@ -165,6 +166,12 @@ function setup(
     onLabelsOnly: vi.fn(),
     iconSizeMode: wave25b.sizeMode ?? "screen",
     onIconSizeMode: vi.fn(),
+    mapLodInitial: wave27.lod ?? 0,
+    onMapLod: vi.fn(),
+    lodStreamOn: wave27.stream ?? true,
+    onLodStream: vi.fn(),
+    lodDeepOn: wave27.deep ?? false,
+    onLodDeep: vi.fn(),
     air3dOn: air3d.on ?? true,
     air3dExag: air3d.exag ?? "auto",
     airMesh3dOn: air3d.mesh ?? true,
@@ -241,6 +248,17 @@ function setup(
     labelsCb: () => byAria("Labels only", "input"),
     worldCb: () => byAria("World-locked icons", "input"),
     iconScaleSlider: () => byAria("Icon size", "input"),
+    lodSlider: () => byAria("Map detail", "input"),
+    lodStreamCb: () => byAria("Stream at this detail", "input"),
+    lodDeepCb: () => byAria("Pre-warm deeper zooms", "input"),
+    lodDeepRow: () =>
+      must(
+        find(
+          panel,
+          (el) => el.tag === "div" && el.className.split(" ").includes("settings-lod-deep-row"),
+        ),
+        "deep-warm row",
+      ),
   };
 }
 
@@ -611,5 +629,62 @@ describe("quick settings world-lock row (wave 25b)", () => {
     expect(iconScaleSlider().min).toBe("25");
     expect(iconScaleSlider().max).toBe("500");
     expect(iconScaleSlider().step).toBe("5");
+  });
+});
+
+const lodReadout = (s: { lodSlider: () => FakeEl }): FakeEl =>
+  must(s.lodSlider().parent?.children.find((c) => c.tag === "span"), "LOD readout span");
+
+describe("quick settings map-detail (LOD) rows (wave 27)", () => {
+  it("the slider mirrors the settings Map tab and emits onMapLod with the parsed value", () => {
+    const { opts, lodSlider } = setup();
+    const slider = lodSlider();
+    expect(slider.min).toBe("0");
+    expect(slider.max).toBe("6");
+    expect(slider.step).toBe("1");
+    expect(slider.value).toBe("0");
+    expect(lodReadout({ lodSlider }).textContent).toBe("Full detail");
+    slider.value = "5";
+    slider.fire("input");
+    expect(opts.onMapLod).toHaveBeenCalledWith(5);
+    expect(lodReadout({ lodSlider }).textContent).toBe("+5 stages coarse");
+  });
+
+  it("stream defaults on and emits onLodStream on change", () => {
+    const { opts, lodStreamCb } = setup();
+    expect(lodStreamCb().checked).toBe(true);
+    lodStreamCb().checked = false;
+    lodStreamCb().fire("change");
+    expect(opts.onLodStream).toHaveBeenCalledWith(false);
+  });
+
+  it("the deep row hides while stream is on, in both seed and toggle postures", () => {
+    const { lodStreamCb, lodDeepRow } = setup();
+    expect(lodDeepRow().hidden).toBe(true);
+    lodStreamCb().checked = false;
+    lodStreamCb().fire("change");
+    expect(lodDeepRow().hidden).toBe(false);
+
+    const s = setup({}, {}, true, {}, { stream: false, deep: true });
+    expect(s.lodDeepRow().hidden).toBe(false);
+    expect(s.lodDeepCb().checked).toBe(true);
+    s.lodDeepCb().checked = false;
+    s.lodDeepCb().fire("change");
+    expect(s.opts.onLodDeep).toHaveBeenCalledWith(false);
+  });
+
+  it("sync({mapLod, lodStream, lodDeep}) updates the rows without emitting", () => {
+    const { ui, opts, lodSlider, lodStreamCb, lodDeepCb, lodDeepRow } = setup();
+    ui.sync({ mapLod: 4, lodStream: false, lodDeep: true });
+    expect(lodSlider().value).toBe("4");
+    expect(lodReadout({ lodSlider }).textContent).toBe("+4 stages coarse");
+    expect(lodStreamCb().checked).toBe(false);
+    expect(lodDeepRow().hidden).toBe(false);
+    expect(lodDeepCb().checked).toBe(true);
+    expect(opts.onMapLod).not.toHaveBeenCalled();
+    expect(opts.onLodStream).not.toHaveBeenCalled();
+    expect(opts.onLodDeep).not.toHaveBeenCalled();
+    ui.sync({ lodStream: true });
+    expect(lodDeepRow().hidden).toBe(true);
   });
 });
