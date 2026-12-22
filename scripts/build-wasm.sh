@@ -12,3 +12,11 @@ wc -c < src/map/air3d_kernel.wasm | xargs echo "air3d_kernel.wasm bytes:"
 cargo build --release --target wasm32-unknown-unknown --manifest-path rust/airframes/Cargo.toml
 cp rust/airframes/target/wasm32-unknown-unknown/release/airframes.wasm src/map/airframes_kernel.wasm
 wc -c < src/map/airframes_kernel.wasm | xargs echo "airframes_kernel.wasm bytes:"
+
+cargo build --release --target wasm32-unknown-unknown --manifest-path rust/codecs/Cargo.toml
+cp rust/codecs/target/wasm32-unknown-unknown/release/codecs.wasm server/patch_codecs.wasm
+wc -c < server/patch_codecs.wasm | xargs echo "patch_codecs.wasm bytes:"
+
+# Codec fixtures are generated, not built: regenerate with
+#   cargo run --release --manifest-path rust/codecs/Cargo.toml \
+#     --features fixtures -- test/fixtures/codecs

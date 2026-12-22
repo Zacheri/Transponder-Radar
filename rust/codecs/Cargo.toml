@@ -1,0 +1,34 @@
+[package]
+name = "codecs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+# cdylib = the wasm codec kernel (exports cfg'd to wasm32; the host build of
+# the lib is intentionally empty so the gen_fixtures bin needs no wasm
+# intrinsics). The bin is gated behind the `fixtures` feature so the
+# wasm32-unknown-unknown build never touches it — one crate instead of a
+# rust/codecs-tools split.
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "gen_fixtures"
+path = "src/bin/gen_fixtures.rs"
+required-features = ["fixtures"]
+
+[features]
+fixtures = []
+
+[dependencies]
+# Pure-Rust codecs ONLY (the wave-27 ruling): jpeg + png backends, no C.
+# (The plan said version "10"; the registry's newest is 0.25.x — pinned 0.25.)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]
