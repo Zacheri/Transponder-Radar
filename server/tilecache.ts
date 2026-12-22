@@ -892,8 +892,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     if (stitchDeps && src.stitch && !(src.stitch === "patch-best" && c.z > PATCH_LATEST_MAXZOOM)) {
       const res = await stitchTile(src.stitch, c.z, c.x, c.y, stitchDeps);
       if (res !== null) {
-        if (res.kind === "stitched" && res.stale) patchStaleDate = res.staleDate ?? null;
         if (res.kind !== "none") {
+          // status().patch (plan step 7): set when the plan painted from the
+          // stale set (stale stitch OR stale uniform mirror — both used the
+          // fallback), cleared by any fresh answer. Simple last-value.
+          patchStaleDate = res.stale ? res.staleDate ?? null : null;
           // Copy: the stitched body is a view into wasm memory. Verified at
           // store time like the wave-24 mirror — patch tiles serve forever.
           const body = Buffer.from(res.body);
@@ -941,15 +944,37 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // Same rank as latestRoute (confirmed first, refused last) but
         // beyond the router's 6-cap: the window days (today, yesterday) are
         // unconditional, and older days join ONLY when probe-confirmed —
-        // planTile's usable law says the stale fallback set must be proven
-        // days, and the ladder is where that proof lives.
-        const out: { sensor: GranuleSensor; date: string }[] = [];
+        // the mirror walk keeps the exact wave-24 d0..d3 shape. Refused
+        // pairs ride the walk (the walk's order is untouched) but arrive
+        // usable:false so the plan can never paint a placeholder day
+        // (planTile's usable law; the ladder carries the proof).
+        const out: { sensor: GranuleSensor; date: string; usable: boolean }[] = [];
         for (let d = 0; d < 4; d++) {
           const date = new Date(now() - d * 86_400_000).toISOString().slice(0, 10);
           const rank = (p: string): number =>
             confirmed.has(`${p}/${date}`) ? 0 : refLog.has(`${p}/${date}`) ? 2 : 1;
           for (const p of [...GIBS_PRODUCTS].sort((a, b) => rank(a) - rank(b))) {
-            if (d <= 1 || confirmed.has(`${p}/${date}`)) out.push({ sensor: p as GranuleSensor, date });
+            if (d <= 1 || confirmed.has(`${p}/${date}`)) {
+              out.push({ sensor: p as GranuleSensor, date, usable: rank(p) < 2 });
+            }
+          }
+        }
+        return out;
+      },
+      staleLadder: () => {
+        // The stale fallback walk (finding 3): CONFIRMED pairs only,
+        // freshest-first, ≤7 days back — separate from the d0..d3 mirror
+        // ladder on purpose (the mirror ladder never deepens; settled
+        // confirmed days deserve stale-reach beyond it). A refuted pair
+        // that was later re-confirmed stays eligible: confirmation is the
+        // newer truth, and tile()'s placeholder refusal is the backstop.
+        const out: { sensor: GranuleSensor; date: string }[] = [];
+        for (let d = 1; d <= 7; d++) {
+          const date = new Date(now() - d * 86_400_000).toISOString().slice(0, 10);
+          const rank = (p: string): number =>
+            confirmed.has(`${p}/${date}`) ? 0 : refLog.has(`${p}/${date}`) ? 2 : 1;
+          for (const p of [...GIBS_PRODUCTS].sort((a, b) => rank(a) - rank(b))) {
+            if (confirmed.has(`${p}/${date}`)) out.push({ sensor: p as GranuleSensor, date });
           }
         }
         return out;

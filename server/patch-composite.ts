@@ -11,9 +11,14 @@
 // Byte-identity (the wave's regression-safety promise): whenever a tile
 // wholly resolves to ONE candidate — single granule covering everything,
 // composite-level plan, uniform plan, or the degrade paths — the candidate
-// body is mirrored UNTOUCHED through the exact candidate order the wave-24
-// route uses, no codec ever runs, and the patch key stores those bytes,
-// byte-identical to pre-wave-27 routeTile behavior. stitchTile never throws
+// body is mirrored UNTOUCHED, no codec ever runs, and the patch key stores
+// those bytes. For a uniform plan the mirrored body is the PLAN WINNER's
+// (per-block newest-strip law applies even when nothing stitches, spec
+// carve-out "inside ONE scan's covering sensor" = the winner); the wave-24
+// ladder walk remains, as the degrade when the winner's fetch fails — so
+// whenever the wave-24 route would have won the same pair (the common
+// case), the served bytes are byte-identical to pre-wave-27 routeTile.
+// stitchTile never throws
 // and never half-composes: its outcomes are mirror / stitched / none, and
 // null answers "not applicable" (mosaic-only zoom) so the caller routes.
 //
@@ -68,8 +73,10 @@ export interface SlippyTile {
 
 /**
  * Where the stitch stood for this tile:
- * - mirror: a candidate body, untouched (uniform shortcut or degrade) —
- *   stored and served exactly like the wave-24 route's win;
+ * - mirror: a candidate body, untouched (the uniform plan's winner, or a
+ *   degrade) — stored and served exactly like the wave-24 route's win;
+ *   a stale uniform plan (all cells on the fallback) mirrors that day and
+ *   carries `stale`/`staleDate` like a stale stitch;
  * - stitched: freshly composed jpeg; `stale` = the fallback painted a region
  *   (feeds status().patch.staleDate);
  * - none: nothing answerable (the caller 502s like an exhausted ladder).
@@ -106,13 +113,20 @@ export interface RouteTally {
  * It may reject — treated as null.
  */
 export interface StitchDeps {
-  /** GIBS candidate ladder: date-newest first, within a day in the cache's
-   * route order (confirmed-first). The mirror walk consumes it in this
-   * exact order; today/prev/stale roles derive from each entry's date.
-   * Producer contract: entries older than the window days are the plan's
-   * stale fallback set, so per planTile's usable law they must be PROVEN
-   * days (probe-confirmed) — the ladder, not the stitcher, owns that. */
-  gibsLadder(): { sensor: GranuleSensor; date: string }[];
+  /** GIBS candidate ladder for the MIRROR walk: date-newest first, within a
+   * day in the cache's route order (confirmed-first). The mirror walk
+   * consumes it in this exact order; today/prev/stale roles derive from each
+   * entry's date. `usable` carries the confirmation truth (finding 6): a
+   * placeholder-refused pair still rides the walk (the wave-24 order is
+   * untouched) but planTile never paints it (SensorDay's usable law). */
+  gibsLadder(): { sensor: GranuleSensor; date: string; usable: boolean }[];
+  /** The stale fallback set: PROVEN pairs only — probe-CONFIRMED (source,
+   * date) pairs, freshest-first, bounded walk (≤7 d). Deliberately SEPARATE
+   * from the mirror ladder: the mirror ladder stays the byte-identical
+   * wave-24 d0..d3 shape, while the stale set needs the longer reach a
+   * settled confirmed day deserves. Stale picks are day-level, so no
+   * granule index is consulted here. */
+  staleLadder(): { sensor: GranuleSensor; date: string }[];
   /** patch-best's mosaic probes (esri, usgs, cloudless where z allows):
    * answered first wins whole-tile, mirroring wave-24 priorities. */
   mosaicLadder(z: number): string[];
@@ -435,8 +449,11 @@ export async function stitchTile(
   deps: StitchDeps,
 ): Promise<StitchResult | null> {
   if (z > GIBS_MAX_Z) return null; // mosaic-only zoom: the router knows better
-  const ladder = deps.gibsLadder();
-  const now = deps.now();
+  // The deps reads run INSIDE the try below (a throwing ladder/clock must
+  // land on the catch's log + degrade posture, never on the caller); these
+  // starters only keep the closures below valid before assignment.
+  let ladder: { sensor: GranuleSensor; date: string; usable: boolean }[] = [];
+  let now = 0;
   let fetched = 0;
   const held = new Map<string, Uint8Array>();
   // A candidate that failed this tile is dead for this tile too (mirrorFrom
@@ -486,6 +503,8 @@ export async function stitchTile(
   };
 
   try {
+    ladder = deps.gibsLadder();
+    now = deps.now();
     // patch-best: mosaics first, exactly today's priorities — an answered
     // mosaic is the best detail there is and mirrors untouched.
     if (view === "patch-best") {
@@ -516,7 +535,9 @@ export async function stitchTile(
           source: e.sensor,
           date: e.date,
           tier: HR_SENSORS.includes(e.sensor) ? "hr" : "lr",
-          usable: true,
+          // The ladder entry's confirmation truth (finding 6): a refused
+          // pair stays in the mirror walk but can never win a cell.
+          usable: e.usable,
           granules,
         };
       }),
@@ -535,7 +556,24 @@ export async function stitchTile(
     for (const d of dayLists) {
       if (d.date === today || d.date === prev) todays.push(d);
       if (d.date === prev) prevDay.push(d);
+      // The d2/d3 mirror-ladder days that land here (confirmed-only by the
+      // producer) are the wave-24 shape and stay as-is; the stale set's
+      // real source is the SEPARATE confirmed-only ≤7 d walk below — the
+      // split is intentional (finding 3): the mirror ladder never deepens
+      // past d3 (byte-identity), the stale set is not capped at d3.
       if (d.date !== today && d.date !== prev) staleDays.push(d);
+    }
+    // Stale picks are day-level (stalePick ignores granules), so the
+    // staleLadder entries need no granule-index read; granules: null is
+    // the day-level semantics here, not the "index down" case.
+    for (const e of deps.staleLadder()) {
+      staleDays.push({
+        source: e.sensor,
+        date: e.date,
+        tier: HR_SENSORS.includes(e.sensor) ? "hr" : "lr",
+        usable: true,
+        granules: null,
+      });
     }
 
     const plan = planTile({ view, now, tile: { z, x, y }, todays, prevDay, stale: staleDays });
@@ -552,7 +590,30 @@ export async function stitchTile(
     };
     for (const c of plan.cells) if (c !== null) addRegion(c);
     if (plan.fallback !== null) addRegion(plan.fallback);
-    if (regions.length <= 1) return await mirrorFrom(); // uniform (incl. all-null)
+    // Uniform plan — one winner owns every cell (incl. the all-null +
+    // stale-fallback case, whose single region IS the fallback): the PLAN
+    // is the truth, so mirror the WINNER's composite body untouched. The
+    // spec's per-block newest-strip policy applies inside one scan's
+    // covering sensor — the winner — even when nothing actually stitches;
+    // the wave-24 ladder walk survives as the DEGRADE only (winner dead or
+    // no winner at all).
+    if (regions.length <= 1) {
+      const winner = regions[0];
+      if (winner !== undefined) {
+        const body = await fetchInto(winner.source, winner.date);
+        if (body !== null) {
+          if (!hitCounted) {
+            deps.stats.hits++;
+            hitCounted = true;
+          }
+          deps.stats.mirrored++;
+          return plan.stale
+            ? { kind: "mirror", body, stale: true, staleDate: plan.fallback?.date ?? null }
+            : { kind: "mirror", body };
+        }
+      }
+      return await mirrorFrom(); // degrade: the exact wave-24 walk
+    }
 
     const codecs = deps.codecs();
     if (codecs === null) {

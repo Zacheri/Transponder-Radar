@@ -242,11 +242,16 @@ interface LadderEntry {
   sensor: GranuleSensor;
   date: string;
   granules: Granule[] | null;
-  confirmed?: boolean;
+  /** false = placeholder-refused pair: the mirror walk still tries it,
+   * the plan must never paint it (default true). */
+  usable?: boolean;
 }
 
 interface StitchFixture {
   ladder: LadderEntry[];
+  /** The staleLadder input: the CONFIRMED-only fallback walk. Entries here
+   * never go through the granule index (stale picks are day-level). */
+  stale?: LadderEntry[];
   composites: Record<string, Uint8Array | null>; // "sensor:date" → body (null = 502)
   mosaics?: Record<string, Uint8Array | null>;
   codecsOn?: boolean;
@@ -259,7 +264,8 @@ function makeStitch(fx: StitchFixture) {
   const granulesBy = new Map<string, Granule[] | null>();
   for (const e of fx.ladder) granulesBy.set(`${e.sensor}:${e.date}`, e.granules);
   const deps: StitchDeps = {
-    gibsLadder: () => fx.ladder.map((e) => ({ sensor: e.sensor, date: e.date })),
+    gibsLadder: () => fx.ladder.map((e) => ({ sensor: e.sensor, date: e.date, usable: e.usable !== false })),
+    staleLadder: () => (fx.stale ?? []).map((e) => ({ sensor: e.sensor, date: e.date })),
     mosaicLadder: () => (fx.mosaics ? Object.keys(fx.mosaics) : []),
     fetchCandidate: async (source, date) => {
       calls.push({ source, date });
@@ -314,6 +320,7 @@ const pxAt = (img: Uint8Array, px: number, py: number): [number, number, number]
 };
 const isRed = (p: [number, number, number]): boolean => p[0] > 128 && p[2] < 128;
 const isBlue = (p: [number, number, number]): boolean => p[2] > 128 && p[0] < 128;
+const isGreen = (p: [number, number, number]): boolean => p[1] > 128 && p[0] < 128 && p[2] < 128;
 
 // The strip-scenario tile from task 5: z4 x15 y7 → lon [157.5,180]. Two
 // strips split at lon 168.75° = px 128.0 = the cell col 8 boundary. (Rows:
@@ -450,6 +457,96 @@ describe("mirror shortcut: byte-identity is the wave's promise", () => {
   });
 });
 
+// ───────────────────────── uniform mirror = the PLAN WINNER (finding 1) ─────────────────────────
+
+describe("uniform mirror: the plan's winner ships, not the ladder head", () => {
+  // A fresher noaa20 strip covers EVERY cell; the ladder head is aqua. The
+  // spec's newest-strip policy decides per pixel-block even for a uniform
+  // plan, so the mirror is the WINNER's composite. The wave-24 ladder walk
+  // survives as the degrade only (next test).
+  it("uniform plan won by the second ladder entry mirrors the WINNER's body (head never fetched)", async () => {
+    const WHOLE = g("ALL", NOW - HOUR, box(150, 185, -80, 85)); // fresher than COVER
+    const COVER = g("CVR", NOW - 10 * HOUR, box(150, 185, -80, 85));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [COVER] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [WHOLE] },
+      ],
+      composites: { "gibs-aqua:2026-12-20": RED, "gibs-noaa20:2026-12-20": BLUE },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(BLUE)); // the winner, untouched
+    expect(f.calls).toEqual([{ source: "gibs-noaa20", date: DAY }]); // head never asked
+    expect(f.stats).toMatchObject({ mirrored: 1, stitched: 0, codecFail: 0 });
+  });
+
+  it("uniform plan whose winner fetch fails → the wave-24 ladder mirror still serves (degrade)", async () => {
+    const WHOLE = g("ALL", NOW - HOUR, box(150, 185, -80, 85));
+    const COVER = g("CVR", NOW - 10 * HOUR, box(150, 185, -80, 85));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [COVER] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [WHOLE] },
+      ],
+      composites: { "gibs-aqua:2026-12-20": RED, "gibs-noaa20:2026-12-20": null }, // winner 502s
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(RED)); // head via the walk
+    expect(f.calls).toEqual([
+      { source: "gibs-noaa20", date: DAY }, // the winner, tried and failed
+      { source: "gibs-aqua", date: DAY }, // dead-set + first-hit: the walk never re-asks the winner
+    ]);
+    expect(f.stats).toMatchObject({ mirrored: 1, misses: 1 });
+  });
+
+  // Finding 2: SensorDay assembly order IS patch-stitch's documented tie
+  // order (publication priority gibs-aqua, gibs, gibs-noaa20 — HR tier
+  // first). Exact tie at TILE z4 x15 y7: A (west half) is aqua's, B (east
+  // half) exists on BOTH gibs and noaa20 at the same startMs. planTile
+  // breaks the tie by array order, so gibs must win the east half — a
+  // [aqua, noaa20, gibs] assembly would give the LR strip the tie.
+  it("exact startMs tie: gibs beats gibs-noaa20 in patch-latest (tier-first assembly order)", async () => {
+    const A_TIE = g("A", NOW - 4 * HOUR, box(150, 168.75, -30, 40));
+    const B_TIE = g("B", NOW - 4 * HOUR, box(168.75, 182, -30, 40));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [A_TIE] },
+        { sensor: "gibs", date: DAY, granules: [B_TIE] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [B_TIE] },
+      ],
+      composites: {
+        "gibs-aqua:2026-12-20": RED,
+        "gibs:2026-12-20": GREEN,
+        "gibs-noaa20:2026-12-20": BLUE,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("stitched"); // two regions (A|B), tie resolved not merged
+    expect(isRed(pxAt(win(res).body, 64, 128))).toBe(true); // west half: A
+    expect(isGreen(pxAt(win(res).body, 192, 128))).toBe(true); // east half: gibs's B, not noaa20's
+    expect(f.calls.some((c) => c.source === "gibs-noaa20")).toBe(false);
+  });
+
+  it("a refused (usable: false) ladder pair never paints a cell but the mirror walk still tries it", async () => {
+    // Finding 6: confirmation truth rides the ladder entry. The head is
+    // placeholder-refused → planTile must skip it, so the single usable
+    // entry covers everything (uniform) and its body mirrors.
+    const WHOLE = g("ALL", NOW - HOUR, box(150, 185, -80, 85));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [WHOLE], usable: false },
+        { sensor: "gibs-noaa20", date: DAY, granules: [WHOLE] },
+      ],
+      composites: { "gibs-aqua:2026-12-20": RED, "gibs-noaa20:2026-12-20": BLUE },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(BLUE)); // no refused pair in the plan
+  });
+});
+
 // ───────────────────────── total degrade ─────────────────────────
 
 describe("degrade is total: never a throw, never a hole", () => {
@@ -515,7 +612,8 @@ describe("degrade is total: never a throw, never a hole", () => {
 
   it("a granules index that THROWS degrades to composite-level (null), not a failure", async () => {
     const deps: StitchDeps = {
-      gibsLadder: () => [{ sensor: "gibs-aqua", date: DAY }],
+      gibsLadder: () => [{ sensor: "gibs-aqua", date: DAY, usable: true }],
+      staleLadder: () => [],
       mosaicLadder: () => [],
       fetchCandidate: async () => RED,
       granules: {
@@ -536,7 +634,8 @@ describe("degrade is total: never a throw, never a hole", () => {
 
   it("a throwing fetchCandidate never propagates", async () => {
     const deps: StitchDeps = {
-      gibsLadder: () => [{ sensor: "gibs-aqua", date: DAY }],
+      gibsLadder: () => [{ sensor: "gibs-aqua", date: DAY, usable: true }],
+      staleLadder: () => [],
       mosaicLadder: () => [],
       fetchCandidate: async () => {
         throw new Error("socket died");
@@ -557,10 +656,8 @@ describe("stale fallback", () => {
   it("cells outside every window day paint the fallback composite and flip stale + staleDate", async () => {
     const farWest = g("NW", NOW - HOUR, box(150, 162, -30, 40)); // covers cols 0..2 only
     const f = makeStitch({
-      ladder: [
-        { sensor: "gibs-aqua", date: DAY, granules: [farWest] },
-        { sensor: "gibs-aqua", date: PREV2, granules: [], confirmed: true },
-      ],
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [farWest] }],
+      stale: [{ sensor: "gibs-aqua", date: PREV2, granules: null }],
       composites: {
         "gibs-aqua:2026-12-20": RED,
         "gibs-aqua:2026-12-18": BLUE,
@@ -578,10 +675,8 @@ describe("stale fallback", () => {
   it("a failing fallback composite → whole-tile mirror (M2 closed: no hole ships)", async () => {
     const farWest = g("NW", NOW - HOUR, box(150, 162, -30, 40));
     const f = makeStitch({
-      ladder: [
-        { sensor: "gibs-aqua", date: DAY, granules: [farWest] },
-        { sensor: "gibs-aqua", date: PREV2, granules: [], confirmed: true },
-      ],
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [farWest] }],
+      stale: [{ sensor: "gibs-aqua", date: PREV2, granules: null }],
       composites: {
         "gibs-aqua:2026-12-20": RED,
         "gibs-aqua:2026-12-18": null, // stale day 502s
@@ -590,6 +685,35 @@ describe("stale fallback", () => {
     const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
     expect(win(res).kind).toBe("mirror");
     expect(Buffer.from(win(res).body)).toEqual(Buffer.from(RED));
+  });
+
+  it("stale set: a CONFIRMED day-5 composite is reachable; unconfirmed day-2 is not (findings 3+6)", async () => {
+    // The same tile+strip geometry as the stale test above: farWest covers
+    // cols 0..2, the rest needs the fallback. The mirror ladder (wave-24's
+    // d0..d3) carries NO confirmed day-5 pair — the stale set is reached
+    // through its own ≤7 d confirmed-only walk, not through the ladder.
+    // Day-2 (prev-1) joins the mirror ladder UNCONFIRMED (it is neither
+    // today nor yesterday, and unconfirmed → the ladder excludes it — the
+    // wave-24 proof law); if it leaked into the stale set it would beat
+    // day-5 on freshness and this tile would 502 the fallback (RED).
+    const farWest = g("NW", NOW - HOUR, box(150, 162, -30, 40));
+    const D5 = "2026-12-15"; // 5 days back, probe-confirmed
+    const f = makeStitch({
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [farWest] }],
+      stale: [{ sensor: "gibs-aqua", date: D5, granules: null }],
+      composites: {
+        "gibs-aqua:2026-12-20": RED,
+        "gibs-aqua:2026-12-15": GREEN,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("stitched");
+    expect(win(res).stale).toBe(true);
+    expect(win(res).staleDate).toBe(D5);
+    expect(isGreen(pxAt(win(res).body, 192, 128))).toBe(true); // day-5 fallback paints
+    // The unconfirmed day-2 was never even fetched (absent from the stale
+    // walk by construction; RED-2 guards the boundary at tilecache level).
+    expect(f.calls.some((c) => c.date === "2026-12-19" && c.source === "gibs-aqua")).toBe(false);
   });
 });
 
@@ -851,6 +975,75 @@ describe("router wiring: routeTile stitches when deps are wired", () => {
     expect(r.status).toBe(200);
     expect(Buffer.compare((r as { body: Buffer }).body, Buffer.from(RED))).toBe(0);
     expect(cache.status().routes).toMatchObject({ stitched: 0, mirrored: 1, codecFail: 1 });
+  });
+
+  it("stale walk: a confirmed day-4 pair is stale-reachable; an unconfirmed day-2 pair never joins (findings 3+6)", async () => {
+    // NOW = 2026-12-20, so D4 is 4 days back — BEYOND the wave-24 mirror
+    // ladder's d0..d3 reach. Confirmed, so the separate ≤7 d stale walk
+    // must find it; D2 (2 days back) carries REAL bytes but no
+    // confirmation, so neither walk may ever fetch it.
+    const D4 = "2026-12-16";
+    const D2 = "2026-12-18";
+    const { cache, urls } = await wiringCache((u) =>
+      u.includes("VIIRS_NOAA20") && u.includes(D4)
+        ? { ok: true, body: GREEN }
+        : u.includes("VIIRS_NOAA20") && u.includes(D2)
+          ? { ok: true, body: RED } // forbidden fruit: real, unconfirmed
+          : { ok: false, status: 404 },
+    );
+    expect((await cache.confirm("gibs-noaa20", D4)).status).toBe(200);
+    wire(cache, {
+      "gibs-aqua:2026-12-20": [],
+      "gibs-noaa20:2026-12-20": [],
+      "gibs:2026-12-20": [],
+      "gibs-aqua:2026-12-19": [],
+      "gibs-noaa20:2026-12-19": [],
+      "gibs:2026-12-19": [],
+    });
+    const r = await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg");
+    expect(r.status).toBe(200); // before the fix: 502 — the stale set died at d3
+    expect(Buffer.compare((r as { body: Buffer }).body, Buffer.from(GREEN))).toBe(0); // stale uniform → the day-4 body mirrors untouched
+    expect(cache.status().patch.staleDate).toBe(D4);
+    expect(urls.some((u) => u.includes(D2))).toBe(false);
+  });
+
+  it("status().patch.staleDate: set by a stale answer, cleared by a fresh stitch, set again (plan step 7)", async () => {
+    const D4 = "2026-12-16";
+    const { cache } = await wiringCache((u) =>
+      u.includes("VIIRS_NOAA20") && u.includes(D4)
+        ? { ok: true, body: GREEN }
+        : u.includes("MODIS_Aqua") && u.includes("2026-12-20")
+          ? { ok: true, body: RED }
+          : { ok: false, status: 404 },
+    );
+    expect((await cache.confirm("gibs-noaa20", D4)).status).toBe(200);
+    // A: an Atlantic tile nothing covers → the stale fallback answers → SET.
+    wire(cache, {
+      "gibs-aqua:2026-12-20": [],
+      "gibs-noaa20:2026-12-20": [],
+      "gibs:2026-12-20": [],
+      "gibs-aqua:2026-12-19": [],
+      "gibs-noaa20:2026-12-19": [],
+      "gibs:2026-12-19": [],
+    });
+    expect((await cache.tile("patch-latest", undefined, "3", "4", "4", "jpg")).status).toBe(200);
+    expect(cache.status().patch.staleDate).toBe(D4);
+    // B: the W|E strip fixture fully covers z4 x15 y7 → fresh stitch →
+    // CLEARED (fixture note: x15 y7 is the one tile the strips span
+    // completely — every other coordinate leaves holes and would go stale).
+    wire(cache, {
+      "gibs-aqua:2026-12-20": [WEST_STRIP, EAST_STRIP],
+      "gibs-noaa20:2026-12-20": [],
+      "gibs:2026-12-20": [],
+      "gibs-aqua:2026-12-19": [],
+      "gibs-noaa20:2026-12-19": [],
+      "gibs:2026-12-19": [],
+    });
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg")).status).toBe(200);
+    expect(cache.status().patch.staleDate).toBeNull();
+    // C: another uncovered tile (lon [-180,-135]) → stale again → SET.
+    expect((await cache.tile("patch-latest", undefined, "3", "0", "4", "jpg")).status).toBe(200);
+    expect(cache.status().patch.staleDate).toBe(D4);
   });
 });
 
