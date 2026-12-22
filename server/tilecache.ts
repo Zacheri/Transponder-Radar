@@ -199,6 +199,12 @@ export function defaultSources(cartoKey = ""): Record<string, TileSource> {
 }
 
 const MAX_Z = 19; // global shape cap (>= every source's maxzoom)
+// Patchwork router ladders (registered in createTileCache). The routers live
+// in the instance registry (their route order reads instance state), so
+// these constants ARE the registry maxzoom's single truth — the warmTarget
+// drift pin (test/tile-warm.test.ts) anchors the client table here.
+export const PATCH_LATEST_MAXZOOM = 9;
+export const PATCH_BEST_MAXZOOM = 19;
 export const TILE_CACHE_MAX_BYTES_DEFAULT = 524_288_000; // 500 MB
 const CACHE_CONTROL = "public, max-age=86400";
 
@@ -418,7 +424,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     sources.set("patch-latest", {
       url: routerThrow,
       ext: "jpg",
-      maxzoom: 9,
+      maxzoom: PATCH_LATEST_MAXZOOM,
       router: latestRoute,
     });
   }
@@ -426,7 +432,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     sources.set("patch-best", {
       url: routerThrow,
       ext: "jpg",
-      maxzoom: 19,
+      maxzoom: PATCH_BEST_MAXZOOM,
       router: bestRoute,
     });
   }
@@ -973,6 +979,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           tally.refused++;
           warmLifetime.refused++;
         } else {
+          // M1 note: a failed store (disk error/evict race) still served
+          // fetched bytes this pass, so warm counts it fetched — tile()
+          // answers that way by design, and a retry on the next aim heals.
           tally.fetched++;
           warmLifetime.fetched++;
         }
@@ -987,17 +996,35 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
-  // Eager high-res pre-fetch (wave 27-A): flatten the ranges (malformed ones
-  // — validator-guarded, defensive anyway — are skipped here; well-formed
-  // coords a source's ladder cannot carry 404-refuse through tile()), then
-  // drain the coord list through exactly WARM_CONCURRENCY workers (plan law
-  // 2: half a browser's per-host HTTP/1.1 budget, so warm fetches never
-  // starve the map's own tile requests on this same local origin).
-  async function warm(sourceName: string, date: string | undefined, ranges: WarmRange[]): Promise<WarmTally> {
+  let warmTail: Promise<void> = Promise.resolve();
+
+  // The public warm entry serializes on warmTail: WARM_CONCURRENCY is then
+  // GLOBAL across overlapping frames (a pan every second during a draining
+  // warm would otherwise stack queues and starve the map's own requests —
+  // fix round 1, I1). Late frames queue; the day cap bounds the backlog.
+  function warm(sourceName: string, date: string | undefined, ranges: WarmRange[]): Promise<WarmTally> {
+    const run = warmTail.then(() => runWarm(sourceName, date, ranges));
+    warmTail = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  // Eager high-res pre-fetch (wave 27-A): flatten the ranges, then drain the
+  // coord list through exactly WARM_CONCURRENCY workers (plan law 2: half a
+  // browser's per-host HTTP/1.1 budget; the GLOBAL ceiling rides warm()'s
+  // tail above). Malformed ranges are skipped here; hostile ones (fix round
+  // 1, C1 mirror of the hub bound: negatives, 2**z overruns, z past MAX_Z)
+  // are skipped BEFORE the flatten loop — 2**54 endpoints would spin it
+  // forever (x++ rounds onto itself) — while well-formed coords a source's
+  // ladder cannot carry 404-refuse through tile() and count as refused.
+  async function runWarm(sourceName: string, date: string | undefined, ranges: WarmRange[]): Promise<WarmTally> {
     const coords: WarmCoord[] = [];
     for (const r of ranges) {
       if (!Number.isInteger(r.z) || !Number.isInteger(r.x0) || !Number.isInteger(r.x1) || !Number.isInteger(r.y0) || !Number.isInteger(r.y1)) continue;
       if (r.x1 < r.x0 || r.y1 < r.y0) continue;
+      if (r.z < 0 || r.z > MAX_Z || r.x0 < 0 || r.y0 < 0 || r.x1 >= 2 ** r.z || r.y1 >= 2 ** r.z) continue;
       for (let x = r.x0; x <= r.x1; x++) {
         for (let y = r.y0; y <= r.y1; y++) coords.push({ z: r.z, x, y });
       }
@@ -1007,6 +1034,8 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     if (!src) {
       // Unknown source: every coord refuses (tile() would 404 the same
       // way — short-circuited because the ext lookup is per-source).
+      // M4 note: nothing is fetched, so the day cap is NOT consumed —
+      // budget is spent on real work only (adsb pause shape).
       tally.refused = coords.length;
       warmLifetime.refused += coords.length;
       return tally;
@@ -1037,6 +1066,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       placeholdersRefused: refused,
       placeholdersPurged: purged,
       routes,
+      // M3 note: `today` reflects the last warmRollover — a midnight-new
+      // read before the next warm shows yesterday's count, exactly the
+      // adsb dayCount/paused display shape (status() never rolls state).
       warms: { ...warmLifetime, today: warmToday },
     };
   }

@@ -2061,4 +2061,49 @@ describe("warm() — eager high-res queue (wave 27-A)", () => {
     await cache.init();
     expect(cache.status().warms).toEqual({ fetched: 0, cached: 0, refused: 0, today: 0 });
   });
+
+  it("concurrency is GLOBAL: two overlapping warm() calls never exceed 2 in flight", async () => {
+    // I1 fix round 1: per-call concurrency let a pan during a draining warm
+    // stack a second concurrency-2 queue on top of the first. warm() calls
+    // serialize on one promise-chain tail, so the in-flight ceiling holds
+    // across frames; the second frame's coords simply queue behind.
+    const dir = await tmpDir();
+    let active = 0;
+    let peak = 0;
+    const { fetchImpl } = upstream(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 10));
+      active--;
+      return { ok: true, body: png(4, 4096) };
+    });
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    // Two frames, deliberately overlapping: 4 coords each, neither awaited
+    // between the calls (per-call concurrency would peak at 4).
+    const p1 = cache.warm("carto", undefined, [{ z: 5, x0: 8, x1: 9, y0: 8, y1: 9 }]);
+    const p2 = cache.warm("carto", undefined, [{ z: 6, x0: 33, x1: 34, y0: 33, y1: 34 }]);
+    const [t1, t2] = await Promise.all([p1, p2]);
+    expect(t1).toEqual({ fetched: 4, cached: 0, refused: 0 });
+    expect(t2).toEqual({ fetched: 4, cached: 0, refused: 0 });
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it("hostile ranges are skipped in the flatten, never looped over (C1 mirror)", async () => {
+    // The hub refuses these; a direct cache.warm call must not hang either:
+    // 2**54 would spin the flatten loop forever (x++ rounds onto itself),
+    // and negatives/2**z overruns would queue coords tile() can never serve.
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(7) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const t = await cache.warm("carto", undefined, [
+      { z: 0, x0: 2 ** 54, x1: 2 ** 54, y0: 0, y1: 0 },
+      { z: 12, x0: -1, x1: 1, y0: 0, y1: 0 },
+      { z: 1, x0: 0, x1: 2, y0: 0, y1: 0 },
+      { z: 2 ** 40, x0: 0, x1: 0, y0: 0, y1: 0 },
+    ]);
+    expect(t).toEqual({ fetched: 0, cached: 0, refused: 0 }); // skipped, not refused: hostile coords are never queued
+    expect(urls).toHaveLength(0);
+  });
 });

@@ -410,9 +410,26 @@ describe("parseClientMessage (tile.warm, wave 27-A)", () => {
   });
 
   it("boundary: z = 0 and z = 19 pass, z = 20 drops", () => {
-    expect(parse({ ranges: [range({ z: 0 })] })).not.toBeNull();
+    // z 0 needs on-ladder coords (x1/y1 must be 0 — fix round 1 tightened
+    // the old over-ladder {z:0,x1:1} spelling into a refusal, on purpose).
+    expect(parse({ ranges: [{ z: 0, x0: 0, x1: 0, y0: 0, y1: 0 }] })).not.toBeNull();
     expect(parse({ ranges: [range({ z: 19 })] })).not.toBeNull();
     expect(parse({ ranges: [range({ z: 20 })] })).toBeNull();
+  });
+
+  it("bounds x/y to the z ladder: negatives, 2**z overruns and float-scale coords drop", () => {
+    // C1 fix round 1: the reviewer's hang was {z:0,x0:2**54,x1:2**54} —
+    // integers, ordered, 1 "tile", and x++ rounds back onto itself. Range
+    // coords must live on the z ladder the hub already validated (z ≤ 19
+    // makes the bound tiny); negative spellings refuse with them.
+    expect(parse({ ranges: [{ z: 0, x0: 2 ** 54, x1: 2 ** 54, y0: 0, y1: 0 }] })).toBeNull();
+    expect(parse({ ranges: [range({ x0: -1 })] })).toBeNull();
+    expect(parse({ ranges: [range({ y0: -2 })] })).toBeNull();
+    expect(parse({ ranges: [range({ z: 1, x0: 0, x1: 2 })] })).toBeNull(); // x1 ≥ 2**1
+    expect(parse({ ranges: [range({ z: 1, x0: 0, x1: 1, y0: 0, y1: 2 })] })).toBeNull(); // y1 ≥ 2**1
+    // Ladder-true z0 (the only tile that exists) and z1 corners pass:
+    expect(parse({ ranges: [{ z: 0, x0: 0, x1: 0, y0: 0, y1: 0 }] })).not.toBeNull();
+    expect(parse({ ranges: [{ z: 1, x0: 0, x1: 1, y0: 0, y1: 1 }] })).not.toBeNull();
   });
 
   it("drops bad source names", () => {

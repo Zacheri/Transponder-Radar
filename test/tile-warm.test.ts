@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { defaultSources, PATCH_BEST_MAXZOOM, PATCH_LATEST_MAXZOOM } from "../server/tilecache.js";
 import {
   tileRanges,
   warmTarget,
@@ -101,5 +102,49 @@ describe("tileRanges — viewport → per-zoom tile ranges", () => {
     expect(
       tileRanges({ west: 179.9, south: 0.02, east: 190.05, north: 0.05, zoom: 10.2, natural: 19, deep: false }),
     ).toEqual([{ z: 12, x0: 4094, x1: 4095, y0: 2047, y1: 2047 }]);
+  });
+});
+
+describe("warmTarget naturals match the server registry (drift pin)", () => {
+  // The natural maxzooms are a THIRD copy of the table (client source
+  // builders, server registry, this module). The registry is the pipeline
+  // warm actually runs through, so it is the pin's anchor: if a source's
+  // ladder moves here, the tile() 404-refusal moves with it — and this test
+  // fails until warmTarget moves too. (carto renders z22 client-side but
+  // the registry caps at z19 — the pin follows the registry, per review.)
+  const CASES: ["carto" | "gibs" | "cloudless" | "esri" | "usgs" | "patch-latest" | "patch-best", "gibs" | "gibs-aqua" | "gibs-noaa20"][] = [
+    ["carto", "gibs"],
+    ["gibs", "gibs"],
+    ["gibs", "gibs-aqua"],
+    ["gibs", "gibs-noaa20"],
+    ["cloudless", "gibs"],
+    ["esri", "gibs"],
+    ["usgs", "gibs"],
+    ["patch-latest", "gibs"],
+    ["patch-best", "gibs"],
+  ];
+
+  it("every choice's natural equals its registry maxzoom", () => {
+    // The patch routers register inside createTileCache (route order reads
+    // instance state), so their registry truth is the exported constants
+    // the registration uses.
+    const registry = defaultSources("test-key");
+    const routerMaxzoom: Record<string, number> = {
+      "patch-latest": PATCH_LATEST_MAXZOOM,
+      "patch-best": PATCH_BEST_MAXZOOM,
+    };
+    for (const [choice, product] of CASES) {
+      const target = warmTarget(choice, product, "2026-11-30");
+      expect(target, choice).not.toBeNull();
+      const natural = target!.source in routerMaxzoom
+        ? routerMaxzoom[target!.source]
+        : registry[target!.source]?.maxzoom;
+      expect([choice, product, target!.natural, natural]).toEqual([
+        choice,
+        product,
+        natural,
+        natural,
+      ]);
+    }
   });
 });

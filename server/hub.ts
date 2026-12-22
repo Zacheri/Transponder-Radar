@@ -183,9 +183,17 @@ const warmRangeOk = (v: unknown): boolean => {
   const ints = [r.z, r.x0, r.x1, r.y0, r.y1];
   if (!ints.every((n) => typeof n === "number" && Number.isInteger(n))) return false;
   const [z, x0, x1, y0, y1] = ints as number[];
+  // Coords must live ON the z ladder: an unvalidated x could be 2**54 —
+  // ordered, single-"tile", and x++ in the consumer's flatten rounds back
+  // onto itself → infinite synchronous loop (fix round 1, C1). z ≤ 19 is
+  // checked first, so 2 ** z stays tiny; negatives refuse with them (M2).
   return (
     z >= 0 &&
     z <= 19 &&
+    x0 >= 0 &&
+    y0 >= 0 &&
+    x1 < 2 ** z &&
+    y1 < 2 ** z &&
     x0 <= x1 &&
     y0 <= y1 &&
     (x1 - x0 + 1) * (y1 - y0 + 1) <= WARM_MAX_RANGE_TILES
