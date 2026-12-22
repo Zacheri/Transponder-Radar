@@ -34,6 +34,7 @@ import { createComposer } from "./compose.js";
 import { createAdsbFill, type AdsbPoint } from "./adsb-fill.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
+import { createGranuleIndex, GIBS_SENSORS, type GranuleIndex } from "./gibs-granules.js";
 import { createKeysStore, registerKeyRoutes } from "./keys.js";
 import { renderCatalog } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
@@ -62,6 +63,10 @@ export interface ServerDeps {
   // Tile cache: undefined → default construction (dataBase/tiles + the
   // server-side Carto key); null → disabled (no /tiles routes, zero status).
   tileCache?: TileCache | null;
+  // GIBS granule index (wave 27-B): undefined → default construction
+  // (dataBase/granules); null → disabled (the /tiles/refresh invalidate seam
+  // is inert). Exposed on the buildApp result for the patchwork compositor.
+  granules?: GranuleIndex | null;
   // .env file the /settings/keys routes edit in place; defaults to CWD/.env
   // (tests pass a tmp path — the real .env is never touched by a test run).
   envFile?: string;
@@ -298,6 +303,19 @@ export async function buildApp(deps: ServerDeps = {}) {
         })
       : deps.tileCache;
   void tiles?.init().catch((e) => log(`tiles: init failed — ${e instanceof Error ? e.message : String(e)}`));
+  // GIBS granule index (wave 27-B): CMR strip metadata per sensor/day for the
+  // masked patchwork compositor. Lazy — constructing it costs zero network;
+  // the first day() call (task 7) fetches.
+  const granules: GranuleIndex | null =
+    deps.granules === undefined
+      ? createGranuleIndex({
+          dir: join(dataBase, "granules"),
+          fetchImpl,
+          traffic,
+          journal: rawJournal ?? undefined,
+          log,
+        })
+      : deps.granules;
   const airports = createAirports({ dir: join(dataBase, "airports"), fetchImpl, log, traffic });
   void airports.init().catch((e) => log(`airports: init failed — code-only airport refs (${e instanceof Error ? e.message : String(e)})`));
   const routes = createRoutes({
@@ -652,8 +670,22 @@ export async function buildApp(deps: ServerDeps = {}) {
   );
 
   // Offline basemap tiles — registered before the fastifyStatic fallback
-  // below, same order rule as /icons/*.
-  if (tiles) registerTileRoutes(app, tiles);
+  // below, same order rule as /icons/*. Invalidation seam (wave 27-B): when
+  // a GIBS day is refreshed away, the granule index must forget that day
+  // with it — wrap refresh() at the register site only (tilecache's routing
+  // stays untouched).
+  const routedTiles: TileCache | null =
+    tiles && granules
+      ? {
+          ...tiles,
+          refresh: async (source: string, dateRaw: string) => {
+            const r = await tiles.refresh(source, dateRaw);
+            if (r.status === 200 && GIBS_SENSORS.has(source)) granules.invalidate(dateRaw);
+            return r;
+          },
+        }
+      : tiles;
+  if (routedTiles) registerTileRoutes(app, routedTiles);
 
   const dist = resolve(process.cwd(), "dist");
   if (existsSync(dist)) {
@@ -723,7 +755,7 @@ export async function buildApp(deps: ServerDeps = {}) {
     await app.close();
   };
 
-  return { app, stop, store, hub, opensky, ais };
+  return { app, stop, store, hub, opensky, ais, granules };
 }
 
 export function main(): void {

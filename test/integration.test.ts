@@ -1335,3 +1335,74 @@ describe("tile.warm frame (wave 27-A)", () => {
     ws.close();
   });
 });
+
+describe("granule day invalidation seam (wave 27-B)", () => {
+  // GET /tiles/refresh of a gibs product drops the granule index's day along
+  // with the tile cache's — the seam is one wrapper at the index.ts register
+  // site; tilecache itself never hears about granules (task 7 owns its
+  // routing). A stub index records every invalidate call.
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let dir: string;
+  const invalidated: string[] = [];
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "radar-gran-seam-"));
+    const noPoller = {
+      feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
+      setPollInterval: () => {},
+      start: () => {},
+      stop: () => {},
+    } as unknown as OpenSkyPoller;
+    const noAis = {
+      isConnected: false,
+      feedStatus: { lastError: null, lastMessageAt: null },
+      start: () => {},
+      stop: () => {},
+    } as unknown as AisClient;
+    app = await buildApp({
+      store: new CraftStore(),
+      opensky: noPoller,
+      ais: noAis,
+      recorder: null,
+      faa: null,
+      fetchImpl: offline,
+      tileCache: createTileCache({
+        dir: join(dir, "tiles"),
+        sources: defaultSources("test-key"),
+        fetchImpl: offline,
+        log: () => {},
+      }),
+      granules: {
+        day: async () => null,
+        invalidate: (d) => {
+          invalidated.push(d);
+        },
+        stats: () => ({ days: 0, lastError: null }),
+      },
+      settingsFile: join(dir, "settings.json"),
+      pinFile: join(dir, "pins.json"),
+      log: () => {},
+    });
+  });
+
+  afterAll(async () => {
+    await app.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("invalidates on any gibs product's success, never on other verdicts", async () => {
+    const get = async (url: string) => (await app.app.inject({ url })).statusCode;
+    expect(await get("/tiles/refresh/gibs/2026-12-07")).toBe(200);
+    expect(await get("/tiles/refresh/gibs-aqua/2026-12-07")).toBe(200);
+    expect(await get("/tiles/refresh/gibs-noaa20/2026-12-06")).toBe(200);
+    expect(await get("/tiles/refresh/carto/2026-12-07")).toBe(404); // not dated
+    expect(await get("/tiles/refresh/cloudless/2026-12-07")).toBe(404);
+    expect(await get("/tiles/refresh/gibs/not-a-date")).toBe(400);
+    expect(invalidated).toEqual(["2026-12-07", "2026-12-07", "2026-12-06"]);
+  });
+
+  it("exposes the granule index on the buildApp result for the compositor", () => {
+    expect(app.granules).not.toBeNull();
+    expect(typeof app.granules!.invalidate).toBe("function");
+  });
+});
