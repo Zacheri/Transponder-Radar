@@ -2,6 +2,9 @@ import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "n
 import { dirname, join } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { TrafficCounter } from "./traffic.js";
+import { stitchTile, type StitchDeps } from "./patch-composite.js";
+import type { GranuleIndex, GranuleSensor } from "./gibs-granules.js";
+import type { PatchCodecs } from "./patch-codecs.js";
 
 // Wave 13 §B — offline basemap tile cache; wave 14 §A/§B — generalized from one
 // upstream to a source registry (carto, gibs, cloudless). The browser never
@@ -45,6 +48,13 @@ export interface TileSource {
    * placeholder refusal, traffic counting and its own caching.
    */
   router?: (ctx: { z: number; x: number; y: number }) => TileRoute[];
+  /**
+   * Wave 27-B: this patchwork router stitches from GIBS granule masks when
+   * stitch deps are wired (see TileCache.setStitchDeps); the plain candidate
+   * walk stays the exact pre-wave-27 route otherwise (and above z9 for
+   * patch-best's mosaic world).
+   */
+  stitch?: "patch-latest" | "patch-best";
 }
 
 /** One patchwork routing candidate: registered source (+ date if dated). */
@@ -265,9 +275,13 @@ export interface TileCacheStatus {
   confirmedDates: number; // probe-certified (source, date) pairs (sentinels)
   placeholdersRefused: number; // placeholder-sized dated bodies served but not stored
   placeholdersPurged: number; // placeholder-sized files deleted from dated dirs at init
-  /** Patchwork routing tallies (wave 24): candidate fetches / winning tiles
-   * / exhausted candidate lists across all router sources. */
-  routes: { attempts: number; hits: number; misses: number };
+  /** Patchwork routing tallies (wave 24 + wave 27-B stitcher): candidate
+   * fetches / winning tiles / exhausted candidate lists across all router
+   * sources; stitched/mirrored/codecFail count the stitcher's outcomes. */
+  routes: { attempts: number; hits: number; misses: number; stitched: number; mirrored: number; codecFail: number };
+  /** Wave 27-B: the date whose stale fallback last painted a stitched tile
+   * (null: none this process). */
+  patch: { staleDate: string | null };
   /** Warm-queue tallies (wave 27-A): coords fetched / already-cached /
    * refused (tile() verdicts that stored nothing + day-cap skips). `today`
    * is the UTC-day count of PROCESSED coords against WARM_DAY_CAP — cap
@@ -321,6 +335,18 @@ export interface TileCache {
   probe(source?: string): Promise<ProbeOutcome>;
   /** Never throws. */
   status(): TileCacheStatus;
+  /**
+   * Wave 27-B: enable granule-mask stitching for the patchwork routers
+   * (server/patch-composite.ts). Construction-time absence is the escape
+   * hatch: never calling this keeps the exact wave-24 candidate walk.
+   * Wire once at boot (server/index.ts) — zero-network; codecs() may load
+   * the wasm artifact lazily at first stitch.
+   */
+  setStitchDeps(deps: {
+    granules: import("./gibs-granules.js").GranuleIndex;
+    codecs: () => import("./patch-codecs.js").PatchCodecs | null;
+    quality?: number;
+  }): void;
   /**
    * Record a client probe-certified (source, date): the browser's strict
    * probe (5 samples, 200, non-uniform, non-placeholder-dark) is what
@@ -426,6 +452,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       ext: "jpg",
       maxzoom: PATCH_LATEST_MAXZOOM,
       router: latestRoute,
+      stitch: "patch-latest",
     });
   }
   if (!sources.has("patch-best")) {
@@ -434,6 +461,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       ext: "jpg",
       maxzoom: PATCH_BEST_MAXZOOM,
       router: bestRoute,
+      stitch: "patch-best",
     });
   }
   const maxBytes = opts.maxBytes ?? TILE_CACHE_MAX_BYTES_DEFAULT;
@@ -457,7 +485,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   const refLog = new Set<string>();
   let refused = 0;
   let purged = 0;
-  const routes = { attempts: 0, hits: 0, misses: 0 };
+  const routes = { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 };
+  // Wave 27-B stitcher: null until setStitchDeps (the escape hatch — no
+  // call, and the patchwork routers stay the exact wave-24 candidate walk).
+  let stitchDeps: StitchDeps | null = null;
+  let patchStaleDate: string | null = null;
   // Warm queue (wave 27-A): UTC-day budget (adsb-fill idiom: memory-only,
   // rolled on the injected clock; cap skips do not consume it) + lifetime
   // tallies. The day counter counts PROCESSED coords (fetched/cached/
@@ -844,12 +876,36 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   // pipeline — validation, placeholder refusal, traffic count, its own
   // cache), mirror the first real body under the patch key. Candidate
   // failures are already logged by their own paths; the tally is status().
+  //
+  // Wave 27-B: with stitch deps wired, the stitcher composes the GIBS half
+  // from granule masks first; its mirror/degrade paths re-walk the exact
+  // candidate order below, so a tile this answers is byte-identical to the
+  // wave-24 route whenever the plan is uniform. null from stitchTile =
+  // NOT APPLICABLE (patch-best above z9, the mosaic-only world) → plain
+  // walk, today's behavior.
   async function routeTile(
     src: TileSource,
     c: { z: number; x: number; y: number },
     id: string,
     rel: string,
   ): Promise<TileResult> {
+    if (stitchDeps && src.stitch && !(src.stitch === "patch-best" && c.z > PATCH_LATEST_MAXZOOM)) {
+      const res = await stitchTile(src.stitch, c.z, c.x, c.y, stitchDeps);
+      if (res !== null) {
+        if (res.kind === "stitched" && res.stale) patchStaleDate = res.staleDate ?? null;
+        if (res.kind !== "none") {
+          // Copy: the stitched body is a view into wasm memory. Verified at
+          // store time like the wave-24 mirror — patch tiles serve forever.
+          const body = Buffer.from(res.body);
+          if (await store(id, src.ext, body)) {
+            index.set(id, { path: rel, size: body.length, atime: now() });
+            await evict();
+          }
+          return { status: 200, body, contentType: IMAGE_TYPE[src.ext] };
+        }
+        return { status: 502, error: "no route served this tile" };
+      }
+    }
     const cands = (src.router?.(c) ?? []).slice(0, PATCH_ROUTE_MAX);
     for (const cand of cands) {
       const cs = sources.get(cand.source);
@@ -870,6 +926,55 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       routes.misses++;
     }
     return { status: 502, error: "no route served this tile" };
+  }
+
+  // Wave 27-B stitcher wiring. Zero-network (setters only); the ladder and
+  // the candidate fetch are the cache's own machinery, so every stitch
+  // rides the same pipeline the wave-24 route does.
+  function setStitchDeps(deps: {
+    granules: GranuleIndex;
+    codecs: () => PatchCodecs | null;
+    quality?: number;
+  }): void {
+    stitchDeps = {
+      gibsLadder: () => {
+        // Same rank as latestRoute (confirmed first, refused last) but
+        // beyond the router's 6-cap: the window days (today, yesterday) are
+        // unconditional, and older days join ONLY when probe-confirmed —
+        // planTile's usable law says the stale fallback set must be proven
+        // days, and the ladder is where that proof lives.
+        const out: { sensor: GranuleSensor; date: string }[] = [];
+        for (let d = 0; d < 4; d++) {
+          const date = new Date(now() - d * 86_400_000).toISOString().slice(0, 10);
+          const rank = (p: string): number =>
+            confirmed.has(`${p}/${date}`) ? 0 : refLog.has(`${p}/${date}`) ? 2 : 1;
+          for (const p of [...GIBS_PRODUCTS].sort((a, b) => rank(a) - rank(b))) {
+            if (d <= 1 || confirmed.has(`${p}/${date}`)) out.push({ sensor: p as GranuleSensor, date });
+          }
+        }
+        return out;
+      },
+      mosaicLadder: (z) => {
+        const out = ["esri", "usgs"];
+        if (z <= 14) out.push("cloudless"); // the EOX mosaic ends at z14
+        return out;
+      },
+      // The cache's own per-source pipeline: validation, placeholder
+      // refusal, traffic count, its own key's store included. Only a real
+      // storable 200 is a candidate (noStore placeholder pass-through = no).
+      fetchCandidate: async (source, date, coord) => {
+        const cs = sources.get(source);
+        if (!cs) return null;
+        const r = await tile(source, date, String(coord.z), String(coord.x), String(coord.y), cs.ext);
+        return r.status === 200 && r.body && !r.noStore ? r.body : null;
+      },
+      granules: deps.granules,
+      codecs: deps.codecs,
+      quality: deps.quality,
+      stats: routes,
+      now,
+      log,
+    };
   }
 
   async function probe(sourceName = "carto"): Promise<ProbeOutcome> {
@@ -1070,10 +1175,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       // read before the next warm shows yesterday's count, exactly the
       // adsb dayCount/paused display shape (status() never rolls state).
       warms: { ...warmLifetime, today: warmToday },
+      patch: { staleDate: patchStaleDate },
     };
   }
 
-  return { init, tile, probe, confirm, refresh, warm, status };
+  return { init, tile, probe, confirm, refresh, warm, status, setStitchDeps };
 }
 
 /**

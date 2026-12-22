@@ -92,7 +92,7 @@ describe("patch-best routing", () => {
     const esriPath = join(dir, "esri", "static", "5", "10", "10.jpg");
     expect(await existsFile(esriPath)).toBe(true);
     const st = cache.status();
-    expect(st.routes).toEqual({ attempts: 1, hits: 1, misses: 0 });
+    expect(st.routes).toEqual({ attempts: 1, hits: 1, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 });
   });
 
   it("a patch-key disk hit never routes again (verified-at-store, serve forever)", async () => {
@@ -117,7 +117,7 @@ describe("patch-best routing", () => {
     await cache.init();
     const r = await cache.tile("patch-best", undefined, "6", "12", "20", "jpg");
     expect(r.status).toBe(200);
-    expect(cache.status().routes).toEqual({ attempts: 3, hits: 1, misses: 2 });
+    expect(cache.status().routes).toEqual({ attempts: 3, hits: 1, misses: 2, stitched: 0, mirrored: 0, codecFail: 0 });
   });
 
   it("cloudless is skipped above its maxzoom (no wasted attempt at z15)", async () => {

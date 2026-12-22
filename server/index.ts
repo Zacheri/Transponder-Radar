@@ -35,6 +35,7 @@ import { createAdsbFill, type AdsbPoint } from "./adsb-fill.js";
 import { createRawJournal, type RawJournal } from "./rawjournal.js";
 import { createTileCache, defaultSources, registerTileRoutes, type TileCache } from "./tilecache.js";
 import { createGranuleIndex, GIBS_SENSORS, type GranuleIndex } from "./gibs-granules.js";
+import { loadPatchCodecs, type PatchCodecs } from "./patch-codecs.js";
 import { createKeysStore, registerKeyRoutes } from "./keys.js";
 import { renderCatalog } from "./icons-catalog.js";
 import type { AirKind, Craft } from "../shared/craft.js";
@@ -317,6 +318,18 @@ export async function buildApp(deps: ServerDeps = {}) {
         })
       : deps.granules;
   const airports = createAirports({ dir: join(dataBase, "airports"), fetchImpl, log, traffic });
+  // Wave 27-B: granule-mask stitching for the patchwork routers. The wasm
+  // codecs bind LAZILY ONCE — the first stitch pays the artifact read (no
+  // network), every later call reads the cached binding, and a null (no
+  // artifact / rejected module) is cached too: stitch then mirrors whole
+  // tiles, which is exactly the pre-wave-27 route.
+  if (tiles && granules) {
+    let codecs: PatchCodecs | null | undefined;
+    tiles.setStitchDeps({
+      granules,
+      codecs: () => (codecs === undefined ? (codecs = loadPatchCodecs()) : codecs),
+    });
+  }
   void airports.init().catch((e) => log(`airports: init failed — code-only airport refs (${e instanceof Error ? e.message : String(e)})`));
   const routes = createRoutes({
     airports,
@@ -398,7 +411,7 @@ export async function buildApp(deps: ServerDeps = {}) {
         icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
         // Zero-value when the cache is disabled (legacy-frame rule applies:
         // the field is optional and has no client consumer yet).
-        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0, routes: { attempts: 0, hits: 0, misses: 0 }, warms: { fetched: 0, cached: 0, refused: 0, today: 0 } },
+        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0, routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 }, warms: { fetched: 0, cached: 0, refused: 0, today: 0 }, patch: { staleDate: null } },
         sources: (() => {
           if (!rawJournal) return null;
           const s = rawJournal.stats();

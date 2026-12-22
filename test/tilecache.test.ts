@@ -436,7 +436,8 @@ describe("status()", () => {
       confirmedDates: 0,
       placeholdersRefused: 0,
       placeholdersPurged: 0,
-    routes: { attempts: 0, hits: 0, misses: 0 },
+    routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 },
+    patch: { staleDate: null },
     warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
 
@@ -504,7 +505,8 @@ describe("status()", () => {
       confirmedDates: 0,
       placeholdersRefused: 0,
       placeholdersPurged: 0,
-    routes: { attempts: 0, hits: 0, misses: 0 },
+    routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 },
+    patch: { staleDate: null },
     warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
 
@@ -1134,7 +1136,8 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
       confirmedDates: 0,
       placeholdersRefused: 0,
       placeholdersPurged: 0,
-    routes: { attempts: 0, hits: 0, misses: 0 },
+    routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 },
+    patch: { staleDate: null },
     warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
   });
@@ -1797,7 +1800,8 @@ describe("intra-day slices — placeholder bytes never cached, refresh re-fetche
       bytes: 6000 + 40,
       confirmedDates: 1,
       placeholdersPurged: 2,
-    routes: { attempts: 0, hits: 0, misses: 0 },
+    routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 },
+    patch: { staleDate: null },
     warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
     // The purged tile is a miss again — refetched, and this time it caches.
