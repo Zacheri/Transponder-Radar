@@ -21,6 +21,7 @@ import {
 } from "../data/basemap-cfg.js";
 import type { BasemapChoice, SatelliteDateHint } from "../data/basemap-cfg.js";
 import { loadProjection } from "../data/projection-cfg.js";
+import { loadMapLod } from "../data/lod-cfg.js";
 
 /**
  * Boots on the resolved basemap: the probe matrix for carto/openfreemap,
@@ -57,6 +58,11 @@ export async function createMap(
   const choice = await resolveBasemap(fetch, localStorage, browserSatProbe());
   const inline = choice !== "openfreemap";
   const projection = { type: loadProjection(localStorage) };
+  // Render-detail cap (wave 27-A): read HERE, beside the other boot-config
+  // reads — the FIRST basemap style is built in this function, before main
+  // restores radar.mapLod for the settings rows, so reading it only there
+  // would boot the first paint uncapped no matter what storage says.
+  const lodCap = loadMapLod(localStorage);
   // MapOptions still has no `projection` in 5.24.1, but an inline style
   // object does — and unlike 4.7.1, which silently ignored it, v5
   // honors it: the Carto basemap is built locally, so carrying the
@@ -69,7 +75,7 @@ export async function createMap(
   let satelliteDateHint: SatelliteDateHint = { kind: "none" };
   let satelliteDate = loadSatelliteDate(localStorage);
   let satelliteProduct: SatProduct = "gibs";
-  if (choice === "carto") style = { ...cartoStyle(), projection };
+  if (choice === "carto") style = { ...cartoStyle(lodCap), projection };
   else if (choice === "openfreemap") style = OPENFREEMAP_STYLE_URL;
   else {
     // Satellite boot (wave 14 §C): radar.satelliteDate/Blend restore
@@ -119,6 +125,7 @@ export async function createMap(
         date: satelliteDate,
         product: satelliteProduct,
         blend: loadSatelliteBlend(localStorage),
+        lodCap,
       }),
       projection,
     };

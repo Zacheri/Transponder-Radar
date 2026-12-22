@@ -30,7 +30,20 @@ const GLYPHS_URL = "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf"
 
 // Tiles come from the local server's offline cache (server/tilecache.ts), so
 // the Carto key no longer rides on tile URLs and never ships to the browser.
-export function cartoStyle(): maplibregl.StyleSpecification {
+
+// --- Render-stage cap (wave 27-A) ------------------------------------------
+// `radar.mapLod` gives up stages of raster render detail; the cap is
+// materialized as the raster sources' maxzoom — over-zoom past maxzoom is
+// maplibre's default over-scale, which is exactly the cap rendering. Zooming
+// never rebuilds: the cap is decided when the source is built.
+export const MIN_RENDER_ZOOM = 1;
+
+/** cap = stages of detail given up; 0 = today. undefined natural = z22 (carto). */
+export function capSourceZoom(natural: number | undefined, cap: number): number {
+  return Math.max(MIN_RENDER_ZOOM, (natural ?? 22) - Math.max(0, cap | 0));
+}
+
+export function cartoStyle(lodCap = 0): maplibregl.StyleSpecification {
   return {
     version: 8,
     glyphs: GLYPHS_URL,
@@ -39,6 +52,9 @@ export function cartoStyle(): maplibregl.StyleSpecification {
         type: "raster",
         tiles: ["/tiles/{z}/{x}/{y}.png"],
         tileSize: 256,
+        // Cap 0 adds NO maxzoom key — the uncapped source shape is pinned
+        // byte-identical by the existing fixtures.
+        ...(lodCap > 0 ? { maxzoom: capSourceZoom(undefined, lodCap) } : {}),
         attribution: "© OpenStreetMap contributors © CARTO",
       },
     },
@@ -633,26 +649,34 @@ export function satelliteSource(
   choice: SatelliteChoice,
   date: string,
   product: SatProduct = "gibs",
+  lodCap = 0,
 ): maplibregl.RasterSourceSpecification {
   if (choice === "gibs") {
     // GoogleMapsCompatible_Level9: EPSG:3857, 256 px, z ≤ 9 (over-scale, no 404s).
-    return { type: "raster", tiles: [tilesUrlFor(product, date)], tileSize: 256, maxzoom: 9, attribution: GIBS_ATTRIBUTION };
+    return {
+      type: "raster",
+      tiles: [tilesUrlFor(product, date)],
+      tileSize: 256,
+      maxzoom: capSourceZoom(9, lodCap),
+      attribution: GIBS_ATTRIBUTION,
+    };
   }
   // Undated family: the client template is always the LOCAL
   // /tiles/:source/{z}/{x}/{y} route — any y/x swap lives server-side in the
   // source url() builder (maplibre substitutes {x} then {y} positionally).
   // The patchwork modes (wave 24) are undated client-side by design: which
   // (feed, date) answers a tile is decided per tile by the server router.
+  // capSourceZoom(·, 0) is the byte-identity: each branch keeps its natural.
   const undated =
     choice === "cloudless"
-      ? { tiles: [cloudlessTilesUrl()], maxzoom: 14, attribution: CLOUDLESS_ATTRIBUTION } // Sentinel-2 cloudless 2025 annual mosaic
+      ? { tiles: [cloudlessTilesUrl()], maxzoom: capSourceZoom(14, lodCap), attribution: CLOUDLESS_ATTRIBUTION } // Sentinel-2 cloudless 2025 annual mosaic
       : choice === "esri"
-        ? { tiles: [esriTilesUrl()], maxzoom: 19, attribution: ESRI_ATTRIBUTION } // Esri World Imagery, street level
+        ? { tiles: [esriTilesUrl()], maxzoom: capSourceZoom(19, lodCap), attribution: ESRI_ATTRIBUTION } // Esri World Imagery, street level
         : choice === "usgs"
-          ? { tiles: [usgsTilesUrl()], maxzoom: 19, attribution: USGS_ATTRIBUTION } // USGS National Map, US-only
+          ? { tiles: [usgsTilesUrl()], maxzoom: capSourceZoom(19, lodCap), attribution: USGS_ATTRIBUTION } // USGS National Map, US-only
           : choice === "patch-latest"
-            ? { tiles: [`/tiles/patch-latest/{z}/{x}/{y}.jpg`], maxzoom: 9, attribution: PATCH_ATTRIBUTION } // freshest verified GIBS day per tile
-            : { tiles: [`/tiles/patch-best/{z}/{x}/{y}.jpg`], maxzoom: 19, attribution: PATCH_ATTRIBUTION }; // highest-res feed per tile
+            ? { tiles: [`/tiles/patch-latest/{z}/{x}/{y}.jpg`], maxzoom: capSourceZoom(9, lodCap), attribution: PATCH_ATTRIBUTION } // freshest verified GIBS day per tile
+            : { tiles: [`/tiles/patch-best/{z}/{x}/{y}.jpg`], maxzoom: capSourceZoom(19, lodCap), attribution: PATCH_ATTRIBUTION }; // highest-res feed per tile
   return { type: "raster", tileSize: 256, ...undated };
 }
 
@@ -682,11 +706,15 @@ const satelliteLayer = (): maplibregl.LayerSpecification => ({
 export const CARTO_LABELS_ID = "carto-labels";
 export const CARTO_LABELS_ATTRIBUTION = "© OpenStreetMap contributors © CARTO";
 
-function labelsSource(): maplibregl.RasterSourceSpecification {
+function labelsSource(lodCap = 0): maplibregl.RasterSourceSpecification {
   return {
     type: "raster",
     tiles: [`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`],
     tileSize: 256, // @2x upstream images, same retina spelling as carto
+    // Wave 27-A: the label overlay rides the same cap as the imagery under
+    // it (fine text over coarse tiles is the artifact the cap avoids). Cap 0
+    // carries no maxzoom key — today's shape.
+    ...(lodCap > 0 ? { maxzoom: capSourceZoom(undefined, lodCap) } : {}),
     attribution: CARTO_LABELS_ATTRIBUTION,
   };
 }
@@ -724,6 +752,8 @@ export interface SatelliteStackOpts {
   cartoAvailable?: boolean; // false → no label overlay (spec §F4)
   /** GIBS true-color product; ignored by the undated sources. Defaults to "gibs". */
   product?: SatProduct;
+  /** Render-detail cap in stages (wave 27-A); undefined ≡ 0 = full detail. */
+  lodCap?: number;
 }
 
 /**
@@ -739,8 +769,8 @@ export function satelliteStyle(choice: SatelliteChoice, opts: SatelliteStackOpts
     version: 8,
     glyphs: GLYPHS_URL,
     sources: {
-      [SAT_SOURCE_ID]: satelliteSource(choice, opts.date, opts.product),
-      ...(overlay ? { [CARTO_LABELS_ID]: labelsSource() } : {}),
+      [SAT_SOURCE_ID]: satelliteSource(choice, opts.date, opts.product, opts.lodCap),
+      ...(overlay ? { [CARTO_LABELS_ID]: labelsSource(opts.lodCap) } : {}),
     },
     layers: [
       satelliteLayer(),
@@ -815,7 +845,7 @@ export function applyBasemap(
   const before = basemapAnchor(map);
   const stack =
     choice === "carto"
-      ? (cartoStyle() as { sources?: Record<string, unknown>; layers?: Record<string, unknown>[] })
+      ? (cartoStyle(opts.lodCap) as { sources?: Record<string, unknown>; layers?: Record<string, unknown>[] })
       : (satelliteStyle(choice, opts) as unknown as {
           sources?: Record<string, unknown>;
           layers?: Record<string, unknown>[];
@@ -830,7 +860,7 @@ export function applyBasemap(
  * (100 − blend) % — adding/removing the overlay when the 100 % mark is
  * crossed. Inert on non-satellite views (no satellite layer).
  */
-export function setSatelliteBlend(map: BasemapOps, blend: number, cartoAvailable = true): void {
+export function setSatelliteBlend(map: BasemapOps, blend: number, cartoAvailable = true, lodCap = 0): void {
   if (!map.getLayer(SAT_LAYER_ID)) return;
   const wantOverlay = blend < 100 && cartoAvailable;
   const hasOverlay = map.getSource(CARTO_LABELS_ID) != null;
@@ -839,7 +869,7 @@ export function setSatelliteBlend(map: BasemapOps, blend: number, cartoAvailable
     return;
   }
   if (wantOverlay) {
-    map.addSource(CARTO_LABELS_ID, labelsSource());
+    map.addSource(CARTO_LABELS_ID, labelsSource(lodCap));
     // Anchor at the bottom of the overlay chain: the re-added overlay lands
     // above the satellite layer and below every map overlay.
     map.addLayer(labelsLayer((100 - blend) / 100), basemapAnchor(map));

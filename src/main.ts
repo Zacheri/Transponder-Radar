@@ -193,8 +193,10 @@ let airMesh3dOn = loadAirMesh3d(localStorage);
 let labelsOnlyOn = loadLabelsOnly(localStorage);
 // Map detail (LOD, wave 27): stages of raster render detail given up, plus
 // the stream-at-the-cap and deep-warm switches. Boot-restored like
-// radar.labelsOnly; Task 2 wires the render cap and the warm queue, so the
-// sinks below stay store-only until then.
+// radar.labelsOnly — the FIRST basemap style already honors the cap because
+// map.ts reads radar.mapLod where it builds it (main reads it here for the
+// settings rows). The warm-queue wiring is Task 3, so the stream/deep sinks
+// stay persist-only until then.
 let mapLod = loadMapLod(localStorage);
 let lodStreamOn = loadLodStream(localStorage);
 let lodDeepOn = loadLodDeep(localStorage);
@@ -270,7 +272,7 @@ const changeBasemap = (c: BasemapChoice): void => {
   // c cannot be openfreemap here: needsBasemapReload is true on that side.
   const raster = c as Exclude<typeof c, "openfreemap">;
   const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   mirrorMapRows({ basemap: c });
 };
 const commitSatelliteDate = (iso: string): void => {
@@ -286,7 +288,7 @@ const commitSatelliteDate = (iso: string): void => {
   // The date rides the tile URL: re-apply the source so every tile refetches.
   if (basemapChoice === "gibs") {
     const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   }
 };
 const changeSatelliteProduct = (p: SatelliteProductKey): void => {
@@ -299,13 +301,13 @@ const changeSatelliteProduct = (p: SatelliteProductKey): void => {
   applySatelliteDateHint({ kind: "none" });
   if (basemapChoice === "gibs") {
     const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+    applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   }
 };
 const changeBlend = (v: number): void => {
   satelliteBlend = v;
   saveSatelliteBlend(v, localStorage);
-  setSatelliteBlend(map, v, cartoAvailable);
+  setSatelliteBlend(map, v, cartoAvailable, mapLod);
   mirrorMapRows({ blend: v });
 };
 const changeMotion = (on: boolean): void => {
@@ -366,20 +368,34 @@ const changeAir3dExag = (v: "auto" | number): void => {
 const changeMapLod = (n: number): void => {
   mapLod = n;
   saveMapLod(localStorage, n);
+  // The cap lives in the raster sources' maxzoom, so it is applied by the
+  // sanctioned rebuild (remove+add — the Settings date-commit path; setTiles
+  // churn is the banned raster-crash class). openfreemap is a vector style:
+  // it always renders at full detail, nothing to re-apply.
+  if (basemapChoice !== "openfreemap") {
+    const raster = basemapChoice as Exclude<typeof basemapChoice, "openfreemap">;
+    const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
+    applyBasemap(map, raster, {
+      date: satelliteDate,
+      product: satelliteProduct,
+      blend,
+      cartoAvailable,
+      lodCap: mapLod,
+    });
+  }
   mirrorMapRows({ mapLod: n });
-  // TODO(task-2): rebuild the basemap through the sanctioned applyBasemap path.
 };
 const changeLodStream = (on: boolean): void => {
   lodStreamOn = on;
   saveLodStream(localStorage, on);
   mirrorMapRows({ lodStream: on });
-  // TODO(task-2): fire one immediate warm-aim when streaming flips ON→OFF.
+  // TODO(task-3): fire one immediate warm-aim when streaming flips ON→OFF.
 };
 const changeLodDeep = (on: boolean): void => {
   lodDeepOn = on;
   saveLodDeep(localStorage, on);
   mirrorMapRows({ lodDeep: on });
-  // TODO(task-2): read this through the warm aim range.
+  // TODO(task-3): read this through the warm aim range.
 };
 // "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
 // (product, date) from scratch — the server drops its cached day, we drop
@@ -404,7 +420,7 @@ const updateImagery = async (): Promise<void> => {
   }
   const raster = map.getStyle()?.layers.some((l) => l.id === SAT_LAYER_ID) ? "gibs" : "carto";
   const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
-  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable });
+  applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   applySatelliteDateHint(satelliteDateHint); // refresh re-applies the row state
 };
 // API keys (Data tab, 2026-12-09): the presence GET carries booleans only —
@@ -1635,6 +1651,7 @@ async function selfHealSatellite(): Promise<void> {
           product: satelliteProduct,
           blend: effectiveSatelliteBlend(satelliteBlend, cartoAvailable),
           cartoAvailable,
+          lodCap: mapLod,
         });
       }
       console.info(

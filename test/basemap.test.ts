@@ -31,8 +31,10 @@ import {
   healStaleSatelliteDate,
   satelliteBootProvenance,
   viewTileSpec,
+  capSourceZoom,
+  MIN_RENDER_ZOOM,
 } from "../src/map/basemap.js";
-import type { SatProduct } from "../src/map/basemap.js";
+import type { SatProduct, SatelliteChoice } from "../src/map/basemap.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
 // Since wave 13 the browser never talks to the Carto CDN: tiles come from the
@@ -1094,6 +1096,63 @@ describe("satelliteStyle — blend stack (wave 22 label overlay)", () => {
   });
 });
 
+// Wave 27-A render-stage cap: `radar.mapLod` gives up stages of raster
+// render detail, materialized as the raster sources' maxzoom — over-zoom
+// past maxzoom is maplibre's default over-scale, which IS the cap rendering.
+// At cap 0 nothing may change: the cap-0 source shapes are pinned byte-for-
+// byte because every existing fixture pins today's shapes.
+describe("capSourceZoom — render-stage cap (wave 27)", () => {
+  it("MIN_RENDER_ZOOM floors every natural × cap combination", () => {
+    expect(MIN_RENDER_ZOOM).toBe(1);
+    expect(capSourceZoom(9, 0)).toBe(9);
+    expect(capSourceZoom(9, 1)).toBe(8);
+    expect(capSourceZoom(9, 6)).toBe(3);
+    expect(capSourceZoom(9, 99)).toBe(MIN_RENDER_ZOOM);
+    expect(capSourceZoom(19, 0)).toBe(19);
+    expect(capSourceZoom(19, 6)).toBe(13);
+    expect(capSourceZoom(19, 99)).toBe(MIN_RENDER_ZOOM);
+    expect(capSourceZoom(undefined, 0)).toBe(22); // carto's natural ceiling
+    expect(capSourceZoom(undefined, 3)).toBe(19);
+    expect(capSourceZoom(undefined, 99)).toBe(MIN_RENDER_ZOOM);
+    expect(capSourceZoom(9, -2)).toBe(9); // a negative cap reads as no cap
+  });
+
+  it("cartoStyle carries maxzoom only while capped: cap 0 stays byte-identical", () => {
+    expect((cartoStyle().sources?.carto as Record<string, unknown>).maxzoom).toBeUndefined();
+    expect((cartoStyle(0).sources?.carto as Record<string, unknown>).maxzoom).toBeUndefined();
+    expect(JSON.stringify(cartoStyle(0))).toBe(JSON.stringify(cartoStyle()));
+    expect((cartoStyle(2).sources?.carto as Record<string, unknown>).maxzoom).toBe(20);
+    expect((cartoStyle(99).sources?.carto as Record<string, unknown>).maxzoom).toBe(MIN_RENDER_ZOOM);
+  });
+
+  it("satelliteSource caps every raster branch at capSourceZoom(natural, cap)", () => {
+    const naturals = {
+      gibs: 9,
+      cloudless: 14,
+      esri: 19,
+      usgs: 19,
+      "patch-latest": 9,
+      "patch-best": 19,
+    } as const;
+    for (const choice of Object.keys(naturals) as SatelliteChoice[]) {
+      for (const cap of [0, 1, 3, 6]) {
+        const src = satelliteSource(choice, "2026-12-21", "gibs", cap) as unknown as Record<string, unknown>;
+        expect(src.maxzoom).toBe(capSourceZoom(naturals[choice], cap));
+      }
+    }
+    // An omitted cap reads as 0: the naturals the wave-26 fixtures pin.
+    expect((satelliteSource("gibs", "2026-12-21") as unknown as Record<string, unknown>).maxzoom).toBe(9);
+  });
+
+  it("satelliteStyle threads lodCap to the satellite source and the label overlay", () => {
+    const s = satelliteStyle("gibs", { date: "2026-12-21", blend: 60, lodCap: 4 });
+    expect((s.sources?.[SAT_SOURCE_ID] as Record<string, unknown>).maxzoom).toBe(5); // 9 − 4
+    expect((s.sources?.[CARTO_LABELS_ID] as Record<string, unknown>).maxzoom).toBe(18); // 22 − 4
+    const s0 = satelliteStyle("gibs", { date: "2026-12-21", blend: 60 });
+    expect(s0.sources?.[CARTO_LABELS_ID]).not.toHaveProperty("maxzoom"); // cap 0 = today's shape
+  });
+});
+
 // Live-swap path (plan T2, no full setStyle): remove the basemap layers +
 // sources, add the new ones anchored under the lowest overlay layer; a date
 // change re-adds the satellite source so maplibre refetches every tile URL.
@@ -1255,6 +1314,23 @@ describe("applyBasemap — remove+add swap", () => {
       map.ops.indexOf(`addLayer:${CARTO_LABELS_ID}<flight-trail`),
     );
   });
+
+  it("lodCap rides the swap onto every added source; an omitted cap stays uncapped", () => {
+    const a = new MapStub([
+      ["carto", "source"],
+      ["carto", "layer"],
+    ]);
+    applyBasemap(a, "carto", { date: "2026-11-30", blend: 100, lodCap: 3 });
+    expect(a.getSource("carto")?.maxzoom).toBe(19); // 22 − 3
+    const b = new MapStub();
+    applyBasemap(b, "gibs", { date: "2026-11-30", blend: 40, lodCap: 2, cartoAvailable: true });
+    expect(b.getSource(SAT_SOURCE_ID)?.maxzoom).toBe(7); // 9 − 2
+    expect(b.getSource(CARTO_LABELS_ID)?.maxzoom).toBe(20); // 22 − 2
+    const c = new MapStub();
+    applyBasemap(c, "gibs", { date: "2026-11-30", blend: 40 });
+    expect(c.getSource(SAT_SOURCE_ID)?.maxzoom).toBe(9);
+    expect(c.getSource(CARTO_LABELS_ID)).not.toHaveProperty("maxzoom");
+  });
 });
 
 describe("setSatelliteBlend — label overlay opacity path", () => {
@@ -1317,6 +1393,15 @@ describe("setSatelliteBlend — label overlay opacity path", () => {
     setSatelliteBlend(map, 30, false);
     expect(map.getSource(CARTO_LABELS_ID)).toBeUndefined();
     expect(map.ops.filter((o) => o.startsWith(`paint:${SAT_LAYER_ID}`))).toEqual([]);
+  });
+
+  it("a live re-add re-applies the lodCap to the label source", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 60, true, 2);
+    expect(map.getSource(CARTO_LABELS_ID)?.maxzoom).toBe(20); // 22 − 2
+    setSatelliteBlend(map, 100, true, 2); // removes the overlay
+    setSatelliteBlend(map, 60, true); // re-added with no cap → today's shape
+    expect(map.getSource(CARTO_LABELS_ID)).not.toHaveProperty("maxzoom");
   });
 });
 

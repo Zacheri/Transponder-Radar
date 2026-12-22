@@ -157,4 +157,9 @@ describe("full style validation (satellite basemaps)", () => {
     const stacked = satelliteStyle("gibs", { date: "2026-11-30", blend: 60 }) as any;
     expect(validateStyleMin(withSatellite(stacked) as any)).toEqual([]);
   });
+
+  it("a capped stack (lodCap 2: cut satellite maxzoom + capped label overlay) validates", () => {
+    const capped = satelliteStyle("gibs", { date: "2026-11-30", blend: 60, lodCap: 2 }) as any;
+    expect(validateStyleMin(withSatellite(capped) as any)).toEqual([]);
+  });
 });
