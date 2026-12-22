@@ -24,10 +24,11 @@
 //
 // Exports answer 0 on bad pointers/sizes/format and never trap on decode
 // failure (image errors become 0). A panic inside `image` (or a refused
-// memory growth hitting handle_alloc_error) aborts the instance — the JS
-// side catches and answers null per the loader contract, so only hostile
-// inputs (the stitcher reads trusted tile sources) can poison an instance,
-// and the cost is the documented degrade.
+// memory growth hitting handle_alloc_error) traps the CALLING export — the
+// JS side catches and answers null per the loader contract. The trap is
+// transient, not instance poison: a wasm trap only aborts that call, the
+// instance stays alive, and the reset-first protocol rewinds the arena, so
+// the next call starts clean (nothing is ever read across a trap).
 //
 // The host (non-wasm32) build of this lib is intentionally empty: the
 // gen_fixtures bin consumes `image` directly and must not need wasm
@@ -158,7 +159,14 @@ mod kernel {
     /// oversize, or allocation failure.
     #[no_mangle]
     pub extern "C" fn dec(ptr: i32, len: i32) -> i32 {
-        unsafe { dec_inner(ptr, len).unwrap_or(0) }
+        unsafe {
+            let r = dec_inner(ptr, len);
+            if r.is_none() {
+                LAST_PTR = 0;
+                LAST_LEN = 0; // a failed call answers 0 from dec_len, never a stale block
+            }
+            r.unwrap_or(0)
+        }
     }
 
     unsafe fn dec_inner(ptr: i32, len: i32) -> Option<i32> {
@@ -190,7 +198,14 @@ mod kernel {
     /// `q` (1..=100, outside = failure). 0 on any failure.
     #[no_mangle]
     pub extern "C" fn enc(ptr_rgba: i32, len: i32, w: i32, h: i32, q: i32) -> i32 {
-        unsafe { enc_inner(ptr_rgba, len, w, h, q).unwrap_or(0) }
+        unsafe {
+            let r = enc_inner(ptr_rgba, len, w, h, q);
+            if r.is_none() {
+                LAST_PTR = 0;
+                LAST_LEN = 0; // a failed call answers 0 from enc_len, never a stale block
+            }
+            r.unwrap_or(0)
+        }
     }
 
     unsafe fn enc_inner(ptr_rgba: i32, len: i32, w: i32, h: i32, q: i32) -> Option<i32> {

@@ -188,6 +188,43 @@ describe("patch-codecs decode", () => {
     expect(codecs.decode(midEnc)).not.toBeNull();
   });
 
+  it("zeroes the last-out bookkeeping on failed calls (dec_len/enc_len read 0 after failure)", () => {
+    // Raw-ABI probe: the loader resets before every call, so the hazard is a
+    // skipped reset — a failed dec/enc must answer 0 from the *_len getters,
+    // never the previous call's block length (lib.rs contract).
+    const ex = new WebAssembly.Instance(
+      new WebAssembly.Module(readFileSync(WASM)),
+      {},
+    ).exports as Record<string, unknown> & { memory: WebAssembly.Memory };
+    const reset = ex.reset as () => void;
+    const alloc = ex.alloc_n as (n: number) => number;
+    const dec = ex.dec as (p: number, l: number) => number;
+    const decLen = ex.dec_len as () => number;
+    const enc = ex.enc as (p: number, l: number, w: number, h: number, q: number) => number;
+    const encLen = ex.enc_len as () => number;
+    const png = read(PNG);
+    reset();
+    const p = alloc(png.length);
+    expect(p).not.toBe(0);
+    new Uint8Array(ex.memory.buffer, p, png.length).set(png);
+    expect(dec(p, png.length)).not.toBe(0);
+    expect(decLen()).toBeGreaterThan(0);
+    // Failed decode, no reset in between: dec_len goes 0, and it never leaks
+    // the dec block length through enc_len either (shared bookkeeping).
+    const bad = alloc(8);
+    new Uint8Array(ex.memory.buffer, bad, 8).set(new Uint8Array([0xff, 0xd8, 1, 2, 3, 4, 5, 6]));
+    expect(dec(bad, 8)).toBe(0);
+    expect(decLen()).toBe(0);
+    expect(encLen()).toBe(0);
+    // Same on the encode side: success sets a length, a failed call clears it.
+    const px = alloc(4);
+    new Uint8Array(ex.memory.buffer, px, 4).set([1, 2, 3, 4]);
+    expect(enc(px, 4, 1, 1, 80)).not.toBe(0);
+    expect(encLen()).toBeGreaterThan(0);
+    expect(enc(px, 4, 1, 1, 0)).toBe(0);
+    expect(encLen()).toBe(0);
+  });
+
   it("reset() rewinds the arena: linear memory plateaus across repeated decodes", () => {
     // Raw-ABI probe (not through the loader): without the arena rewind, each
     // call's input + image internals + output block would pile up and memory
