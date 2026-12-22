@@ -150,6 +150,18 @@ const compKey = (source: string, date: string): string => `${source}:${date}`;
 /** The UTC day `ms` falls in ("2026-12-20"). */
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
+// SensorDay array order IS patch-stitch's documented tie order (finding 2):
+// publication priority gibs-aqua, gibs (HR tier first), gibs-noaa20 within
+// one date — planTile breaks exact startMs ties by array order. Only the
+// PLAN arrays are re-ordered (the mirror walk keeps the raw ladder order,
+// wave-24 byte-identity); the sort is (date newest, this priority), so tie
+// sets carry the documented order however the producer ordered the ladder.
+const PLAN_SENSOR_ORDER: Record<GranuleSensor, number> = { "gibs-aqua": 0, gibs: 1, "gibs-noaa20": 2 };
+const byPlanOrder = <T extends { source: GranuleSensor; date: string }>(days: T[]): T[] =>
+  days.sort((a, b) =>
+    a.date === b.date ? PLAN_SENSOR_ORDER[a.source] - PLAN_SENSOR_ORDER[b.source] : a.date < b.date ? 1 : -1,
+  );
+
 /**
  * Strip polygon → this tile's pixel space, BEFORE clipping: unwrap the
  * straddler east exactly like planTile's coverage rule (raw lon span > 180
@@ -546,27 +558,31 @@ export async function stitchTile(
     // Day-role split (planTile contract): window membership, not calendar
     // date — today's array carries today AND yesterday strips still inside
     // the rolling 24 h (yesterday belongs to both arrays; the plan's window
-    // cut is time-based, its prevDay pass is calendar-based); anything older
-    // is the stale fallback set.
+    // cut is time-based, its prevDay pass is calendar-based).
     const today = utcDay(now);
     const prev = utcDay(now - DAY_MS);
     const todays: SensorDay[] = [];
     const prevDay: SensorDay[] = [];
-    const staleDays: SensorDay[] = [];
     for (const d of dayLists) {
       if (d.date === today || d.date === prev) todays.push(d);
       if (d.date === prev) prevDay.push(d);
-      // The d2/d3 mirror-ladder days that land here (confirmed-only by the
-      // producer) are the wave-24 shape and stay as-is; the stale set's
-      // real source is the SEPARATE confirmed-only ≤7 d walk below — the
-      // split is intentional (finding 3): the mirror ladder never deepens
-      // past d3 (byte-identity), the stale set is not capped at d3.
-      if (d.date !== today && d.date !== prev) staleDays.push(d);
     }
-    // Stale picks are day-level (stalePick ignores granules), so the
-    // staleLadder entries need no granule-index read; granules: null is
-    // the day-level semantics here, not the "index down" case.
+    byPlanOrder(todays);
+    byPlanOrder(prevDay);
+    // The stale set (finding 3): its OWN confirmed-only ≤7 d walk (the
+    // producer's staleLadder), deliberately SEPARATE from the mirror ladder
+    // — the mirror ladder keeps the byte-identical wave-24 d0..d3 shape,
+    // while stale reach follows proof, not a 3-day cap. Window days are not
+    // stale by law (planTile excludes them): a confirmed yesterday is a
+    // window day first. Stale picks are day-level (stalePick ignores
+    // granules), so granules: null here is the day-level semantics, not
+    // the "index down" case.
+    const staleDays: SensorDay[] = [];
+    const staleSeen = new Set<string>();
     for (const e of deps.staleLadder()) {
+      if (e.date === today || e.date === prev) continue;
+      if (staleSeen.has(`${e.sensor}:${e.date}`)) continue;
+      staleSeen.add(`${e.sensor}:${e.date}`);
       staleDays.push({
         source: e.sensor,
         date: e.date,
@@ -575,6 +591,7 @@ export async function stitchTile(
         granules: null,
       });
     }
+    byPlanOrder(staleDays);
 
     const plan = planTile({ view, now, tile: { z, x, y }, todays, prevDay, stale: staleDays });
 

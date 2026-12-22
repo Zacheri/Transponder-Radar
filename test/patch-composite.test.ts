@@ -5,11 +5,11 @@
 // stripToTileLocal + clipPolygon — coverage and paint MUST never diverge.
 // The e2e below walks every pixel-block of both tiles adjacent to ±180 with
 // a straddler fixture over a stitched (non-uniform) plan before any
-// happy-path test is believed. After that: uniform and composite-level plans
-// mirror the candidate body byte-for-byte (the wave's regression-safety
-// promise — no codec runs), degrade is total (mirror or "none", never a
-// throw, never a hole), and the sidecar follows the plan format (v:1, cells,
-// polys, cellOf).
+// happy-path test is believed. After that: uniform plans mirror the PLAN
+// WINNER's body and composite-level plans the candidate's, byte-for-byte
+// (the wave's regression-safety promise — no codec runs), degrade is total
+// (mirror or "none", never a throw, never a hole), and the sidecar follows
+// the plan format (v:1, cells, polys, cellOf).
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -529,7 +529,7 @@ describe("uniform mirror: the plan's winner ships, not the ladder head", () => {
     expect(f.calls.some((c) => c.source === "gibs-noaa20")).toBe(false);
   });
 
-  it("a refused (usable: false) ladder pair never paints a cell but the mirror walk still tries it", async () => {
+  it("a refused (usable: false) ladder pair never paints a cell (the winner is the usable pair)", async () => {
     // Finding 6: confirmation truth rides the ladder entry. The head is
     // placeholder-refused → planTile must skip it, so the single usable
     // entry covers everything (uniform) and its body mirrors.
@@ -544,6 +544,23 @@ describe("uniform mirror: the plan's winner ships, not the ladder head", () => {
     const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
     expect(win(res).kind).toBe("mirror");
     expect(Buffer.from(win(res).body)).toEqual(Buffer.from(BLUE)); // no refused pair in the plan
+  });
+
+  it("a refused pair still rides the mirror walk (wave-24 proof-blind walk semantics)", async () => {
+    // All pairs refused → no winner → degrade walk, which never consults
+    // `usable`: the refused head answers, exactly as the wave-24 route did.
+    const WHOLE = g("ALL", NOW - HOUR, box(150, 185, -80, 85));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [WHOLE], usable: false },
+        { sensor: "gibs-noaa20", date: DAY, granules: [WHOLE], usable: false },
+      ],
+      composites: { "gibs-aqua:2026-12-20": RED, "gibs-noaa20:2026-12-20": BLUE },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(RED));
+    expect(f.calls).toEqual([{ source: "gibs-aqua", date: DAY }]);
   });
 });
 
