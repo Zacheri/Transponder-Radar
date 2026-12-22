@@ -16,9 +16,10 @@
 //   index is down) is ONE candidate covering everything at `startMs` = the
 //   date's 23:59 UTC. That timestamp is a nominal planning value, not an
 //   acquisition claim, so the skew ceiling does NOT apply to it — a today
-//   proxy must still win while today is young (graceful index failure); the
-//   window floor still applies. Empty `granules` ([]) is not a proxy — it is
-//   "known to have nothing usable", so it never covers.
+//   proxy must still win while today is young (graceful index failure; today's
+//   dayStart ≤ now always). A day that starts after `now` never proxies, and
+//   the window floor still applies. Empty `granules` ([]) is not a proxy — it
+//   is "known to have nothing usable", so it never covers.
 // - Phases are the comparator, evaluated in order, first phase with a
 //   covering candidate wins: patch-best = window-HR → window-LR → prevDay-HR
 //   → prevDay-LR (tier beats time; the 24h cut only inside the window set);
@@ -52,6 +53,8 @@ export const SUBGRID = 16;
 export interface SensorDay {
   source: GranuleSensor;
   date: string; // UTC day, YYYY-MM-DD
+  /** Caller-supplied: HR_SENSORS is advisory and a lying tier flips patch-
+   * best's phases — task 7 derives this from HR_SENSORS.includes(source). */
   tier: "hr" | "lr";
   /** Composite published (confirmed or probe-real). */
   usable: boolean;
@@ -81,9 +84,14 @@ export interface PlanTileArgs {
   view: "patch-latest" | "patch-best";
   now: number;
   tile: { z: number; x: number; y: number };
-  /** newest window candidates (rolling 24 h) */
+  /** Newest window candidates. Window membership, not calendar date, decides
+   * the array: a yesterday-23:00 strip inside the rolling 24 h belongs here,
+   * and misfiling it into `prevDay` silently violates HR-24h→LR-24h for that
+   * strip. Ties break by array order — pass publication priority (gibs-aqua,
+   * gibs, gibs-noaa20); first-listed wins equal startMs. */
   todays: SensorDay[];
-  /** the previous calendar UTC day, same shape; no 24 h cut inside it */
+  /** The previous calendar UTC day, same shape; no 24 h cut inside it. Same
+   * tie rule as `todays`: first-listed publication priority wins. */
   prevDay: SensorDay[];
   /** newest-confirmed fallback set (may be empty) */
   stale?: SensorDay[];
@@ -189,6 +197,7 @@ function candidates(days: SensorDay[], now: number, windowed: boolean): Candidat
     const dayStart = Date.parse(`${d.date}T00:00:00Z`);
     if (!Number.isFinite(dayStart)) continue;
     if (d.granules === null) {
+      if (dayStart > now) continue; // future-dated day: no proxy, any pass
       const startMs = dayStart + DAY_MS - 60_000; // the date's 23:59 UTC
       if (windowed && startMs < now - DAY_MS) continue;
       out.push({

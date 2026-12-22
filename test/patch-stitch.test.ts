@@ -360,6 +360,33 @@ describe("planTile — whole-composite proxy (index down)", () => {
     expect(unusable.cells.every((c) => c === null)).toBe(true);
     expect(unusable.stale).toBe(false);
   });
+
+  it("refuses a future-dated proxy day in both passes (skew ceiling)", () => {
+    // now = 2026-12-20 18:00Z: its nominal 23:59 is ahead of the clock AND
+    // its day starts after now — future-dated garbage must win 0 cells.
+    const FUTURE = "2026-12-21";
+    const win = planTile({
+      view: "patch-latest",
+      now: NOW,
+      tile: TILE,
+      todays: [day("gibs-aqua", FUTURE, "hr", null)],
+      prevDay: [],
+    });
+    expect(win.cells.every((c) => c === null)).toBe(true);
+    expect(win.stale).toBe(false);
+
+    // prevDay pass (no window floor there): a future-day proxy must not even
+    // fill the hole the window granules leave.
+    const prior = planTile({
+      view: "patch-best",
+      now: NOW,
+      tile: TILE,
+      todays: [day("gibs-aqua", DAY, "hr", [g("w", NOW - HOUR, band(0, 7))])],
+      prevDay: [day("gibs", FUTURE, "hr", null)],
+    });
+    expectRow(prior.cells, 0, [...Array(8).fill("w"), ...Array(8).fill(null)]);
+    expect(prior.stale).toBe(false);
+  });
 });
 
 describe("planTile — dateline ruling", () => {
