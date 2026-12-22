@@ -15,6 +15,7 @@ import { HistoryRecorder } from "../server/history.js";
 import type { FaaProvider } from "../server/faa.js";
 import { boxesFor, type BoundingBoxes } from "../server/ais-tiles.js";
 import { resolveAirIcon } from "../server/icons.js";
+import { createTileCache, defaultSources } from "../server/tilecache.js";
 import type { AirKind } from "../shared/craft.js";
 import type { Craft } from "../shared/craft.js";
 import { sleep, waitFor } from "./util.js";
@@ -1235,5 +1236,102 @@ describe("tile sources (wave 14 §A wiring)", () => {
     expect(gibs.statusCode).toBe(503); // offline fetch: not definitive, network:true
     expect(gibs.json()).toEqual({ ok: false, network: true });
     expect((await app.app.inject({ url: "/tiles/probe/nosuch" })).statusCode).toBe(404);
+  });
+});
+
+describe("tile.warm frame (wave 27-A)", () => {
+  // Real WS frame → the REAL index.ts handler → an injected tile cache whose
+  // only upstream is this stub (every answer a storable jpeg: a dated body
+  // ≤ 2048 B would read as a NASA placeholder and refuse — warm semantics
+  // need store-able bytes). status.warms is the observation point.
+  const warmUpstream: typeof fetch = async () =>
+    ({
+      ok: true,
+      status: 200,
+      headers: { get: (n: string) => (n.toLowerCase() === "content-type" ? "image/jpeg" : null) },
+      arrayBuffer: async () => new Uint8Array(4096).fill(7).buffer as ArrayBuffer,
+    }) as unknown as Response;
+
+  let app: Awaited<ReturnType<typeof buildApp>>;
+  let dir: string;
+  let port: number;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "radar-warm-it-"));
+    const noPoller = {
+      feedStatus: { lastOkAt: null, lastError: null, pollMs: 120000 },
+      setPollInterval: () => {},
+      start: () => {},
+      stop: () => {},
+    } as unknown as OpenSkyPoller;
+    const noAis = {
+      isConnected: false,
+      feedStatus: { lastError: null, lastMessageAt: null },
+      start: () => {},
+      stop: () => {},
+    } as unknown as AisClient;
+    app = await buildApp({
+      store: new CraftStore(),
+      opensky: noPoller,
+      ais: noAis,
+      recorder: null,
+      faa: null,
+      fetchImpl: offline,
+      tileCache: createTileCache({
+        dir: join(dir, "tiles"),
+        sources: defaultSources("test-key"),
+        fetchImpl: warmUpstream,
+        log: () => {},
+      }),
+      settingsFile: join(dir, "settings.json"),
+      pinFile: join(dir, "pins.json"),
+      log: () => {},
+    });
+    await app.app.listen({ port: 0, host: "127.0.0.1" });
+    port = (app.app.server.address() as { port: number }).port;
+  });
+
+  afterAll(async () => {
+    await app.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const statusFrames = (frames: any[]) => frames.filter((f) => f.type === "status");
+
+  it("warms through the full pipeline into status; a malformed frame drops silently", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const frames: any[] = [];
+    ws.on("message", (d) => frames.push(JSON.parse(d.toString())));
+    let opened = false;
+    ws.on("open", () => {
+      opened = true;
+    });
+    await waitFor(() => opened, 3000);
+
+    ws.send(
+      JSON.stringify({
+        type: "tile.warm",
+        source: "gibs",
+        date: "2026-11-30",
+        ranges: [{ z: 1, x0: 0, x1: 0, y0: 0, y1: 1 }], // 2 tiles
+      }),
+    );
+    await waitFor(() => (statusFrames(frames).at(-1)?.tiles?.warms?.fetched ?? 0) >= 2, 3000);
+    const warmed = statusFrames(frames).at(-1)!;
+    expect(warmed.tiles.warms).toEqual({ fetched: 2, cached: 0, refused: 0, today: 2 });
+
+    // 25-tile range: dropped by the hub validator (24 max) — nothing moves,
+    // no error frame, the tally below simply never changes.
+    ws.send(
+      JSON.stringify({
+        type: "tile.warm",
+        source: "gibs",
+        date: "2026-11-30",
+        ranges: [{ z: 2, x0: 0, x1: 5, y0: 0, y1: 4 }],
+      }),
+    );
+    await sleep(400);
+    expect(statusFrames(frames).at(-1)!.tiles.warms).toEqual({ fetched: 2, cached: 0, refused: 0, today: 2 });
+    ws.close();
   });
 });

@@ -1,6 +1,7 @@
 import type { AirKind, Craft, CraftKind } from "../../shared/craft.js";
 import type { LonLat } from "../../shared/geo.js";
 import type { RegionBox } from "./regions.js";
+import type { WarmRange } from "./tile-warm.js";
 
 export interface FeedStatus {
   opensky: {
@@ -363,6 +364,14 @@ export class RadarSocket {
   // mirrors AIS_SECTIONS_MAX in server/hub.ts; RegionBox ≡ BoundingBoxes.
   sendAisSections(b: RegionBox[]): void {
     this.send({ type: "ais.sections", b });
+  }
+
+  // tile.warm (wave 27-A): inclusive tile ranges to pre-fetch at a raster
+  // source through the server's tile cache. Fire-and-forget, no reply frame
+  // (ais.tile posture). WarmRange mirrors server/hub.ts WarmRangeWire and
+  // src/data/tile-warm.ts; date rides only for the dated sources.
+  sendTileWarm(source: string, date: string | undefined, ranges: WarmRange[]): void {
+    this.send({ type: "tile.warm", source, ...(date ? { date } : {}), ranges });
   }
 
   // Hot-zone boost config: full replace, no reply frame (ais.tile posture).

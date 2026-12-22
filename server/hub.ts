@@ -155,6 +155,46 @@ const aisSectionBoxOk = (v: unknown): boolean => {
 const aisSectionsOk = (b: unknown): boolean =>
   Array.isArray(b) && b.length <= AIS_SECTIONS_MAX && b.every((el) => aisSectionBoxOk(el));
 
+// tile.warm (wave 27-A): eager pre-fetch ranges for the raster source the
+// client is streaming under. Validated STRICTLY (ais.sections idiom — the
+// warm queue consumes the frame verbatim): source is a registry-key shape
+// (no traversal surface toward the cache paths), the optional date must pass
+// the cache's DATE_RE (realDate stays tile()'s semantic gate), ≤ 2 ranges of
+// integers with z ≤ 19 and at most 24 tiles per range (the client already
+// drops over-budget ranges; this is the hostile-side mirror).
+const WARM_SOURCE_RE = /^[a-z0-9-]{1,32}$/;
+const WARM_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const WARM_MAX_RANGES = 2;
+const WARM_MAX_RANGE_TILES = 24;
+
+/** One tile.warm range: inclusive tile bounds at zoom z (wave 27-A). Mirrored
+ * client-side in src/data/tile-warm.ts; consumed by TileCache.warm. */
+export interface WarmRangeWire {
+  z: number;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+const warmRangeOk = (v: unknown): boolean => {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  const ints = [r.z, r.x0, r.x1, r.y0, r.y1];
+  if (!ints.every((n) => typeof n === "number" && Number.isInteger(n))) return false;
+  const [z, x0, x1, y0, y1] = ints as number[];
+  return (
+    z >= 0 &&
+    z <= 19 &&
+    x0 <= x1 &&
+    y0 <= y1 &&
+    (x1 - x0 + 1) * (y1 - y0 + 1) <= WARM_MAX_RANGE_TILES
+  );
+};
+
+const warmRangesOk = (ranges: unknown): boolean =>
+  Array.isArray(ranges) && ranges.length <= WARM_MAX_RANGES && ranges.every(warmRangeOk);
+
 export type ClientMessage =
   | { type: "feed.rate"; feed: FeedId; ms: number }
   | { type: "timeline.seek"; time: number; seq?: number }
@@ -167,6 +207,10 @@ export type ClientMessage =
   // full replace, stored verbatim by the handler, `b: []` clears. Mirrored
   // in src/data/ws.ts.
   | { type: "ais.sections"; b: BoundingBoxes[] }
+  // tile.warm (wave 27-A): inclusive tile ranges to pre-fetch through the
+  // tile cache at a raster source; fire-and-forget, no reply frame, strict
+  // validation (warmRangesOk). Ranges + name mirrored in src/data/tile-warm.ts.
+  | { type: "tile.warm"; source: string; date?: string; ranges: WarmRangeWire[] }
   | {
       type: "zones.config";
       kinds: CraftKind[];
@@ -226,6 +270,16 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     // ais.sections: strict whole-frame validation (see aisSectionsOk); the
     // handler stores the boxes verbatim (memory-only, last-writer-wins).
     if (m.type === "ais.sections" && aisSectionsOk(m.b)) return m;
+    // tile.warm: strict (see the validators); the optional date is regex-gated
+    // here and semantically gated by tile() (realDate) at the cache.
+    if (
+      m.type === "tile.warm" &&
+      typeof m.source === "string" &&
+      WARM_SOURCE_RE.test(m.source) &&
+      (m.date === undefined || (typeof m.date === "string" && WARM_DATE_RE.test(m.date))) &&
+      warmRangesOk(m.ranges)
+    )
+      return m;
     // zones.config carries what it carries: one invalid kind member drops the
     // whole frame; the poller clamps boostMs and duplicate kinds are made
     // inert by its membership checks. v2: a bad auto/sections SHAPE drops the

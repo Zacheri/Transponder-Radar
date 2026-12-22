@@ -46,6 +46,7 @@ import {
   type BasemapChoice,
   type SatelliteDateHint,
 } from "./data/basemap-cfg.js";
+import { tileRanges, warmTarget } from "./data/tile-warm.js";
 import {
   SAT_LAYER_ID,
   SAT_SOURCE_ID,
@@ -274,6 +275,7 @@ const changeBasemap = (c: BasemapChoice): void => {
   const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
   applyBasemap(map, raster, { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   mirrorMapRows({ basemap: c });
+  scheduleWarmAim(); // a new source ladder is a new warm target
 };
 const commitSatelliteDate = (iso: string): void => {
   satelliteDate = normalizeSatelliteDate(iso); // corrupt → default (yesterday)
@@ -290,6 +292,7 @@ const commitSatelliteDate = (iso: string): void => {
     const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
     applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   }
+  scheduleWarmAim(); // the date (re)names the warm target
 };
 const changeSatelliteProduct = (p: SatelliteProductKey): void => {
   satelliteProduct = p;
@@ -303,6 +306,7 @@ const changeSatelliteProduct = (p: SatelliteProductKey): void => {
     const blend = effectiveSatelliteBlend(satelliteBlend, cartoAvailable);
     applyBasemap(map, "gibs", { date: satelliteDate, product: satelliteProduct, blend, cartoAvailable, lodCap: mapLod });
   }
+  scheduleWarmAim(); // the product (re)names the warm target
 };
 const changeBlend = (v: number): void => {
   satelliteBlend = v;
@@ -389,14 +393,55 @@ const changeLodStream = (on: boolean): void => {
   lodStreamOn = on;
   saveLodStream(localStorage, on);
   mirrorMapRows({ lodStream: on });
-  // TODO(task-3): fire one immediate warm-aim when streaming flips ON→OFF.
+  // Streaming just stopped: the sources snap to their caps, and the warm
+  // queue becomes the only path to deep imagery — aim it now (the viewport
+  // hasn't moved, so no moveend will). Turning it back ON needs nothing:
+  // the sources stream deep again by themselves.
+  if (!on) sendWarmAim();
 };
 const changeLodDeep = (on: boolean): void => {
   lodDeepOn = on;
   saveLodDeep(localStorage, on);
   mirrorMapRows({ lodDeep: on });
-  // TODO(task-3): read this through the warm aim range.
+  // The deep flag rides every aim through sendWarmAim's read of lodDeepOn;
+  // re-aim while streaming is off so the toggle reaches the queue at once
+  // (the server dedupes the coords it already has).
+  if (!lodStreamOn) sendWarmAim();
 };
+// Warm aim (wave 27-A): with streaming off the raster sources stay capped,
+// so the ONLY path to deep imagery is the server's eager warm queue. Aim it
+// at the settled viewport — own 1 s debounce (separate from the ais/adsb
+// tile timers: different gates, different cadence), fired by moveend, the
+// stream/deep flips above, and the basemap/date/product commits. Gates:
+// streaming off, raster choice (openfreemap has no ladder to pre-fetch),
+// !rewound and !document.hidden (the sat-recheck posture — a hidden tab
+// warms nothing).
+let warmTimer: number | null = null;
+function sendWarmAim(): void {
+  if (lodStreamOn || replay.rewound || document.hidden) return;
+  const target = warmTarget(basemapChoice, satelliteProduct, satelliteDate);
+  if (!target || !socket) return;
+  const b = map.getBounds();
+  const ranges = tileRanges({
+    west: b.getWest(),
+    south: b.getSouth(),
+    east: b.getEast(),
+    north: b.getNorth(),
+    zoom: map.getZoom(),
+    natural: target.natural,
+    deep: lodDeepOn,
+  });
+  if (ranges.length === 0) return; // world view / over budget: next aim retries
+  socket.sendTileWarm(target.source, target.date, ranges);
+}
+function scheduleWarmAim(): void {
+  if (lodStreamOn) return; // streaming: no queue to aim, no timer to burn
+  if (warmTimer != null) window.clearTimeout(warmTimer);
+  warmTimer = window.setTimeout(() => {
+    warmTimer = null;
+    sendWarmAim();
+  }, 1000);
+}
 // "Update imagery" (intra-day slices, 2026-12-08): re-fetch the shown
 // (product, date) from scratch — the server drops its cached day, we drop
 // our probe verdicts for that pair, and the source rebuilds through the
@@ -1732,4 +1777,5 @@ map.on("moveend", () => {
     if (aiscastEnabled) socket.sendAisTile(c.lat, c.lng);
     if (adsbFillEnabled) socket.sendAdsbTile(c.lat, c.lng);
   }, 1000);
+  scheduleWarmAim(); // own timer (wave 27-A): the warm aim rides the same settle
 });

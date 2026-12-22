@@ -53,6 +53,31 @@ export interface TileRoute {
   date?: string;
 }
 
+/** One warm range (wave 27-A): inclusive tile bounds at zoom z — the wire
+ * shape, mirrored in server/hub.ts and src/data/tile-warm.ts. */
+export interface WarmRange {
+  z: number;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+/** Warm outcome: per-coord tallies (fetched / already-cached / refused —
+ * any tile() verdict that stored nothing, day-cap skips included). */
+export interface WarmTally {
+  fetched: number;
+  cached: number;
+  refused: number;
+}
+
+/** One warm coordinate (flattened range): a single tile to run through tile(). */
+export interface WarmCoord {
+  z: number;
+  x: number;
+  y: number;
+}
+
 const CARTO_ROOT = "https://basemaps.cartocdn.com/dark_all";
 // Two zoom levels, different content: the placeholder is byte-identical at
 // every coordinate, real tiles are not (probe compares). Plain tiles here,
@@ -207,6 +232,12 @@ function immatureDate(dateIso: string, nowMs: number): boolean {
 const PLACEHOLDER_MAX_BYTES = 2048;
 const COORD_RE = /^\d+$/; // no signs, decimals or traversal
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Warm queue (wave 27-A): coords per UTC day before pausing to tomorrow
+// (memory-only, the adsb-fill budget idiom — 2,000 ≈ 80 full 24-tile views,
+// deliberately modest). Concurrency 2 (plan law): half a browser's per-host
+// HTTP/1.1 budget, so warm fetches never starve the map's own tile requests.
+const WARM_DAY_CAP = 2000;
+const WARM_CONCURRENCY = 2;
 const SEGMENT_RE = /^(?:static|\d{4}-\d{2}-\d{2})$/; // cache-path segment under a source
 const YFILE_RE = /^(\d+)\.([a-z0-9]+)$/; // "<y>.<ext>" route segment
 // Probe certification sentinel (2026-12-07, data savings): an empty file
@@ -231,6 +262,11 @@ export interface TileCacheStatus {
   /** Patchwork routing tallies (wave 24): candidate fetches / winning tiles
    * / exhausted candidate lists across all router sources. */
   routes: { attempts: number; hits: number; misses: number };
+  /** Warm-queue tallies (wave 27-A): coords fetched / already-cached /
+   * refused (tile() verdicts that stored nothing + day-cap skips). `today`
+   * is the UTC-day count of PROCESSED coords against WARM_DAY_CAP — cap
+   * skips do not consume it; fetched/cached/refused are lifetime. */
+  warms: { fetched: number; cached: number; refused: number; today: number };
 }
 
 export type TileResult =
@@ -242,6 +278,9 @@ export type TileResult =
       revalidate?: boolean;
       /** Provisional bytes (dated placeholder pass-through): cache nothing anywhere (no-store). */
       noStore?: boolean;
+      /** Body came from the disk cache without an upstream fetch (the warm
+       * queue's cached-vs-fetched split; routes ignore it). */
+      viaCache?: boolean;
     }
   | { status: 400 | 404 | 502 | 503; error: string };
 
@@ -294,6 +333,15 @@ export interface TileCache {
    * Validation mirrors confirm. Never throws.
    */
   refresh(source: string, dateRaw: string): Promise<RefreshResult>;
+  /**
+   * Eager high-res pre-fetch (wave 27-A): flatten the ranges and run each
+   * coord through the EXISTING tile() pipeline at concurrency 2, so every
+   * guardrail (validation, placeholder refusal, young-TTL, store, LRU,
+   * traffic count) applies unchanged. Fire-and-forget callers; awaited in
+   * tests. Never throws. Ranges above a source's natural maxzoom simply
+   * 404-refuse through tile() — they were never an error to warm.
+   */
+  warm(source: string, date: string | undefined, ranges: WarmRange[]): Promise<WarmTally>;
 }
 
 export interface TileCacheOpts {
@@ -305,6 +353,9 @@ export interface TileCacheOpts {
   log?: (msg: string) => void;
   now?: () => number;
   traffic?: TrafficCounter;
+  /** Warm coords per UTC day before pausing to tomorrow (default
+   * WARM_DAY_CAP; tests shrink it). Memory-only, adsb-fill budget idiom. */
+  warmDayCap?: number;
 }
 
 // Strict integer check; digits-only strings cannot be negative, fractional or
@@ -401,8 +452,25 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   let refused = 0;
   let purged = 0;
   const routes = { attempts: 0, hits: 0, misses: 0 };
+  // Warm queue (wave 27-A): UTC-day budget (adsb-fill idiom: memory-only,
+  // rolled on the injected clock; cap skips do not consume it) + lifetime
+  // tallies. The day counter counts PROCESSED coords (fetched/cached/
+  // refused-by-tile), so a warm past the cap still answers per coord.
+  const warmDayCap = Math.max(0, Math.floor(opts.warmDayCap ?? WARM_DAY_CAP));
+  let warmDay = "";
+  let warmToday = 0;
+  const warmLifetime = { fetched: 0, cached: 0, refused: 0 };
   // The injected clock's UTC day for the confirm/refresh today gate.
   const todayIso = (): string => new Date(now()).toISOString().slice(0, 10);
+  // Warm day roll (wave 27-A, adsb-fill idiom): the UTC-day coord budget
+  // refills on the injected clock; checked before every coord.
+  const warmRollover = (): void => {
+    const d = todayIso();
+    if (d !== warmDay) {
+      warmDay = d;
+      warmToday = 0;
+    }
+  };
   let inflight = 0;
   let lastFailed = false;
   let scanFailed = false;
@@ -681,7 +749,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           const fresh = written === undefined || now() - written <= IMMATURE_TTL_MS;
           if (!young || fresh) {
             index.set(id, { ...known, atime: now() }); // touch-on-hit
-            return { status: 200, body, contentType, ...youngMark };
+            return { status: 200, body, contentType, viaCache: true, ...youngMark };
           }
           stale = { body, contentType };
         }
@@ -699,7 +767,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           // Drop-in canonical files have unknown age: young ones are served
           // but re-fetched on the next request (no writtenAt entry).
           index.set(id, { path: rel, size: body.length, atime: now() });
-          return { status: 200, body, contentType, ...youngMark };
+          return { status: 200, body, contentType, viaCache: true, ...youngMark };
         }
       } catch {
         /* miss */
@@ -714,7 +782,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!res.ok) {
         lastFailed = true;
         log(`tiles: upstream ${res.status} for ${id}`);
-        if (stale) return { status: 200, ...stale, revalidate: true };
+        if (stale) return { status: 200, ...stale, revalidate: true, viaCache: true };
         return { status: 502, error: "upstream failed" };
       }
       const ctype = res.headers.get("content-type") ?? "";
@@ -723,7 +791,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       if (!ctype.startsWith(contentType)) {
         lastFailed = true;
         log(`tiles: upstream served ${ctype || "unknown type"} for ${id}`);
-        if (stale) return { status: 200, ...stale, revalidate: true };
+        if (stale) return { status: 200, ...stale, revalidate: true, viaCache: true };
         return { status: 502, error: "upstream failed" };
       }
       // The intra-day rule (2026-12-08): never freeze NASA's provisional
@@ -759,7 +827,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     } catch (e) {
       lastFailed = true;
       log(`tiles: ${id} fetch failed — ${errText(e)}`);
-      if (stale) return { status: 200, ...stale, revalidate: true };
+      if (stale) return { status: 200, ...stale, revalidate: true, viaCache: true };
       return { status: 502, error: "upstream failed" };
     } finally {
       inflight--;
@@ -791,7 +859,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           index.set(id, { path: rel, size: r.body.length, atime: now() });
           await evict();
         }
-        return { status: 200, body: r.body, contentType: IMAGE_TYPE[src.ext] };
+        return { status: 200, body: r.body, contentType: IMAGE_TYPE[src.ext], ...(r.viaCache ? { viaCache: true } : {}) };
       }
       routes.misses++;
     }
@@ -880,6 +948,82 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     return { status: 200, dropped };
   }
 
+  // Warm one coord through the real tile() pipeline (wave 27-A): every
+  // guardrail — validation, placeholder refusal, young-TTL, store, LRU,
+  // traffic count — applies unchanged; a past-cap/ladder coord 404-refuses
+  // through tile() and counts as refused. Never throws; tile() is total.
+  async function warmOne(sourceName: string, date: string | undefined, ext: string, c: WarmCoord, tally: WarmTally): Promise<void> {
+    warmRollover();
+    if (warmToday >= warmDayCap) {
+      tally.refused++;
+      warmLifetime.refused++;
+      return;
+    }
+    warmToday++;
+    try {
+      const res = await tile(sourceName, date, String(c.z), String(c.x), String(c.y), ext);
+      if (res.status === 200) {
+        if (res.viaCache) {
+          tally.cached++;
+          warmLifetime.cached++;
+        } else if (res.noStore) {
+          // Placeholder-class bytes: fetched, served, stored nothing —
+          // tile() already counted it in placeholdersRefused; warm calls it
+          // refused (a warm that stored nothing is a warm that must retry).
+          tally.refused++;
+          warmLifetime.refused++;
+        } else {
+          tally.fetched++;
+          warmLifetime.fetched++;
+        }
+      } else {
+        tally.refused++;
+        warmLifetime.refused++;
+      }
+    } catch (e) {
+      log(`tiles warm: unexpected ${e instanceof Error ? e.message : String(e)}`);
+      tally.refused++;
+      warmLifetime.refused++;
+    }
+  }
+
+  // Eager high-res pre-fetch (wave 27-A): flatten the ranges (malformed ones
+  // — validator-guarded, defensive anyway — are skipped here; well-formed
+  // coords a source's ladder cannot carry 404-refuse through tile()), then
+  // drain the coord list through exactly WARM_CONCURRENCY workers (plan law
+  // 2: half a browser's per-host HTTP/1.1 budget, so warm fetches never
+  // starve the map's own tile requests on this same local origin).
+  async function warm(sourceName: string, date: string | undefined, ranges: WarmRange[]): Promise<WarmTally> {
+    const coords: WarmCoord[] = [];
+    for (const r of ranges) {
+      if (!Number.isInteger(r.z) || !Number.isInteger(r.x0) || !Number.isInteger(r.x1) || !Number.isInteger(r.y0) || !Number.isInteger(r.y1)) continue;
+      if (r.x1 < r.x0 || r.y1 < r.y0) continue;
+      for (let x = r.x0; x <= r.x1; x++) {
+        for (let y = r.y0; y <= r.y1; y++) coords.push({ z: r.z, x, y });
+      }
+    }
+    const tally: WarmTally = { fetched: 0, cached: 0, refused: 0 };
+    const src = sources.get(sourceName);
+    if (!src) {
+      // Unknown source: every coord refuses (tile() would 404 the same
+      // way — short-circuited because the ext lookup is per-source).
+      tally.refused = coords.length;
+      warmLifetime.refused += coords.length;
+      return tally;
+    }
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const i = next++;
+        if (i >= coords.length) return;
+        const c = coords[i];
+        await warmOne(sourceName, date, src.ext, c, tally);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(WARM_CONCURRENCY, coords.length) }, worker));
+    return tally;
+  }
+
   function status(): TileCacheStatus {
     let state: TileCacheState = "ready";
     if (cartoKeyless()) state = "off";
@@ -893,10 +1037,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       placeholdersRefused: refused,
       placeholdersPurged: purged,
       routes,
+      warms: { ...warmLifetime, today: warmToday },
     };
   }
 
-  return { init, tile, probe, confirm, refresh, status };
+  return { init, tile, probe, confirm, refresh, warm, status };
 }
 
 /**

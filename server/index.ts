@@ -380,7 +380,7 @@ export async function buildApp(deps: ServerDeps = {}) {
         icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
         // Zero-value when the cache is disabled (legacy-frame rule applies:
         // the field is optional and has no client consumer yet).
-        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0, routes: { attempts: 0, hits: 0, misses: 0 } },
+        tiles: tiles ? tiles.status() : { state: "off", bytes: 0, files: 0, confirmedDates: 0, placeholdersRefused: 0, placeholdersPurged: 0, routes: { attempts: 0, hits: 0, misses: 0 }, warms: { fetched: 0, cached: 0, refused: 0, today: 0 } },
         sources: (() => {
           if (!rawJournal) return null;
           const s = rawJournal.stats();
@@ -468,6 +468,12 @@ export async function buildApp(deps: ServerDeps = {}) {
           // last-writer-wins, `b: []` clears; no reply frame (ais.tile posture).
           aisSections = msg.b;
           pushAisTiles();
+          break;
+        case "tile.warm":
+          // Eager high-res pre-fetch (wave 27-A): hand the validated ranges to
+          // the tile cache (its own day cap + concurrency govern the queue);
+          // fire-and-forget, no reply frame (ais.tile posture).
+          void tiles?.warm(msg.source, msg.date, msg.ranges);
           break;
         case "zones.config":
           // Full replace, no reply frame (ais.tile posture); shape validation

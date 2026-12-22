@@ -437,6 +437,7 @@ describe("status()", () => {
       placeholdersRefused: 0,
       placeholdersPurged: 0,
     routes: { attempts: 0, hits: 0, misses: 0 },
+    warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
 
     const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
@@ -504,6 +505,7 @@ describe("status()", () => {
       placeholdersRefused: 0,
       placeholdersPurged: 0,
     routes: { attempts: 0, hits: 0, misses: 0 },
+    warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
 
     const blocker = join(dir, "blocker");
@@ -1133,6 +1135,7 @@ describe("legacy flat-file adoption (pre-wave-14 cache dirs)", () => {
       placeholdersRefused: 0,
       placeholdersPurged: 0,
     routes: { attempts: 0, hits: 0, misses: 0 },
+    warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
   });
 });
@@ -1795,6 +1798,7 @@ describe("intra-day slices — placeholder bytes never cached, refresh re-fetche
       confirmedDates: 1,
       placeholdersPurged: 2,
     routes: { attempts: 0, hits: 0, misses: 0 },
+    warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
     });
     // The purged tile is a miss again — refetched, and this time it caches.
     const app = await serve(f.cache);
@@ -1894,5 +1898,167 @@ describe("intra-day slices — placeholder bytes never cached, refresh re-fetche
     expect((await app.inject({ method: "GET", url: `/tiles/refresh/gibs-aqua/${TODAY}` })).json()).toEqual({ dropped: 0 });
     expect(await existsFile(join(dir, "gibs", YESTERDAY, "1", "0", "0.jpg"))).toBe(true); // a rejected refresh touches nothing
     await app.close();
+  });
+});
+
+describe("warm() — eager high-res queue (wave 27-A)", () => {
+  // Warm runs the FULL tile() pipeline at concurrency 2, so the same
+  // guardrails apply and must be pinned: traffic counts once, placeholders
+  // refuse-not-store, 404s above a source's ladder are refused, and the
+  // UTC-day cap skips coords (adsb-fill budget idiom, injectable for tests).
+  const JPG = { contentType: "image/jpeg" };
+
+  it("fetches every coord once, then the second warm reports cached", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+
+    const t1 = await cache.warm("carto", undefined, [{ z: 3, x0: 4, x1: 5, y0: 2, y1: 2 }]);
+    expect(t1).toEqual({ fetched: 2, cached: 0, refused: 0 });
+    expect(urls).toHaveLength(2);
+
+    const t2 = await cache.warm("carto", undefined, [{ z: 3, x0: 4, x1: 5, y0: 2, y1: 2 }]);
+    expect(t2).toEqual({ fetched: 0, cached: 2, refused: 0 });
+    expect(urls).toHaveLength(2); // hits never re-fetch
+
+    const st = cache.status();
+    expect(st.warms).toEqual({ fetched: 2, cached: 2, refused: 0, today: 4 });
+  });
+
+  it("never exceeds 2 concurrent upstream fetches", async () => {
+    const dir = await tmpDir();
+    let inflight = 0;
+    let peak = 0;
+    const { fetchImpl } = upstream(async () => {
+      inflight++;
+      peak = Math.max(peak, inflight);
+      await new Promise((r) => setTimeout(r, 5));
+      inflight--;
+      return { ok: true, body: png(1) };
+    });
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const t = await cache.warm("carto", undefined, [{ z: 2, x0: 0, x1: 3, y0: 0, y1: 1 }]); // 8 tiles
+    expect(t.fetched).toBe(8);
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it("counts upstream bytes exactly once per warm fetch (rides tile())", async () => {
+    const dir = await tmpDir();
+    const count = vi.fn();
+    const { fetchImpl } = upstream(() => ({ ok: true, body: png(3) }));
+    const cache = makeCache({ dir, fetchImpl, traffic: { count } });
+    await cache.init();
+    await cache.warm("carto", undefined, [{ z: 3, x0: 4, x1: 5, y0: 2, y1: 2 }]); // 2 tiles
+    expect(count).toHaveBeenCalledTimes(2);
+    expect(count).toHaveBeenCalledWith("in", png(3).length);
+  });
+
+  it("refuses what tile() refuses: unknown source, past-ladder zoom, placeholder bodies", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, ...JPG, body: png(2, 4096) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+
+    expect(await cache.warm("nosuch", undefined, [{ z: 1, x0: 0, x1: 0, y0: 0, y1: 0 }])).toEqual({
+      fetched: 0,
+      cached: 0,
+      refused: 1,
+    });
+    // z10 > the GIBS natural 9: 404 above the source's ladder, upstream
+    // untouched — a warm range the source does not carry simply refuses.
+    expect(await cache.warm("gibs-aqua", "2026-11-30", [{ z: 10, x0: 0, x1: 0, y0: 0, y1: 0 }])).toEqual({
+      fetched: 0,
+      cached: 0,
+      refused: 1,
+    });
+    expect(urls).toHaveLength(0);
+
+    // Dated source: the real composite body (4 kB) stores; NASA's
+    // provisional placeholder (1665 B) is served but never stored — the
+    // intra-day rule rides warm unchanged. GIBS URLs are row-before-col,
+    // so /2/1/1.jpg is (z2,x1,y1) and /2/1/2.jpg is (z2,x2,y1).
+    const mixed = upstream((url) => ({
+      ok: true,
+      ...JPG,
+      body: url.endsWith("/2/1/2.jpg") ? png(1, 1665) : png(2, 4096),
+    }));
+    const cache2 = makeCache({ dir: await tmpDir(), fetchImpl: mixed.fetchImpl });
+    await cache2.init();
+    const range = [{ z: 2, x0: 1, x1: 2, y0: 1, y1: 1 }];
+    expect(await cache2.warm("gibs", "2026-11-30", range)).toEqual({ fetched: 1, cached: 0, refused: 1 });
+    expect(await cache2.warm("gibs", "2026-11-30", range)).toEqual({
+      fetched: 0,
+      cached: 1, // the stored real tile is a disk hit
+      refused: 1, // the placeholder re-fetches and refuses again — that is the rule
+    });
+    expect(cache2.status().files).toBe(1); // only the real tile is on disk
+  });
+
+  it("upstream failures refuse the coord and never throw", async () => {
+    const dir = await tmpDir();
+    const cache = makeCache({ dir, fetchImpl: throwingFetch() });
+    await cache.init();
+    expect(await cache.warm("carto", undefined, [{ z: 1, x0: 0, x1: 1, y0: 0, y1: 0 }])).toEqual({
+      fetched: 0,
+      cached: 0,
+      refused: 2,
+    });
+  });
+
+  it("warmDayCap skips coords past the cap until the UTC day rolls", async () => {
+    const dir = await tmpDir();
+    let clockMs = Date.UTC(2026, 10, 30, 12);
+    const { fetchImpl } = upstream(() => ({ ok: true, body: png(1) }));
+    const cache = createTileCache({
+      sources: defaultSources("test-key"),
+      dir,
+      fetchImpl,
+      now: () => clockMs,
+      warmDayCap: 3,
+    });
+    await cache.init();
+
+    const t1 = await cache.warm("carto", undefined, [{ z: 2, x0: 0, x1: 3, y0: 0, y1: 1 }]); // 8 coords
+    expect(t1).toEqual({ fetched: 3, cached: 0, refused: 5 });
+    expect(cache.status().warms).toEqual({ fetched: 3, cached: 0, refused: 5, today: 3 });
+
+    // Still refused today (the day count is per processed coord, cap-first).
+    expect(await cache.warm("carto", undefined, [{ z: 2, x0: 0, x1: 0, y0: 0, y1: 0 }])).toEqual({
+      fetched: 0,
+      cached: 0,
+      refused: 1,
+    });
+
+    clockMs += 86_400_000; // UTC tomorrow: budget refilled, counters roll
+    const t3 = await cache.warm("carto", undefined, [{ z: 2, x0: 0, x1: 0, y0: 0, y1: 0 }]);
+    expect(t3).toEqual({ fetched: 0, cached: 1, refused: 0 }); // cached from t1's first coords
+    expect(cache.status().warms).toEqual({ fetched: 3, cached: 1, refused: 6, today: 1 });
+  });
+
+  it("router sources warm through the candidate pipeline (patch mirrors the win)", async () => {
+    const dir = await tmpDir();
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, ...JPG, body: png(5, 4096) }));
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+
+    const t = await cache.warm("patch-latest", undefined, [{ z: 1, x0: 0, x1: 0, y0: 0, y1: 0 }]);
+    expect(t).toEqual({ fetched: 1, cached: 0, refused: 0 });
+    expect(urls.some((u) => u.includes("gibs.earthdata.nasa.gov"))).toBe(true); // rode a GIBS candidate
+    expect(cache.status().routes.attempts).toBeGreaterThan(0);
+
+    // The candidate's bytes were mirrored under the patch key: a follow-up
+    // warm is a disk hit, upstream untouched.
+    const t2 = await cache.warm("patch-latest", undefined, [{ z: 1, x0: 0, x1: 0, y0: 0, y1: 0 }]);
+    expect(t2).toEqual({ fetched: 0, cached: 1, refused: 0 });
+    expect(urls).toHaveLength(1);
+  });
+
+  it("status() carries the zeroed warms tally before any warm", async () => {
+    const dir = await tmpDir();
+    const cache = makeCache({ dir, fetchImpl: throwingFetch() });
+    await cache.init();
+    expect(cache.status().warms).toEqual({ fetched: 0, cached: 0, refused: 0, today: 0 });
   });
 });

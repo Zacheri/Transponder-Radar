@@ -383,6 +383,75 @@ describe("parseClientMessage", () => {
   });
 });
 
+describe("parseClientMessage (tile.warm, wave 27-A)", () => {
+  const range = (over: Record<string, unknown> = {}) => ({ z: 12, x0: 0, x1: 1, y0: 0, y1: 1, ...over });
+  const frame = (over: Record<string, unknown> = {}) => ({
+    type: "tile.warm",
+    source: "gibs",
+    date: "2026-11-30",
+    ranges: [range()],
+    ...over,
+  });
+  const parse = (over: Record<string, unknown> = {}) => parseClientMessage(JSON.stringify(frame(over)));
+
+  it("accepts dated and undated frames verbatim, up to two ranges", () => {
+    expect(parse()).toEqual(frame());
+    const noDate = { type: "tile.warm", source: "carto", ranges: [range()] };
+    expect(parseClientMessage(JSON.stringify(noDate))).toEqual(noDate);
+    const two = parse({ ranges: [range(), range({ z: 13 })] });
+    expect(two && "ranges" in two && two.type === "tile.warm" && two.ranges).toHaveLength(2);
+    const best = parse({ source: "patch-best" });
+    expect(best && best.type === "tile.warm" && best.source).toBe("patch-best");
+  });
+
+  it("boundary: a 24-tile range passes, a 25-tile range drops the frame", () => {
+    expect(parse({ ranges: [range({ x0: 0, x1: 5, y0: 0, y1: 3 })] })).not.toBeNull(); // 6×4 = 24
+    expect(parse({ ranges: [range({ x0: 0, x1: 5, y0: 0, y1: 4 })] })).toBeNull(); // 6×5 = 25
+  });
+
+  it("boundary: z = 0 and z = 19 pass, z = 20 drops", () => {
+    expect(parse({ ranges: [range({ z: 0 })] })).not.toBeNull();
+    expect(parse({ ranges: [range({ z: 19 })] })).not.toBeNull();
+    expect(parse({ ranges: [range({ z: 20 })] })).toBeNull();
+  });
+
+  it("drops bad source names", () => {
+    expect(parse({ source: "Gibs" })).toBeNull();
+    expect(parse({ source: "" })).toBeNull();
+    expect(parse({ source: "x".repeat(33) })).toBeNull();
+    expect(parse({ source: "gibs/x" })).toBeNull();
+    expect(parse({ source: "../gibs" })).toBeNull();
+    expect(parse({ source: 1 })).toBeNull();
+    const { source: _gone, ...noSource } = frame();
+    expect(parseClientMessage(JSON.stringify(noSource))).toBeNull();
+  });
+
+  it("drops malformed dates (optional key: absent passes, garbage drops)", () => {
+    expect(parse({ date: null })).toBeNull();
+    expect(parse({ date: "2026-1-2" })).toBeNull();
+    expect(parse({ date: 123 })).toBeNull();
+    // Regex-shaped but impossible dates (2026-02-30) pass the hub — tile()'s
+    // realDate is the semantic gate and refuses at the cache.
+    expect(parse({ date: "2026-02-30" })).not.toBeNull();
+  });
+
+  it("drops malformed ranges", () => {
+    expect(parse({ ranges: "x" })).toBeNull();
+    const { ranges: _gone, ...noRanges } = frame();
+    expect(parseClientMessage(JSON.stringify(noRanges))).toBeNull();
+    expect(parse({ ranges: [range(), range({ z: 13 }), range({ z: 14 })] })).toBeNull(); // 3 ranges
+    expect(parse({ ranges: [{ z: 12 }] })).toBeNull(); // missing fields
+    expect(parse({ ranges: [[0, 1]] })).toBeNull(); // array, not object
+    expect(parse({ ranges: [null] })).toBeNull();
+    expect(parse({ ranges: [{ z: 1.5, x0: 0, x1: 1, y0: 0, y1: 1 }] })).toBeNull();
+    expect(parse({ ranges: [{ z: -1, x0: 0, x1: 1, y0: 0, y1: 1 }] })).toBeNull();
+    expect(parse({ ranges: [{ z: "12", x0: 0, x1: 1, y0: 0, y1: 1 }] })).toBeNull();
+    expect(parse({ ranges: [{ z: 12, x0: 0, x1: NaN, y0: 0, y1: 1 }] })).toBeNull(); // NaN → null on the wire
+    expect(parse({ ranges: [range({ x0: 1, x1: 0 })] })).toBeNull(); // x1 < x0
+    expect(parse({ ranges: [range({ y0: 1, y1: 0 })] })).toBeNull(); // y1 < y0
+  });
+});
+
 describe("parseClientMessage (flight context)", () => {
   it("accepts well-formed flight.track / flight.context frames", () => {
     expect(parseClientMessage(JSON.stringify({ type: "flight.track", id: "abc" }))).toEqual({ type: "flight.track", id: "abc" });

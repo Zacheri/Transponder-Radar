@@ -1118,8 +1118,8 @@ describe("capSourceZoom — render-stage cap (wave 27)", () => {
   });
 
   it("cartoStyle carries maxzoom only while capped: cap 0 stays byte-identical", () => {
-    expect((cartoStyle().sources?.carto as Record<string, unknown>).maxzoom).toBeUndefined();
-    expect((cartoStyle(0).sources?.carto as Record<string, unknown>).maxzoom).toBeUndefined();
+    expect(cartoStyle().sources?.carto).not.toHaveProperty("maxzoom");
+    expect(cartoStyle(0).sources?.carto).not.toHaveProperty("maxzoom");
     expect(JSON.stringify(cartoStyle(0))).toBe(JSON.stringify(cartoStyle()));
     expect((cartoStyle(2).sources?.carto as Record<string, unknown>).maxzoom).toBe(20);
     expect((cartoStyle(99).sources?.carto as Record<string, unknown>).maxzoom).toBe(MIN_RENDER_ZOOM);
