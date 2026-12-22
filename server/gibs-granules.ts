@@ -90,9 +90,10 @@ const num = (v: unknown): number | null =>
 
 // One granule, or null = skip THIS granule (missing/garbage id, times, or
 // geometry). Geometry: first GPolygon (flat [lon,lat,…], closed), else the
-// first BoundingRectangle converted to a closed ring — UMM names the lat
-// bounds …Longitude and vice versa; the recorded 2026-12-20 pages carry only
-// GPolygons, the rectangle form is schema-pinned.
+// first BoundingRectangle → closed ring (CMR's real UMM names: West/East are
+// *BoundingCoordinate longitudes, South/North latitudes — no swap); the
+// recorded 2026-12-20 pages carry only GPolygons, the rectangle form is
+// schema-pinned.
 function granuleFrom(item: unknown): Granule | null {
   const umm = asRec(asRec(item)?.umm);
   const id = umm?.GranuleUR;
@@ -126,10 +127,10 @@ function polygonFrom(spatial: unknown): number[] | null {
   }
   const br = Array.isArray(geo?.BoundingRectangles) ? asRec(geo.BoundingRectangles[0]) : null;
   if (!br) return null;
-  const s = num(br.SouthBoundingLongitude);
-  const n = num(br.NorthBoundingLongitude);
-  const w = num(br.WestBoundingLatitude);
-  const e = num(br.EastBoundingLatitude);
+  const w = num(br.WestBoundingCoordinate);
+  const s = num(br.SouthBoundingCoordinate);
+  const e = num(br.EastBoundingCoordinate);
+  const n = num(br.NorthBoundingCoordinate);
   if (s === null || n === null || w === null || e === null) return null;
   return [w, s, e, s, e, n, w, n, w, s]; // SW,SE,NE,NW,SW as [lon,lat,…]
 }

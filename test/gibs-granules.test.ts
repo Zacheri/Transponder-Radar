@@ -11,8 +11,9 @@ import { createGranuleIndex, type Granule, type GranuleSensor } from "../server/
 // newest-first 40 items of 146/161 — see test/fixtures/cmr/README.md; never
 // casually re-record). Rules under test: defensive per-item parse (skip THAT
 // granule, never the day), the day-rolled cache (young refetch interval vs
-// immutable mature days), stale-on-failure, total failure → null, and
-// invalidate across all sensors.
+// immutable mature days), stale-on-failure, total failure → null, invalidate
+// across all sensors, and the generation guard that keeps a mid-fetch
+// invalidate from re-parking the day.
 
 // ESM-idiomatic fixture load (same pattern as test/tracks.test.ts).
 const VJ109 = readFileSync(new URL("./fixtures/cmr/vj109-2026-12-20.json", import.meta.url), "utf8");
@@ -35,7 +36,8 @@ afterEach(async () => {
   while (dirs.length > 0) await rm(dirs.pop()!, { recursive: true, force: true });
 });
 
-type Responder = (url: string) => { ok: boolean; status?: number; text?: string };
+type ResponderResult = { ok: boolean; status?: number; text?: string };
+type Responder = (url: string) => ResponderResult | Promise<ResponderResult>;
 
 interface Harness {
   urls: string[];
@@ -75,7 +77,7 @@ function makeIndex(dir: string, responder: Responder, opts: { refreshMs?: number
     const url = String(input);
     h.urls.push(url);
     if (thrower) throw thrower;
-    const r = current(url);
+    const r = await current(url); // a Promise responder holds the fetch in flight
     if (!r.ok) return { ok: false, status: r.status ?? 500 } as unknown as Response;
     const text = r.text ?? "";
     return { ok: true, status: 200, text: async () => text } as unknown as Response;
@@ -139,6 +141,10 @@ describe("granule index (wave 27-B)", () => {
     const h = makeIndex(dir, okText(MYD09));
     const gs = await h.index.day("gibs-aqua", DAY);
     expect(gs).toHaveLength(40);
+    // Straddler: the newest granule of the 12-20 page starts exactly at the
+    // query's right end (2026-12-21T00:00:00Z — CMR temporal is inclusive)
+    // and is kept verbatim, not trimmed.
+    expect(gs![0].startMs).toBe(Date.UTC(2026, 11, 21, 0, 0, 0));
     expect(h.urls[0]).toContain("short_name=MYD09");
     expect(h.urls[0]).toContain("version=6.1NRT");
     for (const g of gs!) {
@@ -188,11 +194,13 @@ describe("granule index (wave 27-B)", () => {
         umm: {
           GranuleUR: "ok3-rect",
           ...times,
+          // Real UMM-JSON BoundingRectangle shape (CMR-verified 2026-12-21):
+          // West/East are *BoundingCoordinate LONGITUDES, South/North latitudes.
           SpatialExtent: {
             HorizontalSpatialDomain: {
               Geometry: {
                 BoundingRectangles: [
-                  { SouthBoundingLongitude: 10, NorthBoundingLongitude: 20, WestBoundingLatitude: -30, EastBoundingLatitude: -10 },
+                  { WestBoundingCoordinate: -30, SouthBoundingCoordinate: 10, EastBoundingCoordinate: -10, NorthBoundingCoordinate: 20 },
                 ],
               },
             },
@@ -215,7 +223,7 @@ describe("granule index (wave 27-B)", () => {
     };
     closed10(gs![0]);
     closed10(gs![1]);
-    // BoundingRectangles → closed lon/lat ring; UMM names swap lon/lat.
+    // BoundingRectangle → closed [lon,lat] ring: W,S → E,S → E,N → W,N → close.
     expect(gs![2].polygon).toEqual([-30, 10, -10, 10, -10, 20, -30, 20, -30, 10]);
   });
 
@@ -246,6 +254,21 @@ describe("granule index (wave 27-B)", () => {
     });
     expect(await b.index.day("gibs-noaa20", MATURE)).toEqual([]);
     expect(b.urls).toHaveLength(0);
+    expect(b.counts).toHaveLength(0); // disk reads count no traffic
+  });
+
+  it("restart on a young day: a disk entry older than refreshMs refetches", async () => {
+    const dir = await tmpDir();
+    const h = makeIndex(dir, okText('{"hits":0,"took":1,"items":[]}'), { refreshMs: 600_000 });
+    await h.index.day("gibs-noaa20", DAY); // leaves {at: CLOCK} on disk
+    // Fresh index (restart), clock past refreshMs: young day + old file →
+    // refetch, and the rewritten file carries the new at.
+    const b = makeIndex(dir, okText(VJ109), { refreshMs: 600_000 });
+    b.setClock(CLOCK + 600_000);
+    expect(await b.index.day("gibs-noaa20", DAY)).toHaveLength(40);
+    expect(b.urls).toHaveLength(1);
+    const raw = JSON.parse(await readFile(join(dir, "gibs-noaa20", `${DAY}.json`), "utf8"));
+    expect(raw.at).toBe(CLOCK + 600_000);
   });
 
   it("caches to data/granules/<sensor>/<date>.json as {at, granules}", async () => {
@@ -289,16 +312,33 @@ describe("granule index (wave 27-B)", () => {
     const h = makeIndex(dir, okText('{"hits":0,"took":1,"items":[]}'));
     await h.index.day("gibs-noaa20", DAY);
     await h.index.day("gibs-aqua", DAY);
-    expect(h.index.stats().days).toBe(2);
+    await h.index.day("gibs", DAY);
+    expect(h.index.stats().days).toBe(3);
     h.index.invalidate(DAY);
     expect(h.index.stats().days).toBe(0);
-    await expect(readFile(join(dir, "gibs-noaa20", `${DAY}.json`), "utf8")).rejects.toThrow();
-    await expect(readFile(join(dir, "gibs-aqua", `${DAY}.json`), "utf8")).rejects.toThrow();
+    for (const sensor of ["gibs", "gibs-aqua", "gibs-noaa20"]) {
+      await expect(readFile(join(dir, sensor, `${DAY}.json`), "utf8")).rejects.toThrow();
+    }
     await h.index.day("gibs-noaa20", DAY);
     await h.index.day("gibs-aqua", DAY);
-    expect(h.urls).toHaveLength(4); // both sensors went back to CMR
+    await h.index.day("gibs", DAY);
+    expect(h.urls).toHaveLength(6); // all three sensors went back to CMR
     expect(() => h.index.invalidate("not-a-date")).not.toThrow();
     expect(() => h.index.invalidate("../../../etc/passwd")).not.toThrow();
+  });
+
+  it("invalidate mid-fetch never re-parks the day (generation guard); the waiting caller still resolves", async () => {
+    const dir = await tmpDir();
+    let release!: (r: ResponderResult) => void;
+    const h = makeIndex(dir, () => new Promise<ResponderResult>((res) => (release = res)));
+    const pending = h.index.day("gibs-noaa20", DAY);
+    for (let i = 0; h.urls.length === 0 && i < 100; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(h.urls).toHaveLength(1); // fetch in flight
+    h.index.invalidate(DAY); // generation bumps mid-flight
+    release({ ok: true, text: VJ109 });
+    expect(await pending).toHaveLength(40); // the waiting caller still gets its data
+    expect(h.index.stats().days).toBe(0); // never re-parked in memory
+    await expect(readFile(join(dir, "gibs-noaa20", `${DAY}.json`), "utf8")).rejects.toThrow(); // nor written to disk
   });
 
   it("traffic counts every CMR body and the journal records it verbatim as cmr", async () => {
