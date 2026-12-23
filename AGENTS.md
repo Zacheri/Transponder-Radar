@@ -285,8 +285,12 @@ commit it; delete it to reset all cached data.
    **Warm queue + `tile.warm` (wave 27-A)** — see the LOD keys below:
    `TileCache.warm` drains coords at concurrency 2 (`WARM_CONCURRENCY`),
    cached-first,
-   coords of a (source, date) this process already placeholder-refused
-   count `refused` with ZERO network, per-UTC-day processed cap 2000
+   coords that come back placeholder-class count `refused` — after a live
+   re-probe, never a short-circuit (tile() never stores placeholder bytes,
+   so every warm is a fresh chance at the placeholder→real transition: the
+   refusal is never cached, which is what lets slices that arrive later
+   land; a refusal short-circuit would freeze dead pairs AND block newly-
+   arrived real slices), per-UTC-day processed cap 2000
    (`status().warms` = {fetched,cached,refused,today}). Client:
   `radar.basemap` ∈ carto|openfreemap|gibs|cloudless|esri|usgs|patch-latest|patch-best (satellite
   choices short-circuit the sticky probe — the SATELLITE_CHOICES set +

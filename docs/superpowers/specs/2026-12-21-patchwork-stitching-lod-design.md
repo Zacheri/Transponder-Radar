@@ -145,3 +145,42 @@ dismiss on move-away/tap-elsewhere; patchwork modes only.
   first); CMR outages (last-index fallback); Terra death (policy exercises
   Aqua+NOAA until it returns); eager warming traffic (opt-out default,
   budgeted).
+
+## Wave-27-B shipped deviations & rulings (2026-12-23, at merge)
+
+- **Uniform mirrors follow the PLAN WINNER, not the ladder head.** A uniform
+  plan's one region may be won by a fresher sensor than the ladder head
+  (patch-latest: fresh NOAA-20 over stale Aqua). The mirror fetches the
+  winner; the wave-24 ladder walk fires only as degrade when the winner's
+  fetch fails. (Task-7 review Major-1; ruled by the lead.)
+- **Sidecar `tb` + read-time pairing law.** Sidecars carry `tb` (tile bytes
+  at stitch time); `GET /tiles/patchmap` answers only when the tile exists
+  and measures exactly `tb`. A sidecar can never outlive, predate, or
+  mismatch its tile — enforced at READ, which made init-scan reconciliation
+  and per-coord single-flight unnecessary by construction (deferred items
+  closed as "do NOT do").
+- **Date-row group widened from gibs-only to the satellite family**: patch
+  views show the row label-only (no date writes at all, pinned on both
+  surfaces incl. Update-imagery + product select) and carry the
+  `stale — <date>` patch note; `isPatchChoice` in basemap-cfg owns the
+  sub-family.
+- **Seed walk softens like the heal it follows (c620b98).** Boot seeding
+  now threads the viewport tile through the probe (wave-22 rule); before
+  this, boot seeded a strict-rule day and the 10-min recheck visibly
+  "upgraded" the globe minutes later. Three-way agreement (seed / boot
+  heal / recheck gate) is a standing invariant.
+- **Review-book closeouts:** m17 (X-Radar-Patch-View header) closed as a
+  phantom — `git log -S` proves it never existed. m12 (pre-decode image
+  dims sniff) downgraded from fast-follow to W27-C: every upstream is a
+  fixed https registry host, codec traps self-heal (transient ruling), and
+  degrade-to-mirror covers nulls — no untrusted-bytes threat model here.
+- **W27-D legend brief inputs (from the shape audit):** mirror/uniform
+  tiles have NO provenance by design (legend must render "mosaic/unknown",
+  or W27-C records a mirror sidecar — open decision); no per-region
+  tier/resolution field (D keeps its own small source→tier table);
+  fallback regions are inferred (stale:true + cellOf holes), not flagged.
+- **W27-C carry-over list:** patch-view recheck body + watchdog action
+  (gate already ticks); IHDR/SOF pre-decode dims sniff;
+  `PATCH_LATEST_MAXZOOM` naming debt (it double-duties as the patch-best
+  stitch-skip threshold); warm-queue `tile.warm` refusals are live re-
+  probes by design — never add a refusal short-circuit.
