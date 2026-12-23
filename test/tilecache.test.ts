@@ -2193,6 +2193,8 @@ describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 
       "/tiles/patchmap/patch-best/20/0/0.json", // z above the global cap
       "/tiles/patchmap/patch-best/2/99999/1.json", // x off the ladder
       "/tiles/patchmap/patch-best/2/1/1.jpg", // wrong suffix
+      "/tiles/patchmap/patch-best/2/1/1.json.json", // double suffix must never reach the join
+      "/tiles/patchmap/patch-latest/2/1/1.jpg.json", // the other patch view neither
     ]) {
       const r = await app.inject({ method: "GET", url });
       expect(r.statusCode).toBe(400);
