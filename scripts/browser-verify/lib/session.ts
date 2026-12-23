@@ -99,6 +99,14 @@ export type SatHarnessProduct = (typeof SAT_HARNESS_PRODUCTS)[number];
  * masquerade as real. Same-day straggler placeholders (measured 2026-12-07:
  * Aqua today 4/6/4 real, 4/3/6 the identical all-black blob) veto via the
  * same rules — never relax them here.
+ * `viewTile` opts into the shipped wave-22 viewport softening: a dark strict
+ * sample vetoes only when the viewport tile (a z5 spec like "5/7/12",
+ * basemap.ts viewTileSpec) is dark or unfetchable too. Without it the walk
+ * is STRICT — which diverges from the app whenever a day is dark where the
+ * user is not (m18: 2026-12-22 4/6/4 placeholder-dark over the Pacific while
+ * the east coast served real — the app healed to that day, the strict
+ * harness expected the older one). Callers that compare against app boots
+ * MUST pass the same viewport tile the app probed.
  */
 export async function probeSatProductDate(
   base: string,
@@ -106,6 +114,7 @@ export async function probeSatProductDate(
   date: string,
   darknessOf?: (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>,
   extraTiles?: string[],
+  viewTile?: string,
 ): Promise<"real" | "uniform" | "missing"> {
   const get = async (t: string): Promise<ArrayBuffer | null> => {
     try {
@@ -121,10 +130,23 @@ export async function probeSatProductDate(
   if (tiles.some((t) => !t)) return "missing";
   const got = tiles as ArrayBuffer[];
   if (got.every((t) => sameBytes(t, got[0]))) return "uniform";
+  let strictDark = false;
   for (const t of got) {
     const dd = (await darknessOf?.(t)) ?? null;
-    if (dd !== null && dd.blackFrac >= 0.9 && dd.distinct <= 256) return "uniform";
+    if (dd !== null && dd.blackFrac >= 0.9 && dd.distinct <= 256) {
+      strictDark = true;
+      break;
+    }
   }
+  if (!strictDark) return "real";
+  if (!viewTile) return "uniform";
+  // Viewport softening, mirroring probeSatelliteDate (wave 22): dark strict
+  // samples veto only when the region the user actually sees is dark too.
+  const view = await get(viewTile);
+  if (!view) return "uniform"; // cannot see that region (the app's network
+  // split collapses here — both verdicts keep walking the day)
+  const vd = (await darknessOf?.(view)) ?? null;
+  if (vd !== null && vd.blackFrac >= 0.9 && vd.distinct <= 256) return "uniform";
   return "real";
 }
 
@@ -140,12 +162,13 @@ export async function pickRealGibsDate(
   now = new Date(),
   darknessOf?: (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>,
   extraTiles?: string[],
+  viewTile?: string,
 ): Promise<{ product: SatHarnessProduct | null; date: string | null; tried: { product: SatHarnessProduct; date: string; state: string }[] }> {
   const tried: { product: SatHarnessProduct; date: string; state: string }[] = [];
   for (let back = 0; back <= maxBack; back++) {
     const d = new Date(now.getTime() - back * 86_400_000).toISOString().slice(0, 10);
     for (const product of SAT_HARNESS_PRODUCTS) {
-      const state = await probeSatProductDate(base, product, d, darknessOf, extraTiles);
+      const state = await probeSatProductDate(base, product, d, darknessOf, extraTiles, viewTile);
       tried.push({ product, date: d, state });
       if (state === "real") return { product, date: d, tried };
     }

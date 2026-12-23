@@ -32,6 +32,7 @@ import {
   healStaleSatelliteDate,
   satelliteBootProvenance,
   viewTileSpec,
+  type SatDateProbe,
   capSourceZoom,
   MIN_RENDER_ZOOM,
 } from "../src/map/basemap.js";
@@ -745,6 +746,57 @@ describe("multi-product GIBS resolution (wave 21, 2026-12-07)", () => {
     });
     expect(storage.writes).toContain("radar.satelliteDate=2026-12-02");
     expect(storage.writes).toContain("radar.satelliteProduct=gibs-aqua");
+  });
+
+  it("viewport softening threads into the SEED walk: dark straggler + real viewport seeds the fresher day", async () => {
+    // m18 (2026-12-23): the seed walked STRICT while heal was softened, so a
+    // fresh boot seeded the older day and the 10-min recheck "upgraded" it
+    // minutes later. Live shape: 2026-12-22 placeholder-dark 4/6/4 over the
+    // Pacific, real over the coast.
+    const placeholder = bytes(0x01, 0x02);
+    const mk = (viewDark: boolean): typeof fetch =>
+      (async (input: unknown) => {
+        const u = String(input);
+        if (u.startsWith("/tiles/gibs-aqua/2026-12-03/")) {
+          if (u.includes("4/6/4") || (viewDark && u.includes("5/7/12"))) return tileRes(200, placeholder);
+          return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+        }
+        if (u.startsWith("/tiles/gibs-aqua/2026-12-02/"))
+          return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+        return tileRes(502);
+      }) as unknown as typeof fetch;
+    const dark = async (buf: ArrayBuffer) =>
+      buf.byteLength === 2 ? { blackFrac: 1, distinct: 1 } : { blackFrac: 0.2, distinct: 900 };
+    const probe = (p: SatProduct, d: string, f: typeof fetch, viewTile?: string) =>
+      probeSatelliteDate(p, d, f, dark, viewTile);
+    const open = recordingStorage();
+    expect(await resolveSatelliteDate(mk(false), open, now, undefined, probe, "5/7/12")).toEqual({
+      product: "gibs-aqua",
+      date: "2026-12-03",
+    });
+    // A dark viewport re-vetoes the same day — the softening is viewport-
+    // conditional, never a blanket relax.
+    const darkView = recordingStorage();
+    expect(await resolveSatelliteDate(mk(true), darkView, now, undefined, probe, "5/7/12")).toEqual({
+      product: "gibs-aqua",
+      date: "2026-12-02",
+    });
+  });
+
+  it("resolveBasemap forwards the boot viewTile to every seed probe call", async () => {
+    const storage = recordingStorage({ "radar.basemap": "gibs" });
+    const seen: (string | undefined)[] = [];
+    const probe = (p: SatProduct, d: string, f: typeof fetch, viewTile?: string): Promise<SatDateProbe> => {
+      seen.push(viewTile);
+      void p;
+      void f;
+      return Promise.resolve(d === "2026-12-01" ? "real" : "missing");
+    };
+    const choice = await resolveBasemap(throwingFetch(), storage, probe, new Date("2026-12-03T08:00:00Z"), "5/7/12");
+    expect(choice).toBe("gibs");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((v) => v === "5/7/12")).toBe(true);
+    expect(storage.getItem("radar.satelliteDate")).toBe("2026-12-01");
   });
 
   it("probe cache keys are per-product: a Terra 'missing' never vetoes an Aqua 'real'", async () => {

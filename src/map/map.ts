@@ -55,7 +55,10 @@ export async function createMap(
   // the resolver seeds radar.satelliteDate(+marker) for a gibs boot, which
   // would erase the "fresh" (nothing stored) case the boot telemetry reports.
   const provBefore = loadBasemap(localStorage) === "gibs" ? satelliteDateProvenance(localStorage) : null;
-  const choice = await resolveBasemap(fetch, localStorage, browserSatProbe());
+  // Boot viewport = the app's fixed opening view (center below) for the seed
+  // walk too — the same wave-22 softening the heal at the bottom of this
+  // function already used; a strict seed made boot and recheck disagree.
+  const choice = await resolveBasemap(fetch, localStorage, browserSatProbe(), undefined, viewTileSpec(40, -98, 5));
   const inline = choice !== "openfreemap";
   const projection = { type: loadProjection(localStorage) };
   // Render-detail cap (wave 27-A): read HERE, beside the other boot-config

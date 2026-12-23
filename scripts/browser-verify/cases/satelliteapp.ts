@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 import { pickRealGibsDate, pageDarknessOf, DEV_ORIGIN } from "../lib/session";
 import { decodePng } from "../lib/png";
+import { viewTileSpec } from "../../../src/map/basemap";
 
 // The real app boot with radar.basemap=gibs and NO explicit date — the exact
 // state the user's "satellite feed still seems borked" complaint lives in.
@@ -86,7 +87,13 @@ async function sampleSurface(page: Page): Promise<{ bgFrac: number; blackFrac: n
 const BOOT_WAIT_MS = 6_000;
 
 export async function run(page: Page): Promise<{ checks: { name: string; pass: boolean; detail: string }[] }> {
-  const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), pageDarknessOf(page));
+  // m18: the expected pair must come from the SAME rule the app uses — the
+  // wave-22 viewport-softened probe at the fixed opening view (map.ts passes
+  // viewTileSpec(40, -98, 5); heal uses map.getCenter(), identical at boot).
+  // A strict walk diverges on dark-straggler days (2026-12-22: placeholder-
+  // dark 4/6/4 over the Pacific, real east coast) and mislabels the app's
+  // correct heal a failure.
+  const picked = await pickRealGibsDate(DEV_ORIGIN, 7, new Date(), pageDarknessOf(page), undefined, viewTileSpec(40, -98, 5));
   const realDate = picked.date;
   // The product the resolver's own priority picks for that date (the app must
   // agree — same order, same strict probe).

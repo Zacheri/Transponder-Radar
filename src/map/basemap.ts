@@ -101,6 +101,7 @@ export async function resolveBasemap(
   storage: StorageLike = localStorage,
   satProbe?: SatProbeFn,
   now?: Date,
+  viewTile?: string,
 ): Promise<BasemapChoice> {
   const stored = loadBasemap(storage);
   if (isSatelliteChoice(stored)) {
@@ -111,7 +112,11 @@ export async function resolveBasemap(
     // users into a black globe ("satellite feed still seems borked"). Seed the
     // newest non-uniform day — only when none was explicitly chosen, so this
     // never overrides a deliberate pick, and never touches the basemap choice.
-    if (stored === "gibs") await resolveSatelliteDate(fetchImpl, storage, now, undefined, satProbe);
+    // `viewTile` threads the wave-22 viewport softening into the SEED walk —
+    // without it a fresh boot seeded a strict-rule day while heal used the
+    // softened rule, and the recheck then "upgraded" the day minutes later.
+    if (stored === "gibs")
+      await resolveSatelliteDate(fetchImpl, storage, now, undefined, satProbe, viewTile);
     return stored;
   }
   const outcome = await probeCarto(fetchImpl);
@@ -447,6 +452,7 @@ export async function resolveSatelliteDate(
   now = new Date(),
   deadlineMs = BOOT_PROBE_BUDGET_MS,
   probeOpt?: SatProbeFn,
+  viewTile?: string,
 ): Promise<SatDay> {
   const prov = satelliteDateProvenance(storage);
   if (prov !== "none" && prov !== "seeded")
@@ -456,7 +462,7 @@ export async function resolveSatelliteDate(
     for (let back = 0; back <= 7; back++) {
       const d = shiftIsoDate(todayIso(now), -back, now);
       for (const product of SAT_PRODUCT_ORDER) {
-        if ((await probe(product, d, fetchImpl)) === "real") return { product, date: d };
+        if ((await probe(product, d, fetchImpl, viewTile)) === "real") return { product, date: d };
       }
     }
     return null;
