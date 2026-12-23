@@ -1766,7 +1766,9 @@ const satRecheck = createSatRecheck({
   intervalMs: 600_000,
   maxAgeDays: 3,
   // Satellite family, not just gibs (wave 27-B): patch views ride GIBS
-  // granules and can regress to dark stragglers the same way.
+  // granules and can regress to dark stragglers the same way. The remaining
+  // satellite choices (cloudless/esri/usgs) tick this check too and ride
+  // selfHealSatellite's gibs-only no-op until W27-C.
   active: () => isSatelliteChoice(basemapChoice) && !document.hidden && !replay.rewound,
   effectiveDate: () => satelliteDate,
   today: () => new Date().toISOString().slice(0, 10),
