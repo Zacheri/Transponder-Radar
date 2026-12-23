@@ -25,9 +25,9 @@ sections.
 | `npm test` | Vitest, `test/**/*.test.ts` — **gate: all pass** |
 | `npm run typecheck` | `tsc --noEmit` — **gate: clean** |
 | `npm run build` | Vite build — **gate: succeeds** (maplibre-gl >500 kB chunk warning is an accepted exception) |
-| `npm run build:wasm` | Rebuild both Rust kernels (cargo: the air-3d bake + the wave-25 airframes geometry kernel) + refresh the committed `src/map/*_kernel.wasm` artifacts — only needed when `rust/` changes |
+| `npm run build:wasm` | Rebuild all three Rust kernels (cargo: the air-3d bake + the wave-25 airframes geometry kernel + the wave-27 patch-codecs image codecs) + refresh the committed artifacts — `src/map/*_kernel.wasm` for the map kernels, `server/patch_codecs.wasm` for the codecs — only needed when `rust/` changes |
 | `npm start` | Prod: serves `dist/` + API + WS on `:2001` |
-| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels, incl. the wave-25 instanced mesh pass), `app` (boots the app; gear/modal, projection toggle under churn, mesh-hatch boot posture), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `walls` (section/hot-zone walls never occlude craft or trails), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `texture` (getImage/uniform contracts); advisory `projection`. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
+| `npm run verify:browser [case…]` | Headless-Chrome WebGL2 verification (system Chrome + SwiftShader via playwright-core; reuses a running `:1738` or spawns vite): gate cases `air3d` (3D layer real-GL render + readPixels, incl. the wave-25 instanced mesh pass), `app` (boots the app; gear/modal, projection toggle under churn, mesh-hatch boot posture), `orient` (attitude pixel clouds), `sizeorder` (icon size parity, Z-fight, far-side occlusion), `walls` (section/hot-zone walls never occlude craft or trails), `satellite` + `satelliteapp` (GIBS globe coverage; real boot picks a non-black date), `patchwork` (wave 27-B: live patch stitch + patchmap sidecar legality + globe render for both patch views), `texture` (getImage/uniform contracts); advisory `projection`. NASA-env-gated: `patchwork` probes CMR+GIBS Node-side and SKIPs (passing, loudly) when either is unreachable; the satellite cases need live GIBS too and go RED on an unreachable NASA or day churn — re-probe before declaring a breakage. readPixels on the default framebuffer must run at end-of-render (preserveDrawingBuffer:false otherwise reads undefined). NOT part of `npm test`; the answer to "browser-pending" — run it before shipping custom-layer/GL/style-op changes |
 
 `npm run lint` is broken repo-wide (pre-existing: no eslint config). It is NOT
 part of the gate.
@@ -209,25 +209,98 @@ commit it; delete it to reset all cached data.
   the transparent roads reference of the wave-27 blend (row-before-col like
   esri/usgs, png, z≤19, keyless — rides blend < 100 even without a carto
   key, though the apply-seam §F4 clamp keeps the no-key experience pure
-  satellite); `patch-latest` / `patch-best` = wave-24 patchwork ROUTER sources
-  (spec 2026-12-13) — no upstream of their own: per tile they run a candidate
-  list through the full `tile()` pipeline (validation/placeholder-refusal/
-  traffic/own-key caching included) and mirror the first real body under the
-  patch key, verified-at-store → patch tiles serve from disk forever like
-  matured days. patch-latest = freshest GIBS day walking today→−2 d over the
-  product ladder (confirmed pairs head their day, this process's placeholder
-  refusals sink theirs; only dated sources qualify — provable freshness).
-  patch-best = esri → usgs → cloudless(z≤14) → patch-latest recursion (the
-  mosaics answer land, GIBS fills oceans/gaps). Hard cap 6 candidate fetches
-  per tile; tallies in `status().routes` = {attempts,hits,misses}). Client:
+   satellite); `patch-latest` / `patch-best` = patchwork ROUTER sources
+   (wave 24, spec 2026-12-13; wave-27-B masked stitch, spec 2026-12-21) —
+   no upstream of their own: per tile they run candidates through the full
+   `tile()` pipeline (validation/placeholder-refusal/traffic/own-key caching
+   included) and store the first real body under the patch key,
+   verified-at-store → patch tiles serve from disk forever like matured
+   days. **Policy engine (`server/patch-stitch.ts`)**: pure `planTile`
+   decides which sensor-day composite paints each 16×16 planning block.
+   Window = rolling 24 h (`now − 24 h ≤ startMs ≤ now`; the ceiling is the
+   clock-skew ruling — a future acquisition never wins; a usable sensor-day
+   whose granule list is null — index down — proxies as ONE whole-composite
+   candidate at a nominal 23:59 UTC, exempt from the skew ceiling; `[]` =
+   "known empty", never covers). Phases are the comparator, first phase with
+   a covering candidate wins per block: patch-best = window-HR → window-LR →
+   prevDay-HR → prevDay-LR (tier beats time; the 24 h cut applies only
+   inside the window set), patch-latest = window(any tier) → prevDay(any
+   tier), newest wins, no tier preference; ties break by array order =
+   publication priority (aqua > terra > noaa20, first-listed wins equal
+   startMs). HR = `HR_SENSORS` (aqua+terra, 250–750 m vs NOAA20's 750 m).
+   The **stale fallback** is a whole-tile pick, never a cell: cells left
+   empty carry `fallback` = the best stale day (tier desc, latest day) with
+   `stale:true`, painted under/into the empties. `status().patch.staleDate`
+   = the stale date of the server's MOST RECENT patch stitch (memory-only;
+   any fresh non-stale result clears it), and while set the date row shows a
+   `stale — <date>` note. Granules in, plan out — no fetches, no clock
+   games (injected `now`). **Granule index (`server/gibs-granules.ts`)**:
+   one CMR `/search/granules.umm_json` call per (sensor, UTC day) —
+   collections `MOD09`/6.1NRT, `MYD09`/6.1NRT, `VJ109_NRT`/v2 (the only
+   granule source) → `{id, dayStartMs, polygon}`; single page (page_size
+   2000, measured 146–161 granules/day, a `hits` mismatch flags
+   `truncated`); disk cache `data/granules/`, young days revalidate every
+   10 min and are **mature 36 h after day end** (NRT granules land late);
+   a down index never fails a tile (that day becomes a composite-level
+   candidate); `GET /tiles/refresh` invalidates the day it drops. CMR bodies
+   are traffic-counted and raw-journaled under source `cmr`.
+   **Stitch compositor (`server/patch-composite.ts`, wired via tilecache's
+   `setStitchDeps` from index.ts)**: `stitchTile` fetches the plan's
+   composites through the cache's own `fetchCandidate` (the full per-source
+   `tile()` pipeline), decodes/paints/encodes via the **WASM codecs**
+   (`rust/codecs`, pure-Rust `image` 0.25, jpeg+png features only — no
+   vendored mozjpeg; committed artifact `server/patch_codecs.wasm`,
+   refreshed by `npm run build:wasm`; loader `server/patch-codecs.ts` binds
+   lazily ONCE, a null binding is cached and means mirror), clips each
+   winning strip's polygon into tile-local px space
+   (`stripToTileLocal` — the dateline straddler unwraps east exactly like
+   planTile's coverage rule, shared transform), paints blocks low→high
+   priority then refines per pixel inside strip polygons, and encodes once
+   (jpeg q80). **Byte-identity is the wave's regression promise**: a tile
+   whose plan resolves to ONE region (uniform plans included — the plan
+   winner's body mirrors untouched, no codec runs) and every degrade path
+   (codec null/fail, dead fetch, rasterize null, throw) serve exactly the
+   wave-24 mirror bytes — never a 500, never a hole. patch-latest's mirror
+   walk is the wave-24 ladder shape (today/yesterday unconditional, d2–d3
+   only when probe-confirmed, confirmed pairs head their day, this
+   process's placeholder refusals sink theirs — and refused pairs ride
+   `usable:false`: **the usable law**, a placeholder-refused pair can never
+   paint a cell, while the walk order stays byte-identical); patch-best
+   probes mosaics first (esri → usgs → cloudless ≤ z14 — an answered mosaic
+   mirrors whole, no sidecar), then joins the same GIBS side; the stale
+   fallback is a SEPARATE confirmed-only ≤7-day walk (`staleLadder` —
+   settled confirmed days deserve reach beyond the mirror ladder); hard cap
+   6 candidate fetches per tile (shared by the mirror walk and the stitch,
+   and a failed candidate is dead for the tile). **Provenance sidecar +
+   pairing law**: a stitch stores `<y>.patch.json` beside the tile and
+   `GET /tiles/patchmap/:source/:z/:x/<y>.json` (source = the view name;
+   read-only, never fetches,
+   `no-store`) serves it for the planned W27-D hover legend and the
+   `verify:browser patchwork` case; `putSidecar` embeds `tb` (tile bytes at stitch time) and
+   the READ joins the sidecar to the tile the same way the tile route does
+   and demands the tile measure exactly `tb` — tile missing, size mismatch,
+   or an unsafe/absent `tb` answer 404 (a sidecar can never outlive its
+   tile). No stitch = sidecar cleared. Tallies in `status().routes` =
+   {attempts,hits,misses,stitched,mirrored,codecFail}).
+   **Warm queue + `tile.warm` (wave 27-A)** — see the LOD keys below:
+   `TileCache.warm` drains coords at concurrency 2 (`WARM_CONCURRENCY`),
+   cached-first,
+   coords of a (source, date) this process already placeholder-refused
+   count `refused` with ZERO network, per-UTC-day processed cap 2000
+   (`status().warms` = {fetched,cached,refused,today}). Client:
   `radar.basemap` ∈ carto|openfreemap|gibs|cloudless|esri|usgs|patch-latest|patch-best (satellite
   choices short-circuit the sticky probe — the SATELLITE_CHOICES set +
   `isSatelliteChoice` in `basemap-cfg.ts` own the family (blend row gating on
   both settings surfaces); esri/usgs are undated and the patchwork modes are
   undated BY CONSTRUCTION (the server router picks feed+date per tile — no
-  client resolver/watchdog involvement, their date/product pickers stay
-  disabled through the same gibs-only gating): the date row stays
-  GIBS-only; changing basemap where EITHER side is
+  client resolver/watchdog involvement). The date-row GROUP opens for the
+  whole satellite family (wave 27-B widened the gate from gibs-only —
+  `syncSatelliteRows`): under a patch view the row shows but stays
+  label-only (date input/arrows/Update-imagery + product picker are gibs-
+  only, `ctlOff = basemap !== "gibs"`) and carries the `stale — <date>`
+  patch note (`syncPatchStale`, driven by status `tiles.patch.staleDate`,
+  on both settings surfaces — `isPatchChoice` in `basemap-cfg.ts` owns the
+  sub-family gate); changing basemap where EITHER side is
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (**wave 22 rework: the satellite raster
   always draws at FULL opacity — alpha-mixing it over a dark carto base
@@ -236,7 +309,33 @@ commit it; delete it to reset all cached data.
   `carto-labels` tiles over it, both at (100−blend) % raster-opacity
   (5.24.1 has no layer blend modes; they land in v6.18); forced 100 without
   a working carto key**);
-  `radar.satelliteProduct`
+  `radar.mapLod` / `radar.mapLodStreaming` / `radar.mapLodDeepWarm` (**wave
+  27-A map-detail LOD**, `src/data/lod-cfg.ts`): detail = stages of zoom the
+  raster basemaps give up (integers 0–6, `MAP_LOD_MAX`; corrupt/out-of-range/
+  off-grid → 0 = Full detail; applied as raster source maxzoom
+  `natural − lod`, floored at `MIN_RENDER_ZOOM` = 1 — read at boot by
+  `map.ts` for the first style AND on every `applyBasemap`/blend/overlay
+  rebuild; maplibre over-zoom past the cap IS the render cap — zooming never
+  rebuilds; openfreemap is a vector style, always full detail
+  (`LOD_RASTER_NOTE`); the satellite blend-stack labels/roads overlays ride
+  the same cap), streaming = default ON (anything but the literal "0"): the
+  map simply streams the capped detail on demand and NO `tile.warm` frame is
+  ever sent; OFF switches to eager warming — the viewport aims the server
+  warm queue (1 s debounced `moveend`, plus the basemap/date/product commits
+  and an immediate aim when stream flips OFF or deep flips while off-stream;
+  also gated on !rewound/!hidden; ≤ 2 inclusive tile ranges per aim, the
+  viewport at stage ceil(zoom)+1 plus one more with deep, clamped to the
+  source's natural maxzoom, over-budget ranges dropped whole never clipped,
+  `src/data/tile-warm.ts` `warmTarget`/`tileRanges`; frame
+  `{type:"tile.warm",source,date?,ranges}` — date only for the dated gibs
+  products, patch views are undated by construction — hub-validated STRICTLY:
+  registry-key source, DATE_RE date, ≤ 2 ranges × ≤ 24 on-ladder coords,
+  hostile-side mirror of the client math), deep = default OFF (only the
+  literal "1" reads on; the UI hides the deep row while streaming is on —
+  its machinery exists exactly then); the Settings Map tab hosts "Map
+  detail" (slider, value 0–6), "Stream at this detail" and "Pre-warm deeper
+  zooms" rows, quick settings mirrors all three; server half = the warm
+  queue above (`TileCache.warm`); `radar.satelliteProduct`
   (∈ gibs|gibs-aqua|gibs-noaa20, wave 21 — absent/corrupt → `gibs`: any date
   stored pre-wave-21 is by definition a Terra date; the seed marker governs
   the whole (product, date) pair). Boot seed: GIBS publishes its newest UTC
@@ -321,7 +420,10 @@ commit it; delete it to reset all cached data.
   gate vs today, active-gate incl. hidden-tab + rewind, in-flight overlap
   guard, never-throws) runs `selfHealSatellite` (fresh probe, same swap path)
   every 10 min for the served (product, date). A day that probed real at
-  boot is NOT trusted forever.
+  boot is NOT trusted forever. **The active gate is the satellite family,
+  not gibs-only (wave 27-B)** — patch views ride GIBS granules and can
+  regress to dark stragglers the same way; the other satellite choices tick
+  and ride `selfHealSatellite`'s gibs-only no-op until W27-C.
   **Runtime self-heal + boot telemetry (2026-12-05)**: a gibs boot logs one
   `[radar] basemap=gibs product=… date=… provenance=healed|explicit|seeded|fresh` info
   line (word = pure `satelliteBootProvenance` × the pre-resolver seed marker,
@@ -598,7 +700,7 @@ rides the store sweep interval (reap 3×stale, fallback republish).
 
 Live byte-rate monitor (spec 2026-11-25-traffic-monitor): the server counts
 every WAN body at each egress (`count(dir, bytes)` wrappers at the
-poller/ais/faa/routes/airports edges — counting wraps, never
+poller/ais/faa/routes/airports/granules (CMR) edges — counting wraps, never
 restructures fetch), the browser harvests its own WAN downloads via
 resource-timing (5 s, `transferSize` only, external origins) and folds them
 into the radar DOWN series via `traffic.report`, and macOS device-wide series
@@ -909,7 +1011,19 @@ the Rust-WASM kernel pilot lives in `rust/` +
   frame) > parked homeRegion > none),
   `tilecache.ts` (createTileCache: /tiles proxy + atime-LRU evict-to-cap
   (HistoryRecorder.evict pattern), validation shape→key→cache→upstream,
-  unique-tmp store, never-throw status, server-side placeholder probe),
+  unique-tmp store, never-throw status, server-side placeholder probe;
+  wave 24/27-B half: the patch ROUTER sources + stitch hook (`setStitchDeps`),
+  provenance sidecar store + `/tiles/patchmap` read with the `tb` pairing
+  law, and the `tile.warm` queue drain),
+  `patch-stitch.ts` (pure policy engine: `planTile` per-block sensor-day
+  choice + window/stale law + `clipPolygon`; granules in, plan out),
+  `patch-composite.ts` (`stitchTile`: the paint pipeline — mirror/stitched/
+  none, `stripToTileLocal` dateline math, `rasterize`, `buildSidecar` v:1;
+  never throws), `gibs-granules.ts` (createGranuleIndex: CMR daily granule
+  lists per sensor → `{id,dayStartMs,polygon}`, disk cache + maturity +
+  invalidate; CMR bodies traffic-counted + journaled as `cmr`),
+  `patch-codecs.ts` (server WASM codec loader — `patch_codecs.wasm`, bind
+  once, null = mirror),
   `keys.ts` (createKeysStore/registerKeyRoutes: GET/PUT /settings/keys —
   presence-only reads + in-place atomic .env edits; never-echo rule under
   Secrets; `envFile` dep defaults to CWD/.env, tests inject tmp),
@@ -1011,7 +1125,12 @@ the Rust-WASM kernel pilot lives in `rust/` +
   off-grid → 100) + `radar.airMesh3d` (only the literal "0" reads as off —
   default ON) + `radar.labelsOnly` (only the literal "1" is on — default
   OFF) + `radar.iconSizeMode` (only the literal "world" reads as world —
-  default "screen"),
+  default "screen") + the wave-27 LOD keys (see the `radar.mapLod*` block
+  in the basemap section) in `lod-cfg.ts` (`loadMapLod` 0–6 → 0, stream
+  default ON, deep default OFF),
+  `tile-warm.ts` = the pure client half of the warm aim (`warmTarget` source
+  + natural-maxzoom map, `tileRanges` stage math; constants mirror the hub
+  validator),
   `browser-tx.ts` = 5 s resource-timing harvest of external-origin WAN
   downloads (transferSize only, name+startTime dedupe) reported via
   `traffic.report`), `ui/` (panel (FAA info
@@ -1059,7 +1178,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   "Icon size" slider (25–500 %, → `opts.setIconScale`), the wave 15
   3D rows ("3D altitude view" checkbox, "Auto exaggeration", 1–20 slider →
   `opts.setAir3d`/`setAir3dExag`), the wave-25 "Aircraft 3D models"
-  hatch (default on → `opts.setAirMesh3d`), and the wave-25b "Labels
+  hatch (default on → `opts.setAirMesh3d`), the wave-27 "Map detail"
+  slider (0–6 → `opts.setMapLod`) + "Stream at this detail" (→
+  `opts.setLodStream`) + "Pre-warm deeper zooms" (→ `opts.setLodDeep`,
+  hidden while streaming) rows, and the wave-25b "Labels
   only" checkbox (→ `opts.setLabelsOnly` — `applyLabelsOnly` hides
   `craft-icons` via visibility, the text layers keep drawing, re-applied
   after every style build) and "World-locked icons" checkbox (→
@@ -1098,7 +1220,8 @@ the Rust-WASM kernel pilot lives in `rust/` +
   control re-click / outside click / Escape / the panel's − collapse button
   (wave 27, focus returns); rows mirror the
   Settings Map tab (basemap, satellite date + Update imagery, blend, icon
-  size, the 3D rows incl. the models hatch, labels-only + world-lock, with
+  size, the 3D rows incl. the models hatch, labels-only + world-lock, the
+  Map-detail LOD trio, with
   mercator gating, smooth motion), labels imported from settings.ts
   so they can't drift — in the 280px panel the satellite-date row stacks its
   label over the controls (`settings-date-row`, style.css panel-scoped; the
@@ -1145,6 +1268,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   AIS-kind sections; strict shape validator drops the whole frame; memory-only
   full replace, `b: []` clears; re-sent on every change + socket open —
   `ais.tile` lifecycle, last-writer-wins; aims the aiscast home tile),
+  `{type:"tile.warm",source,date?,ranges[{z,x0,x1,y0,y1}]}` (wave 27-A:
+  eager pre-fetch ranges for the raster source the client renders under —
+  sent ONLY while streaming is off, from the warm aim; strict hub
+  validation, see the LOD keys above; no reply frame; memory-only queue),
   `{type:"traffic.report",down}` (delta browser WAN-down bytes since the
   last report; finite ≥ 0, ≤ 50 MB/report — larger frames die at the hub
   validator, index re-clamps as defense-in-depth; folds into radar DOWN);
