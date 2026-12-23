@@ -192,7 +192,8 @@ export async function run(arg: unknown): Promise<Evidence> {
         cartoSource: map.getSource(CARTO_SOURCE_ID) != null,
         labelsOpacity: paintOf(CARTO_LABELS_ID, "raster-opacity"),
         roadsOpacity: paintOf(ESRI_ROADS_ID, "raster-opacity"),
-        sources: ((map.getStyle().sources ?? []) as { id?: string }[]).map((s) => s.id ?? ""),
+        // maplibre's getStyle() normalizes sources to a dict keyed by id.
+        sources: Object.keys((map.getStyle().sources ?? {}) as Record<string, unknown>),
         center: last.center,
         upper: last.upper,
       };
