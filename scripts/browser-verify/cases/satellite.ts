@@ -128,16 +128,26 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
   }
   {
     const r = byName("z2-blend60");
+    // Wave-22 rework (9b21182, pinned in test/basemap.test.ts): the satellite
+    // raster keeps FULL brightness — the old alpha-over-carto-base contract
+    // this check used to pin is dead. <100 now stacks the transparent roads
+    // (esri-roads, wave 27) + labels (carto-labels) references at (100−blend)
+    // under/over the imagery, and there is no carto base source at all.
+    const stacked = (x: unknown) => Number(x) === 0.4;
     checks.push({
-      name: "blend 60 stacks satellite at 0.6 opacity over the carto base",
+      name: "blend 60 keeps satellite at full brightness with roads+labels overlays at 0.4",
       pass:
         !!r &&
-        Number(r.rasterOpacity) === 0.6 &&
-        r.cartoSource &&
+        (r.rasterOpacity === undefined || Number(r.rasterOpacity) === 1) &&
+        !r.cartoSource &&
+        (r.sources ?? []).includes("esri-roads") &&
+        (r.sources ?? []).includes("carto-labels") &&
+        stacked(r.roadsOpacity) &&
+        stacked(r.labelsOpacity) &&
         r.center.opaqueFrac >= 0.95 &&
         r.center.brightFrac >= 0.7,
       detail: r
-        ? `raster-opacity ${String(r.rasterOpacity)}, carto source ${r.cartoSource}, center op ${r.center.opaqueFrac.toFixed(3)} br ${r.center.brightFrac.toFixed(3)}`
+        ? `raster-opacity ${String(r.rasterOpacity)}, carto base ${String(r.cartoSource)}, roads ${String(r.roadsOpacity)}, labels ${String(r.labelsOpacity)}, sources [${(r.sources ?? []).join(",")}], center op ${r.center.opaqueFrac.toFixed(3)} br ${r.center.brightFrac.toFixed(3)}`
         : "no result",
     });
   }

@@ -1,5 +1,13 @@
 import maplibregl from "maplibre-gl";
-import { gibsStyle, satelliteStyle, SAT_LAYER_ID, CARTO_SOURCE_ID, type SatProduct } from "../../../src/map/basemap.js";
+import {
+  gibsStyle,
+  satelliteStyle,
+  SAT_LAYER_ID,
+  CARTO_SOURCE_ID,
+  CARTO_LABELS_ID,
+  ESRI_ROADS_ID,
+  type SatProduct,
+} from "../../../src/map/basemap.js";
 import { readBox, canvasPng, boxStats, type BoxStats } from "./gl-util.js";
 
 // In-page satellite basemap case (bug wave 2026-12-03) — executed BY THE
@@ -16,13 +24,21 @@ export type Condition = {
   name: string;
   zoom: number;
   pitch: number;
-  blend: number; // 100 → pure gibsStyle; <100 → satelliteStyle with carto base
+  blend: number; // 100 → pure gibsStyle; <100 → satelliteStyle's wave-22
+  //   rework stack: satellite at FULL brightness, roads/labels overlays at
+  //   (100 − blend) — no carto base source under the imagery at all
 };
 
 export type CondResult = {
   name: string;
   rasterOpacity: unknown;
   cartoSource: boolean;
+  // Wave-22 rework / wave-27-A overlay evidence (blend cases): the labels and
+  // roads overlays ride at (100 − blend)/100; undefined when the layer is
+  // absent. `sources` names every source id the applied style carries.
+  labelsOpacity?: unknown;
+  roadsOpacity?: unknown;
+  sources?: string[];
   center: { opaqueFrac: number; brightFrac: number; meanLuma: number };
   upper: { opaqueFrac: number; brightFrac: number; meanLuma: number };
   png?: string;
@@ -161,10 +177,22 @@ export async function run(arg: unknown): Promise<Evidence> {
         wantPng = false;
       }
       capturing = false;
+      // getPaintProperty throws for an absent layer (gibsStyle carries no
+      // overlays) — undefined means "layer not in the applied style".
+      const paintOf = (layer: string, prop: string): unknown => {
+        try {
+          return map.getPaintProperty(layer, prop);
+        } catch {
+          return undefined;
+        }
+      };
       const res: CondResult = {
         name: cond.name,
         rasterOpacity: map.getPaintProperty(SAT_LAYER_ID, "raster-opacity"),
         cartoSource: map.getSource(CARTO_SOURCE_ID) != null,
+        labelsOpacity: paintOf(CARTO_LABELS_ID, "raster-opacity"),
+        roadsOpacity: paintOf(ESRI_ROADS_ID, "raster-opacity"),
+        sources: ((map.getStyle().sources ?? []) as { id?: string }[]).map((s) => s.id ?? ""),
         center: last.center,
         upper: last.upper,
       };
