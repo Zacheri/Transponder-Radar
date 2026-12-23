@@ -534,9 +534,10 @@ describe("quick settings sync mirrors", () => {
 // The globe gate: mercator disables the 3D rows with the honest hint,
 // exactly like settings.ts setGlobe.
 describe("quick settings globe gating", () => {
-  // Wave 27-B mirror of the settings date-row widening.
-  it("a patch view keeps the date row visible but locked and never emits a date", () => {
-    const { opts, satDate, dayBtn, dateRow } = setup({ basemap: "patch-latest" });
+  // Wave 27-B mirror of the settings date-row widening: a patch-view row
+  // stays label-only — no date, no imagery refresh, no product write.
+  it("a patch view keeps the date row visible but locked and never emits", () => {
+    const { opts, satDate, dayBtn, dateRow, updateBtn, productSel } = setup({ basemap: "patch-latest" });
     for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Today")]) {
       expect((el as unknown as { disabled?: boolean }).disabled).toBe(true);
     }
@@ -546,6 +547,10 @@ describe("quick settings globe gating", () => {
     satDate().fire("change");
     satDate().fire("keydown", { key: "Enter" });
     expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+    updateBtn().fire("click");
+    productSel().fire("change");
+    expect(opts.updateImagery).not.toHaveBeenCalled();
+    expect(opts.onSatelliteProduct).not.toHaveBeenCalled();
   });
 
   it("the stale patch note follows sync and the basemap gate", () => {

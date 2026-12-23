@@ -930,11 +930,12 @@ export function createSettings(
   // A date after today names a UTC day GIBS has not started; the native
   // picker caps at max and shiftIsoDate clamps the arrows to match.
   dateInput.max = todayIso();
-  // Locks every date write (input keys, calendar change, arrows): outside a
-  // gibs view the row must not emit — patch views let the server pick the
-  // day, the mosaic sources have no date at all. Disabled inputs fire
-  // nothing in a real browser; this guard is the Node-env parity mirror
-  // (the blendLocked idiom).
+  // Locks every write the satellite rows can emit (date keys, calendar
+  // change, arrows, Update imagery, product select): outside a gibs view
+  // the rows must not emit — patch views let the server pick the day, the
+  // mosaic sources have no date at all. Disabled controls fire nothing in
+  // a real browser; this guard is the Node-env parity mirror (the
+  // blendLocked idiom).
   let dateLocked = false;
   const restoreDate = (): void => {
     dateInput.value = committedDate;
@@ -983,6 +984,7 @@ export function createSettings(
   // rejected seam flashes the button disabled for 2 s, then the date row's
   // own enable posture is recomputed. No toast, no crash.
   const updateBtn = dayBtn("Update satellite imagery", "Update imagery", () => {
+    if (dateLocked) return; // a locked row never writes (parity mirror)
     void Promise.resolve(opts.updateImagery()).catch(() => {
       updateBtn.disabled = true;
       updateBtn.setAttribute("aria-disabled", "true");
@@ -1059,6 +1061,7 @@ export function createSettings(
   }
   productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
   productSel.addEventListener("change", () => {
+    if (dateLocked) return; // the row locks with the date row (parity mirror)
     if (!isSatProductChoice(productSel.value)) {
       productSel.value = opts.satelliteProductInitial ?? "gibs-aqua"; // garbage never reaches main
       return;

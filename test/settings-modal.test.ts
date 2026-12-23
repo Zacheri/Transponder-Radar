@@ -1017,9 +1017,10 @@ describe("settings Map display group", () => {
 
   // Wave 27-B: the date row widened to the satellite family — patch views
   // keep it visible (label-only, the server picks the day) to carry the
-  // stitch stale note; no date write may ever leave a patch-view row.
-  it("a patch view keeps the date row visible but locked and never emits a date", () => {
-    const { opts, root, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, { basemap: "patch-latest" });
+  // stitch stale note; NO WRITE may ever leave a patch-view row — not the
+  // date, not the imagery refresh, not the product.
+  it("a patch view keeps the date row visible but locked and never emits", () => {
+    const { opts, root, satDate, dayBtn, updateBtn, productSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "patch-latest" });
     for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Next day"), dayBtn("Today")]) {
       expect(disabled(el)).toBe(true);
       expect(attr(el, "aria-disabled")).toBe("true");
@@ -1030,6 +1031,10 @@ describe("settings Map display group", () => {
     satDate().fire("change");
     satDate().fire("keydown", { key: "Enter" });
     expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+    updateBtn().fire("click");
+    productSel().fire("change");
+    expect(opts.updateImagery).not.toHaveBeenCalled();
+    expect(opts.onSatelliteProduct).not.toHaveBeenCalled();
   });
 
   it("the patch stale note renders only for a patch view with a staleDate", () => {

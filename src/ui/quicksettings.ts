@@ -237,10 +237,11 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   let committedDate = opts.satelliteDateInitial;
   dateInput.value = committedDate;
   dateInput.max = todayIso();
-  // Locks every date write outside a gibs view (mirror of settings.ts):
-  // patch views let the server pick the day, the mosaic sources have no
-  // date. Disabled inputs fire nothing in a real browser; this guard is the
-  // Node-env parity mirror.
+  // Locks every write the satellite rows can emit (date keys, calendar
+  // change, arrows, Update imagery, product select) outside a gibs view
+  // (mirror of settings.ts): patch views let the server pick the day, the
+  // mosaic sources have no date. Disabled controls fire nothing in a real
+  // browser; this guard is the Node-env parity mirror.
   let dateLocked = false;
   const restoreDate = (): void => {
     dateInput.value = committedDate;
@@ -282,6 +283,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   const nextBtn = dayBtn("Next day", "→", () => commitDate(shiftIsoDate(committedDate, 1)));
   const todayBtn = dayBtn("Today", "Today", () => commitDate(todayIso()));
   const updateBtn = dayBtn("Update satellite imagery", "Update imagery", () => {
+    if (dateLocked) return; // a locked row never writes (parity mirror)
     void Promise.resolve(opts.updateImagery()).catch(() => {
       updateBtn.disabled = true;
       updateBtn.setAttribute("aria-disabled", "true");
@@ -350,6 +352,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   }
   productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
   productSel.addEventListener("change", () => {
+    if (dateLocked) return; // the row locks with the date row (parity mirror)
     if (!isSatProductChoice(productSel.value)) {
       productSel.value = opts.satelliteProductInitial ?? "gibs-aqua";
       return;
