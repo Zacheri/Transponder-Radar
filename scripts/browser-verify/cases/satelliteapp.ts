@@ -2,6 +2,7 @@ import type { Page } from "playwright-core";
 import { pickRealGibsDate, pageDarknessOf, DEV_ORIGIN } from "../lib/session";
 import { decodePng } from "../lib/png";
 import { viewTileSpec } from "../../../src/map/basemap";
+import { DATE_LABEL_TODAY } from "../../../src/ui/settings";
 
 // The real app boot with radar.basemap=gibs and NO explicit date — the exact
 // state the user's "satellite feed still seems borked" complaint lives in.
@@ -198,12 +199,19 @@ export async function run(page: Page): Promise<{ checks: { name: string; pass: b
     pass: s1.blackFrac <= 0.6,
     detail: `black fraction ${(s1.blackFrac * 100).toFixed(1)}% of ${s1.n} px on radar.satelliteDate=${bootDate ?? "null"} — a black composite is ~100%`,
   });
-  // A real-date boot carries no hint on the settings date row.
+  // A real-date boot carries no hint on the settings date row. Wave-22
+  // intra-day slice: when the booted day IS today's UTC day (NASA can publish
+  // today REAL early in the UTC day — live 2026-12-23: NOAA20 12-23 probed
+  // real at the softened boot probe), the honest unhinted label IS the
+  // today-note "fills in through the day".
   const label1 = await readDateLabel(page);
+  const bootIsToday = realDate === new Date().toISOString().slice(0, 10);
   checks.push({
     name: "a real-date boot leaves the date row unhinted",
-    pass: label1 === "Satellite date",
-    detail: `date label = ${JSON.stringify(label1)}`,
+    pass:
+      label1 === "Satellite date" ||
+      (bootIsToday && label1 === DATE_LABEL_TODAY),
+    detail: `date label = ${JSON.stringify(label1)} (booted ${realDate}, bootIsToday=${bootIsToday})`,
   });
   // Boot telemetry (fix wave 2026-12-05): exactly one honest console line
   // naming the product, the day and why it was picked. Fresh boot = nothing
