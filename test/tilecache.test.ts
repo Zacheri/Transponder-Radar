@@ -10,6 +10,7 @@ import {
   createTileCache,
   defaultSources,
   esriSource,
+  esriRoadsSource,
   gibsAquaSource,
   gibsNoaa20Source,
   gibsSource,
@@ -1273,6 +1274,7 @@ describe("source registry wiring", () => {
       "gibs-noaa20",
       "cloudless",
       "esri",
+      "esri-roads",
       "usgs",
     ]);
     expect(src.carto).toMatchObject({ ext: "png", maxzoom: 19, key: "k" });
@@ -1299,9 +1301,14 @@ describe("source registry wiring", () => {
       expect("key" in src[key]).toBe(false);
       expect(src[key].probeUrls?.("2026-12-08")).toHaveLength(1);
     }
+    // The wave-27 roads reference: png (transparent RGBA), z19, keyless.
+    expect(src["esri-roads"]).toMatchObject({ ext: "png", maxzoom: 19 });
+    expect(src["esri-roads"].cacheDates).toBeUndefined();
+    expect("key" in src["esri-roads"]).toBe(false);
+    expect(src["esri-roads"].probeUrls?.("2026-12-22")).toHaveLength(1);
     // Only usgs refuses non-browser User-Agents upstream; nobody else opts in.
     expect(src.usgs.ua).toBe("browser");
-    for (const key of ["carto", "carto-labels", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless", "esri"] as const)
+    for (const key of ["carto", "carto-labels", "gibs", "gibs-aqua", "gibs-noaa20", "cloudless", "esri", "esri-roads"] as const)
       expect(src[key].ua).toBeUndefined();
   });
 
@@ -1336,6 +1343,10 @@ describe("source registry wiring", () => {
     );
     expect(usgsSource.url(12, 3477, 1581)).toBe(
       "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/12/1581/3477",
+    );
+    // The roads reference is the same ArcGIS row-before-col shape.
+    expect(esriRoadsSource.url(12, 3477, 1581)).toBe(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/12/1581/3477",
     );
   });
 });

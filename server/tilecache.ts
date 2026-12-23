@@ -187,6 +187,21 @@ export const esriSource: TileSource = {
 const USGS_URL = (z: number, x: number, y: number): string =>
   `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`;
 
+// Esri reference overlay (user report 2026-12-22): the wave-22 label overlay
+// restored names only — roads/boundaries vanished with the dark base at
+// blend < 100. Transparent RGBA reference tiles from the keyless ArcGIS
+// MapServer (same row-before-col ArcGIS shape as esri/usgs); the client
+// stacks them under the labels at the blend opacity.
+const ESRI_ROADS_URL = (z: number, x: number, y: number): string =>
+  `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}`;
+
+export const esriRoadsSource: TileSource = {
+  url: ESRI_ROADS_URL,
+  ext: "png",
+  maxzoom: 19,
+  probeUrls: () => [ESRI_ROADS_URL(1, 0, 0)],
+};
+
 export const usgsSource: TileSource = {
   url: USGS_URL,
   ext: "jpg",
@@ -204,6 +219,7 @@ export function defaultSources(cartoKey = ""): Record<string, TileSource> {
     "gibs-noaa20": gibsNoaa20Source,
     cloudless: cloudlessSource,
     esri: esriSource,
+    "esri-roads": esriRoadsSource,
     usgs: usgsSource,
   };
 }

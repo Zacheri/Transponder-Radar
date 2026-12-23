@@ -706,6 +706,15 @@ const satelliteLayer = (): maplibregl.LayerSpecification => ({
 export const CARTO_LABELS_ID = "carto-labels";
 export const CARTO_LABELS_ATTRIBUTION = "© OpenStreetMap contributors © CARTO";
 
+// Transparent Esri roads reference overlay (user report 2026-12-22): blend
+// restored place NAMES (carto-labels) but not roads/boundaries, which had
+// lived in the dark base the blend no longer shows. Server-proxied under the
+// same route family; unlike the labels it needs no key, so it rides any
+// blend < 100. Drawn BELOW the labels — road names there would compete with
+// the label layer's, but the line network is what was missing.
+export const ESRI_ROADS_ID = "esri-roads";
+export const ESRI_ROADS_ATTRIBUTION = "Roads © Esri";
+
 function labelsSource(lodCap = 0): maplibregl.RasterSourceSpecification {
   return {
     type: "raster",
@@ -724,6 +733,27 @@ function labelsLayer(opacity: number): maplibregl.LayerSpecification {
     id: CARTO_LABELS_ID,
     type: "raster",
     source: CARTO_LABELS_ID,
+    paint: { ...NO_FADE_PAINT, "raster-opacity": opacity },
+  };
+}
+
+function roadsSource(lodCap = 0): maplibregl.RasterSourceSpecification {
+  return {
+    type: "raster",
+    tiles: [`/tiles/${ESRI_ROADS_ID}/{z}/{x}/{y}.png`],
+    tileSize: 256,
+    // Same cap discipline as the labels (fine lines over coarse imagery is
+    // the artifact the cap avoids); cap 0 carries no maxzoom key.
+    ...(lodCap > 0 ? { maxzoom: capSourceZoom(undefined, lodCap) } : {}),
+    attribution: ESRI_ROADS_ATTRIBUTION,
+  };
+}
+
+function roadsLayer(opacity: number): maplibregl.LayerSpecification {
+  return {
+    id: ESRI_ROADS_ID,
+    type: "raster",
+    source: ESRI_ROADS_ID,
     paint: { ...NO_FADE_PAINT, "raster-opacity": opacity },
   };
 }
@@ -761,19 +791,23 @@ export interface SatelliteStackOpts {
  * FULL opacity (it can never be darkened by the base again); blend < 100
  * stacks the transparent CARTO label tiles over it at (100 − blend) % so
  * roads/place names mix in without graying the imagery. blend 100 is pure
- * satellite, and without a working carto key there is nothing to overlay.
+ * satellite, and without a working carto key there are no labels to overlay —
+ * the roads reference (keyless) still rides blend < 100 under them.
  */
 export function satelliteStyle(choice: SatelliteChoice, opts: SatelliteStackOpts): maplibregl.StyleSpecification {
   const overlay = opts.blend < 100 && opts.cartoAvailable !== false;
+  const roads = opts.blend < 100;
   return {
     version: 8,
     glyphs: GLYPHS_URL,
     sources: {
       [SAT_SOURCE_ID]: satelliteSource(choice, opts.date, opts.product, opts.lodCap),
+      ...(roads ? { [ESRI_ROADS_ID]: roadsSource(opts.lodCap) } : {}),
       ...(overlay ? { [CARTO_LABELS_ID]: labelsSource(opts.lodCap) } : {}),
     },
     layers: [
       satelliteLayer(),
+      ...(roads ? [roadsLayer((100 - opts.blend) / 100)] : []),
       ...(overlay ? [labelsLayer((100 - opts.blend) / 100)] : []),
     ],
   };
@@ -836,7 +870,7 @@ export function applyBasemap(
   choice: Exclude<BasemapChoice, "openfreemap">,
   opts: SatelliteStackOpts,
 ): void {
-  const ids = [SAT_LAYER_ID, CARTO_LABELS_ID, CARTO_SOURCE_ID];
+  const ids = [SAT_LAYER_ID, CARTO_LABELS_ID, ESRI_ROADS_ID, CARTO_SOURCE_ID];
   for (const id of ids) if (map.getLayer(id)) map.removeLayer(id);
   for (const id of ids) if (map.getSource(id)) map.removeSource(id);
   // Same bottom anchor for every layer the swap adds: the satellite draws at
@@ -856,25 +890,31 @@ export function applyBasemap(
 
 /**
  * Live blend change on a satellite view: the satellite layer always keeps
- * full opacity, and the transparent label overlay's raster-opacity rides at
- * (100 − blend) % — adding/removing the overlay when the 100 % mark is
- * crossed. Inert on non-satellite views (no satellite layer).
+ * full opacity, and the transparent overlays (Esri roads under CARTO labels)
+ * ride at (100 − blend) % — adding/removing them when the 100 % mark is
+ * crossed. Labels also require a working carto key; roads are keyless.
+ * Inert on non-satellite views (no satellite layer).
  */
 export function setSatelliteBlend(map: BasemapOps, blend: number, cartoAvailable = true, lodCap = 0): void {
   if (!map.getLayer(SAT_LAYER_ID)) return;
-  const wantOverlay = blend < 100 && cartoAvailable;
-  const hasOverlay = map.getSource(CARTO_LABELS_ID) != null;
-  if (wantOverlay && hasOverlay) {
-    map.setPaintProperty(CARTO_LABELS_ID, "raster-opacity", (100 - blend) / 100);
-    return;
-  }
-  if (wantOverlay) {
-    map.addSource(CARTO_LABELS_ID, labelsSource(lodCap));
-    // Anchor at the bottom of the overlay chain: the re-added overlay lands
-    // above the satellite layer and below every map overlay.
-    map.addLayer(labelsLayer((100 - blend) / 100), basemapAnchor(map));
-  } else if (hasOverlay) {
-    map.removeLayer(CARTO_LABELS_ID);
-    map.removeSource(CARTO_LABELS_ID);
+  const opacity = (100 - blend) / 100;
+  // Roads first so an add lands them under the labels (each add anchors at
+  // the overlay-chain bottom, directly above the satellite).
+  const overlays: [string, boolean, () => maplibregl.RasterSourceSpecification, (o: number) => maplibregl.LayerSpecification][] = [
+    [ESRI_ROADS_ID, blend < 100, () => roadsSource(lodCap), roadsLayer],
+    [CARTO_LABELS_ID, blend < 100 && cartoAvailable, () => labelsSource(lodCap), labelsLayer],
+  ];
+  for (const [id, want, src, layer] of overlays) {
+    const has = map.getSource(id) != null;
+    if (want && has) map.setPaintProperty(id, "raster-opacity", opacity);
+    else if (want) {
+      // Anchor at the bottom of the overlay chain: the re-added overlay lands
+      // above the satellite layer and below every map overlay.
+      map.addSource(id, src());
+      map.addLayer(layer(opacity), basemapAnchor(map));
+    } else if (has) {
+      map.removeLayer(id);
+      map.removeSource(id);
+    }
   }
 }

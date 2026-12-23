@@ -14,6 +14,7 @@ import {
   SAT_SOURCE_ID,
   SAT_LAYER_ID,
   CARTO_LABELS_ID,
+  ESRI_ROADS_ID,
   gibsTilesUrl,
   tilesUrlFor,
   SAT_PRODUCT_ORDER,
@@ -1056,26 +1057,33 @@ describe("satelliteStyle — blend stack (wave 22 label overlay)", () => {
     expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
   });
 
-  it("blend < 100 keeps the satellite at full opacity and overlays transparent labels", () => {
-    // Every undated satellite choice joins the stack the same way (wave 22).
+  it("blend < 100 keeps the satellite at full opacity and overlays roads under labels", () => {
+    // Every undated satellite choice joins the stack the same way (wave 22;
+    // the roads reference joins it wave 27).
     for (const choice of ["cloudless", "esri", "usgs"] as const) {
       const s = satelliteStyle(choice, { date: "2026-11-30", blend: 60 });
-      expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, CARTO_LABELS_ID]);
+      expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, ESRI_ROADS_ID, CARTO_LABELS_ID]);
       const sat = s.layers?.[0] as unknown as Record<string, Record<string, number>>;
       // The whole point of the fix: imagery never alpha-mixes toward a dark base.
       expect(sat.paint["raster-opacity"]).toBeUndefined();
+      const roadSrc = s.sources?.[ESRI_ROADS_ID] as Record<string, unknown>;
+      expect(roadSrc.tiles).toEqual([`/tiles/${ESRI_ROADS_ID}/{z}/{x}/{y}.png`]);
+      expect(roadSrc.tileSize).toBe(256);
       const src = s.sources?.[CARTO_LABELS_ID] as Record<string, unknown>;
       expect(src.tiles).toEqual([`/tiles/${CARTO_LABELS_ID}/{z}/{x}/{y}.png`]);
       expect(src.tileSize).toBe(256); // @2x upstream, same retina spelling as carto
-      const layer = s.layers?.[1] as unknown as Record<string, Record<string, number>>;
-      expect(layer.paint["raster-opacity"]).toBe(0.4); // (100 − blend) %
+      for (const idx of [1, 2]) {
+        const layer = s.layers?.[idx] as unknown as Record<string, Record<string, number>>;
+        expect(layer.paint["raster-opacity"]).toBe(0.4); // (100 − blend) %
+      }
     }
   });
 
-  it("no label overlay when carto is unavailable", () => {
+  it("no label overlay when carto is unavailable — the keyless roads overlay still rides", () => {
     const s = satelliteStyle("gibs", { date: "2026-11-30", blend: 40, cartoAvailable: false });
     expect(s.sources?.[CARTO_LABELS_ID]).toBeUndefined();
-    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID]);
+    expect(s.sources?.[ESRI_ROADS_ID]).toBeDefined();
+    expect(s.layers?.map((l) => l.id)).toEqual([SAT_LAYER_ID, ESRI_ROADS_ID]);
   });
 
   it("a stack on a GIBS product routes the satellite source through it", () => {
@@ -1402,6 +1410,29 @@ describe("setSatelliteBlend — label overlay opacity path", () => {
     setSatelliteBlend(map, 100, true, 2); // removes the overlay
     setSatelliteBlend(map, 60, true); // re-added with no cap → today's shape
     expect(map.getSource(CARTO_LABELS_ID)).not.toHaveProperty("maxzoom");
+  });
+
+  it("roads join under the labels, ride the same opacity law, and leave at 100", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 60);
+    expect(map.ops).toContain(`addLayer:${ESRI_ROADS_ID}`);
+    // Added first, so anchoring at the chain bottom lands it under the labels.
+    expect(map.ops.indexOf(`addLayer:${ESRI_ROADS_ID}`)).toBeLessThan(map.ops.indexOf(`addLayer:${CARTO_LABELS_ID}`));
+    map.ops.length = 0;
+    setSatelliteBlend(map, 20);
+    expect(map.ops).toContain(`paint:${ESRI_ROADS_ID}:raster-opacity=0.8`);
+    expect(map.ops).toContain(`paint:${CARTO_LABELS_ID}:raster-opacity=0.8`);
+    setSatelliteBlend(map, 100);
+    expect(map.getSource(ESRI_ROADS_ID)).toBeUndefined();
+    expect(map.layers.get(ESRI_ROADS_ID)).toBeUndefined();
+  });
+
+  it("keyless roads ride blend < 100 even when carto is unavailable", () => {
+    const map = satMap();
+    setSatelliteBlend(map, 30, false);
+    expect(map.getSource(ESRI_ROADS_ID)).toBeDefined();
+    expect(map.getSource(CARTO_LABELS_ID)).toBeUndefined();
+    expect(map.ops.filter((o) => o.startsWith(`paint:${SAT_LAYER_ID}`))).toEqual([]);
   });
 });
 
