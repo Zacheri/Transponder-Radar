@@ -5,6 +5,7 @@ import * as airframesRepro from "./cases/airframes-repro";
 import * as app from "./cases/app";
 import * as artifacts from "./cases/artifacts";
 import * as orient from "./cases/orient";
+import * as patchwork from "./cases/patchwork";
 import * as projection from "./cases/projection";
 import * as satellite from "./cases/satellite";
 import * as satelliteapp from "./cases/satelliteapp";
@@ -44,6 +45,9 @@ const CASES: VerifyCase[] = [
   // the 90 s default went tight on a cold feed.
   { ...app, timeoutMs: 180_000 } as VerifyCase,
   orient as VerifyCase,
+  // Wave 27-B: env-gated like satellite (Node-side CMR+GIBS gate SKIPs when
+  // NASA is unreachable); the live probes + page render need more than 90 s.
+  { ...patchwork, timeoutMs: 240_000 } as VerifyCase,
   sizeorder as VerifyCase,
   satellite as VerifyCase,
   { ...satelliteapp, page: "app" } as VerifyCase,
