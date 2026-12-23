@@ -172,6 +172,14 @@ export interface StatusMessage {
   icons: IconStatus;
   // Raw per-source journal census (wave 22); absent on legacy frames.
   sources?: { journalBytes: number; journalFiles: number; journalRefused: number } | null;
+  // Tile cache status (mirror of server TileCacheStatus); absent on legacy
+  // frames — every read ??-guarded. patch.staleDate drives the patch-view
+  // stale note (wave 27-B); the rest has no client consumer yet.
+  tiles?: {
+    state: string;
+    patch?: { staleDate?: string | null } | null;
+    [k: string]: unknown;
+  };
   serverTime: number;
   settings?: { storageCapGb: number; ramCacheGb: number; cacheUsedBytes: number; homeRegion?: { lat: number; lon: number } | null };
   pins?: Pin[];

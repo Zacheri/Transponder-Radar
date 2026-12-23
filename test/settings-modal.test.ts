@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { API_KEY_ROWS, createSettings } from "../src/ui/settings.js";
+import { API_KEY_ROWS, createSettings, PATCH_STALE_NOTE } from "../src/ui/settings.js";
 import type { SettingsStats } from "../src/ui/settings.js";
 import { DEFAULT_ZONES_AUTO, type ZonesCfg } from "../src/ui/zones-cfg.js";
 import type { Region } from "../src/data/regions.js";
@@ -1013,6 +1013,46 @@ describe("settings Map display group", () => {
       expect(disabled(el)).toBe(false);
       expect(attr(el, "aria-disabled")).toBe("false");
     }
+  });
+
+  // Wave 27-B: the date row widened to the satellite family — patch views
+  // keep it visible (label-only, the server picks the day) to carry the
+  // stitch stale note; no date write may ever leave a patch-view row.
+  it("a patch view keeps the date row visible but locked and never emits a date", () => {
+    const { opts, root, satDate, dayBtn } = setup(true, undefined, DEFAULT_CFG, { basemap: "patch-latest" });
+    for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Next day"), dayBtn("Today")]) {
+      expect(disabled(el)).toBe(true);
+      expect(attr(el, "aria-disabled")).toBe("true");
+    }
+    expect(must(byClass(root, "settings-date-row"), "date row").className).not.toContain("settings-row-disabled");
+    dayBtn("Today").fire("click");
+    satDate().value = "2026-12-01";
+    satDate().fire("change");
+    satDate().fire("keydown", { key: "Enter" });
+    expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+  });
+
+  it("the patch stale note renders only for a patch view with a staleDate", () => {
+    const { ui, root, basemapSel } = setup(true, undefined, DEFAULT_CFG, { basemap: "patch-best" });
+    const note = () => must(byClass(root, "settings-patch-stale"), "stale note");
+    const isHidden = () => (note() as unknown as { hidden?: boolean }).hidden === true;
+    ui.setStats(STATS); // legacy frame: no patch truth in, no note out
+    expect(isHidden()).toBe(true);
+    expect(note().textContent).toBe("");
+    ui.setStats({ ...STATS, patchStaleDate: "2026-12-19" });
+    expect(isHidden()).toBe(false);
+    expect(note().textContent).toBe(PATCH_STALE_NOTE("2026-12-19"));
+    expect(note().textContent).toBe("stale \u2014 2026-12-19");
+    // The note describes the patch view; a gibs row must not inherit it…
+    basemapSel().value = "gibs";
+    basemapSel().fire("change");
+    expect(isHidden()).toBe(true);
+    // …and the next fresh stitch (staleDate null) clears it.
+    basemapSel().value = "patch-best";
+    basemapSel().fire("change");
+    expect(isHidden()).toBe(false);
+    ui.setStats({ ...STATS, patchStaleDate: null });
+    expect(isHidden()).toBe(true);
   });
 
   // Intra-day slices (2026-12-08): GIBS publishes today through the UTC day,

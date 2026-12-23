@@ -55,6 +55,9 @@ export const DATE_LABEL_NO_DATA_HINT =
 // Intra-day slices (2026-12-08): the effective date is TODAY — honest copy
 // while it grows (the hint kinds win over this note; see syncDateLabel).
 export const DATE_LABEL_TODAY = "Satellite date (fills in through the day)";
+// Patch-view stale note (wave 27-B): the last stitch that painted from the
+// stale fallback day. Exact text is a contract shared with quicksettings.
+export const PATCH_STALE_NOTE = (date: string): string => `stale \u2014 ${date}`;
 export const DATE_LABEL_TODAY_HINT =
   "Today's imagery grows as satellite passes arrive — use Update imagery to fetch the newest slices.";
 // Aircraft icon-size row (exported: the quick settings menu renders the same
@@ -149,6 +152,10 @@ export interface SettingsStats {
   boostCreditsToday?: number;
   // Raw source journal census (wave 22); undefined → the Data-tab line hides.
   journal?: { bytes: number; files: number };
+  // Patch-view stale truth (wave 27-B): status tiles.patch.staleDate — the
+  // date the last stitch painted from the stale fallback. Null/undefined →
+  // the date row shows no note.
+  patchStaleDate?: string | null;
 }
 
 export interface SettingsApi {
@@ -923,6 +930,12 @@ export function createSettings(
   // A date after today names a UTC day GIBS has not started; the native
   // picker caps at max and shiftIsoDate clamps the arrows to match.
   dateInput.max = todayIso();
+  // Locks every date write (input keys, calendar change, arrows): outside a
+  // gibs view the row must not emit — patch views let the server pick the
+  // day, the mosaic sources have no date at all. Disabled inputs fire
+  // nothing in a real browser; this guard is the Node-env parity mirror
+  // (the blendLocked idiom).
+  let dateLocked = false;
   const restoreDate = (): void => {
     dateInput.value = committedDate;
   };
@@ -932,7 +945,7 @@ export function createSettings(
       return;
     }
     if (e.key !== "Enter") return;
-    if (dateInput.value === "") return;
+    if (dateLocked || dateInput.value === "") return;
     committedDate = dateInput.value;
     opts.onSatelliteDate(committedDate);
   });
@@ -940,6 +953,7 @@ export function createSettings(
   // without this listener every calendar pick was silently dropped (and
   // blur-restored), so only persisted dates ever rendered.
   dateInput.addEventListener("change", () => {
+    if (dateLocked) return;
     if (dateInput.value === "" || dateInput.value === committedDate) return;
     committedDate = dateInput.value;
     opts.onSatelliteDate(committedDate);
@@ -955,6 +969,7 @@ export function createSettings(
     return b;
   };
   const commitDate = (iso: string): void => {
+    if (dateLocked) return;
     committedDate = iso;
     dateInput.value = iso;
     opts.onSatelliteDate(iso);
@@ -1008,7 +1023,22 @@ export function createSettings(
     }
   };
   syncDateLabel();
-  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn);
+  // Patch-view stale truth (wave 27-B): rendered from the status frame only
+  // while a patch view is the effective basemap (see syncPatchStale).
+  const patchStale = document.createElement("span");
+  patchStale.className = "settings-value settings-patch-stale";
+  patchStale.hidden = true;
+  let patchStaleDate: string | null = null;
+  const syncPatchStale = (): void => {
+    // "Last stitch's truth this process" (informational — the field can go
+    // fresh again on the next stitch), and patch views only: a gibs/mosaic
+    // frame carrying a stale patch date describes a view nobody is looking
+    // at. Every read of the frame field is ??-guarded upstream.
+    const show = patchStaleDate !== null && (basemap === "patch-latest" || basemap === "patch-best");
+    patchStale.hidden = !show;
+    patchStale.textContent = show && patchStaleDate !== null ? PATCH_STALE_NOTE(patchStaleDate) : "";
+  };
+  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, patchStale);
 
   // Product row (wave 22): which sensor's true-color tiles render. Gaps are
   // product-specific (Aqua dark ≠ no imagery — NOAA20 often has the day);
@@ -1065,15 +1095,21 @@ export function createSettings(
   });
   blendRow.append(blendLabel, blendInput, blendVal);
 
-  // Date is GIBS-only: cloudless/esri/usgs are undated sources, carto has no date.
+  // The row group belongs to the satellite family (wave 27-B widened the
+  // gate from gibs-only): patch views show the date row for its note — the
+  // server picks the day, so the row stays label-only (all controls locked).
+  // Carto/OpenFreeMap still hide the rows entirely.
   function syncSatelliteRows(): void {
-    const off = basemap !== "gibs";
+    const off = !isSatelliteChoice(basemap);
+    const ctlOff = basemap !== "gibs"; // date controls: gibs only, by design
     for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, productSel]) {
-      ctl.disabled = off;
-      ctl.setAttribute("aria-disabled", String(off));
+      ctl.disabled = ctlOff;
+      ctl.setAttribute("aria-disabled", String(ctlOff));
     }
+    dateLocked = ctlOff;
     dateRow.classList.toggle("settings-row-disabled", off);
-    productRow.classList.toggle("settings-row-disabled", off);
+    productRow.classList.toggle("settings-row-disabled", ctlOff);
+    syncPatchStale();
   }
   // A transparent label overlay only exists over satellite imagery: outside
   // a satellite view there is nothing to blend (drawer honesty, like the date
@@ -1592,6 +1628,11 @@ export function createSettings(
     warnLine.classList.toggle("warn", over > 0);
     warnLine.textContent = over > 0 ? `⚠ pinned data exceeds cap by ${formatBytes(over)}` : "";
     homeVal.textContent = s.homeRegion ? `${s.homeRegion.lat.toFixed(2)}, ${s.homeRegion.lon.toFixed(2)}` : "not parked";
+    // Patch-view stale note: store the frame truth, render through the
+    // basemap gate (syncPatchStale) so a patch-frame never labels a gibs
+    // row and vice versa.
+    patchStaleDate = s.patchStaleDate ?? null;
+    syncPatchStale();
     // No-key state is server-sourced (secondaryEnabled false), never guessed;
     // re-applied on every setStats so a later key addition re-enables it.
     const noKey = s.secondaryEnabled === false;

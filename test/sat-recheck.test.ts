@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createSatRecheck } from "../src/data/sat-recheck.js";
+import { isSatelliteChoice } from "../src/data/basemap-cfg.js";
 
 // Wave 22 young-day dark recheck: periodic fresh heal for the served date
 // while it is young (GIBS regresses young days via silent 200 placeholders).
@@ -113,4 +114,14 @@ describe("createSatRecheck", () => {
     recheck.stop();
     expect(overlaps).toBe(0);
   });
+});
+
+// Wave 27-B: main's active() gate is `isSatelliteChoice(basemapChoice) && …`
+// — patch views count as satellite-active (they ride GIBS granules and can
+// regress to dark stragglers the same way gibs days do). Seam pin: the
+// widening lives here, the gibs-only check body stays documented in main.
+it("the satellite-family gate main builds active() from counts patch views", () => {
+  for (const c of ["gibs", "cloudless", "esri", "usgs", "patch-latest", "patch-best"] as const)
+    expect(isSatelliteChoice(c)).toBe(true);
+  for (const c of ["carto", "openfreemap", null] as const) expect(isSatelliteChoice(c)).toBe(false);
 });

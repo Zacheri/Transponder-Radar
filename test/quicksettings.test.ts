@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickSettings } from "../src/ui/quicksettings.js";
+import { PATCH_STALE_NOTE } from "../src/ui/settings.js";
 import type { QuickSettingsOpts } from "../src/ui/quicksettings.js";
 import { todayIso } from "../src/data/basemap-cfg.js";
 import type { BasemapChoice, SatelliteDateHint } from "../src/data/basemap-cfg.js";
@@ -533,6 +534,35 @@ describe("quick settings sync mirrors", () => {
 // The globe gate: mercator disables the 3D rows with the honest hint,
 // exactly like settings.ts setGlobe.
 describe("quick settings globe gating", () => {
+  // Wave 27-B mirror of the settings date-row widening.
+  it("a patch view keeps the date row visible but locked and never emits a date", () => {
+    const { opts, satDate, dayBtn, dateRow } = setup({ basemap: "patch-latest" });
+    for (const el of [satDate(), dayBtn("Previous day"), dayBtn("Today")]) {
+      expect((el as unknown as { disabled?: boolean }).disabled).toBe(true);
+    }
+    expect(dateRow().className).not.toContain("settings-row-disabled");
+    dayBtn("Today").fire("click");
+    satDate().value = "2026-12-01";
+    satDate().fire("change");
+    satDate().fire("keydown", { key: "Enter" });
+    expect(opts.onSatelliteDate).not.toHaveBeenCalled();
+  });
+
+  it("the stale patch note follows sync and the basemap gate", () => {
+    const { ui, panel, basemapSel } = setup({ basemap: "patch-best" });
+    const note = () => must(byClass(panel, "settings-patch-stale"), "stale note");
+    const isHidden = () => (note() as unknown as { hidden?: boolean }).hidden === true;
+    expect(isHidden()).toBe(true);
+    ui.sync({ patchStaleDate: "2026-12-19" });
+    expect(isHidden()).toBe(false);
+    expect(note().textContent).toBe(PATCH_STALE_NOTE("2026-12-19"));
+    basemapSel().value = "gibs";
+    basemapSel().fire("change");
+    expect(isHidden()).toBe(true);
+    ui.sync({ patchStaleDate: null });
+    expect(isHidden()).toBe(true);
+  });
+
   it("3D rows are disabled with the hint when globe is off; setGlobe restores", () => {
     const { ui, air3dCb, exagAuto, exagSlider, air3dHint } = setup({}, { globe: false });
     for (const el of [air3dCb(), exagAuto(), exagSlider()]) {

@@ -24,6 +24,7 @@ import {
   DATE_LABEL_SWITCHED_HINT,
   DATE_LABEL_TODAY,
   DATE_LABEL_TODAY_HINT,
+  PATCH_STALE_NOTE,
   ICON_SCALE_LABEL,
   AIR_MESH3D_LABEL,
   LABELS_ONLY_LABEL,
@@ -47,6 +48,8 @@ export interface QuickSettingsPatch {
   basemap?: BasemapChoice;
   satelliteDate?: string;
   satelliteProduct?: SatProductChoice;
+  // status tiles.patch.staleDate (wave 27-B): null clears the note.
+  patchStaleDate?: string | null;
   blend?: number;
   air3d?: boolean;
   air3dExag?: "auto" | number;
@@ -234,6 +237,11 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   let committedDate = opts.satelliteDateInitial;
   dateInput.value = committedDate;
   dateInput.max = todayIso();
+  // Locks every date write outside a gibs view (mirror of settings.ts):
+  // patch views let the server pick the day, the mosaic sources have no
+  // date. Disabled inputs fire nothing in a real browser; this guard is the
+  // Node-env parity mirror.
+  let dateLocked = false;
   const restoreDate = (): void => {
     dateInput.value = committedDate;
   };
@@ -243,12 +251,13 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
       return;
     }
     if (e.key !== "Enter") return;
-    if (dateInput.value === "") return;
+    if (dateLocked || dateInput.value === "") return;
     committedDate = dateInput.value;
     opts.onSatelliteDate(committedDate);
   });
   // The native calendar popup commits with `change` and no keydown at all.
   dateInput.addEventListener("change", () => {
+    if (dateLocked) return;
     if (dateInput.value === "" || dateInput.value === committedDate) return;
     committedDate = dateInput.value;
     opts.onSatelliteDate(committedDate);
@@ -264,6 +273,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     return b;
   };
   const commitDate = (iso: string): void => {
+    if (dateLocked) return;
     committedDate = iso;
     dateInput.value = iso;
     opts.onSatelliteDate(iso);
@@ -310,7 +320,18 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     }
   };
   syncDateLabel();
-  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn);
+  // Patch-view stale truth (wave 27-B mirror): rendered from the status
+  // frame only while a patch view is the effective basemap.
+  const patchStale = document.createElement("span");
+  patchStale.className = "settings-value settings-patch-stale";
+  patchStale.hidden = true;
+  let patchStaleDate: string | null = null;
+  const syncPatchStale = (): void => {
+    const show = patchStaleDate !== null && (basemap === "patch-latest" || basemap === "patch-best");
+    patchStale.hidden = !show;
+    patchStale.textContent = show && patchStaleDate !== null ? PATCH_STALE_NOTE(patchStaleDate) : "";
+  };
+  dateRow.append(dateLabel, dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, patchStale);
 
   // Product row (wave 22 mirror of the Map tab): same rows, same seams.
   const productRow = document.createElement("div");
@@ -366,16 +387,20 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   });
   blendRow.append(blendLabel, blendInput, blendVal);
 
-  // Date is GIBS-only (cloudless/esri/usgs are undated, carto has no date);
-  // the blend only exists over satellite, and never without label tiles.
+  // Satellite-family gate (wave 27-B, settings.ts mirror): patch views show
+  // the date row for its note but keep every control locked — the server
+  // picks the day. Carto/OpenFreeMap hide the rows entirely.
   function syncSatelliteRows(): void {
-    const off = basemap !== "gibs";
+    const off = !isSatelliteChoice(basemap);
+    const ctlOff = basemap !== "gibs";
     for (const ctl of [dateInput, prevBtn, nextBtn, todayBtn, updateBtn, useBtn, productSel]) {
-      ctl.disabled = off;
-      ctl.setAttribute("aria-disabled", String(off));
+      ctl.disabled = ctlOff;
+      ctl.setAttribute("aria-disabled", String(ctlOff));
     }
+    dateLocked = ctlOff;
     dateRow.classList.toggle("settings-row-disabled", off);
-    productRow.classList.toggle("settings-row-disabled", off);
+    productRow.classList.toggle("settings-row-disabled", ctlOff);
+    syncPatchStale();
   }
   const cartoOk = opts.cartoAvailable !== false;
   if (!cartoOk) {
@@ -647,6 +672,10 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
     }
     if (patch.satelliteProduct !== undefined && isSatProductChoice(patch.satelliteProduct)) {
       productSel.value = patch.satelliteProduct;
+    }
+    if (patch.patchStaleDate !== undefined) {
+      patchStaleDate = patch.patchStaleDate;
+      syncPatchStale();
     }
     if (patch.blend !== undefined && !blendLocked) {
       blendInput.value = String(patch.blend);

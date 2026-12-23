@@ -37,6 +37,7 @@ import {
   clearSatelliteDateWanted,
   loadSatelliteBlend,
   markSatelliteDateExplicit,
+  isSatelliteChoice,
   normalizeSatelliteDate,
   saveBasemap,
   saveSatelliteBlend,
@@ -1406,8 +1407,11 @@ socket = new RadarSocket(wsUrl, {
       secondaryEnabled: s.feeds.ais.secondary?.enabled ?? true, // legacy absent → enabled
       boostCreditsToday: s.feeds.opensky.boost?.creditsToday,
       journal: s.sources ? { bytes: s.sources.journalBytes, files: s.sources.journalFiles } : undefined,
+      // Wave 27-B stale note: legacy frames have no tiles field (??-guarded).
+      patchStaleDate: s.tiles?.patch?.staleDate ?? null,
     };
     settingsUi.setStats(lastStats);
+    quickUi.sync({ patchStaleDate: lastStats.patchStaleDate });
   },
   onTimelineState: (time, crafts, seq) => {
     const eng = engine;
@@ -1633,6 +1637,10 @@ map.on("move", () => {
 let healing = false;
 
 async function selfHealSatellite(): Promise<void> {
+  // gibs-only body: it probes/heals the dated client-rendered source. Patch
+  // views have no client-side date to heal — the server's stitcher answers
+  // fresh per request and granule masks self-refresh (refreshMs), while
+  // tile errors ride the watchdog. W27-C owns the patch-view recheck body.
   if (healing || basemapChoice !== "gibs") return;
   const src = map.getSource(SAT_SOURCE_ID) as { serialize?: () => { tiles?: unknown[] } } | undefined;
   if (!src) return;
@@ -1757,7 +1765,9 @@ map.on("sourcedata", (e) => {
 const satRecheck = createSatRecheck({
   intervalMs: 600_000,
   maxAgeDays: 3,
-  active: () => basemapChoice === "gibs" && !document.hidden && !replay.rewound,
+  // Satellite family, not just gibs (wave 27-B): patch views ride GIBS
+  // granules and can regress to dark stragglers the same way.
+  active: () => isSatelliteChoice(basemapChoice) && !document.hidden && !replay.rewound,
   effectiveDate: () => satelliteDate,
   today: () => new Date().toISOString().slice(0, 10),
   check: () => selfHealSatellite(),
