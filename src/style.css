@@ -732,7 +732,8 @@ body {
   text-transform: uppercase;
   color: var(--muted);
 }
-.settings-modal-close {
+.settings-modal-close,
+.settings-modal-min {
   appearance: none;
   background: none;
   border: 1px solid var(--border);
@@ -743,9 +744,29 @@ body {
   padding: 3px 9px;
   cursor: pointer;
 }
-.settings-modal-close:hover {
+.settings-modal-close:hover,
+.settings-modal-min:hover {
   color: var(--text);
   border-color: var(--muted);
+}
+/* Minimized modal: title bar only, and the scrim stops eating pointer events
+   so the map stays live behind it (the bar itself stays clickable). */
+.settings-modal--min {
+  width: auto;
+  max-width: min(360px, calc(100% - 32px));
+}
+.settings-modal--min .settings-modal-head {
+  border-bottom: 0;
+}
+.settings-modal--min .settings-tabs,
+.settings-modal--min .settings-modal-body {
+  display: none;
+}
+.settings-scrim--min {
+  pointer-events: none;
+}
+.settings-scrim--min .settings-modal {
+  pointer-events: auto;
 }
 .settings-tabs {
   display: flex;
@@ -1183,6 +1204,23 @@ body {
 }
 .quick-settings-panel[hidden] {
   display: none;
+}
+.quick-settings-collapse {
+  appearance: none;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 1px 8px;
+  cursor: pointer;
+  display: block;
+  margin: 0 0 2px auto;
+}
+.quick-settings-collapse:hover {
+  color: var(--text);
+  border-color: var(--muted);
 }
 /* Satellite-date row (user report 2026-12-09): in the 280px panel the
    shrinkable label got crushed into the column beside the date input, its

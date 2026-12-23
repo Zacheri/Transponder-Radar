@@ -21,6 +21,7 @@ class FakeEl {
   type = "";
   checked = false;
   disabled = false;
+  hidden = false;
   title = "";
   children: FakeEl[] = [];
   parent: FakeEl | null = null;
@@ -1950,5 +1951,57 @@ describe("map-detail (LOD) rows (Map tab, wave 27)", () => {
     expect(s.opts.setMapLod).not.toHaveBeenCalled();
     expect(s.opts.setLodStream).not.toHaveBeenCalled();
     expect(s.opts.setLodDeep).not.toHaveBeenCalled();
+  });
+});
+
+// Wave 27: the modal minimizes to its title bar so the map is visible (and,
+// with the scrim click-through, live) while the settings stay open.
+describe("settings modal minimize", () => {
+  it("– collapses to the title bar: body/tabs hidden, scrim pass-through, still open", () => {
+    const { root, dialog, scrim, isOpen } = setup();
+    const minBtn = must(byClass(root, "settings-modal-min"), "minimize button");
+    const tabsEl = must(byClass(root, "settings-tabs"), "tablist");
+    const bodyEl = must(byClass(root, "settings-modal-body"), "modal body");
+    expect(tabsEl.hidden).toBeFalsy();
+    minBtn.fire("click");
+    expect(isOpen()).toBe(true); // minimizing is NOT closing
+    expect(dialog.className.split(" ")).toContain("settings-modal--min");
+    expect(scrim.className.split(" ")).toContain("settings-scrim--min");
+    expect(tabsEl.hidden).toBe(true);
+    expect(bodyEl.hidden).toBe(true);
+    expect(attr(minBtn, "aria-expanded")).toBe("false");
+    expect(attr(minBtn, "aria-label")).toBe("Expand settings");
+  });
+
+  it("restores on – again; Escape restores first and closes on the second press", () => {
+    const { root, dialog, scrim, isOpen } = setup();
+    const minBtn = must(byClass(root, "settings-modal-min"), "minimize button");
+    const tabsEl = must(byClass(root, "settings-tabs"), "tablist");
+    const dialogEl = dialog;
+    minBtn.fire("click");
+    minBtn.fire("click");
+    expect(tabsEl.hidden).toBe(false);
+    expect(dialog.className.split(" ")).not.toContain("settings-modal--min");
+    expect(scrim.className.split(" ")).not.toContain("settings-scrim--min");
+    expect(attr(minBtn, "aria-expanded")).toBe("true");
+    minBtn.fire("click");
+    dialogEl.fire("keydown", { key: "Escape" });
+    expect(isOpen()).toBe(true);
+    expect(tabsEl.hidden).toBe(false); // Escape expanded instead of closing
+    dialogEl.fire("keydown", { key: "Escape" });
+    expect(isOpen()).toBe(false);
+  });
+
+  it("closing resets the collapse: a reopen always shows the full panel", () => {
+    const { root, ui, isOpen } = setup();
+    const minBtn = must(byClass(root, "settings-modal-min"), "minimize button");
+    const tabsEl = must(byClass(root, "settings-tabs"), "tablist");
+    const bodyEl = must(byClass(root, "settings-modal-body"), "modal body");
+    minBtn.fire("click");
+    ui.close();
+    expect(isOpen()).toBe(false);
+    ui.open();
+    expect(tabsEl.hidden).toBe(false);
+    expect(bodyEl.hidden).toBe(false);
   });
 });

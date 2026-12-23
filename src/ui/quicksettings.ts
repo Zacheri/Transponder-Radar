@@ -132,6 +132,19 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   const panel = document.createElement("div");
   panel.className = "quick-settings-panel";
   panel.hidden = true;
+  // Collapse affordance (first child = top of the panel): the hover-away and
+  // outside-click paths already hide the panel, but a coarse pointer that
+  // click-opened it wants a visible way to do the same.
+  const collapseBtn = document.createElement("button");
+  collapseBtn.type = "button";
+  collapseBtn.className = "quick-settings-collapse";
+  collapseBtn.setAttribute("aria-label", "Collapse quick settings");
+  collapseBtn.textContent = "\u2013";
+  collapseBtn.addEventListener("click", () => {
+    setOpen(false);
+    btn.focus();
+  });
+  panel.appendChild(collapseBtn);
   wrap.append(btn, panel);
   root.appendChild(wrap);
 

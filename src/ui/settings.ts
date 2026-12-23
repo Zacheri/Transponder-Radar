@@ -350,13 +350,19 @@ export function createSettings(
   const title = document.createElement("span");
   title.className = "settings-modal-title";
   title.textContent = "Settings";
+  const minBtn = document.createElement("button");
+  minBtn.type = "button";
+  minBtn.className = "settings-modal-min";
+  minBtn.setAttribute("aria-label", "Minimize settings");
+  minBtn.setAttribute("aria-expanded", "true");
+  minBtn.textContent = "\u2013";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "settings-modal-close";
   closeBtn.setAttribute("aria-label", "Close settings");
   closeBtn.textContent = "\u00D7";
   closeBtn.addEventListener("click", () => setOpen(false));
-  head.append(title, closeBtn);
+  head.append(title, minBtn, closeBtn);
 
   // Tabbed sections: Map · Feeds · Boost · Sections · Data. Panes are
   // display:none when inactive — never lazy-created — so every control ref
@@ -1458,6 +1464,26 @@ export function createSettings(
   scrim.appendChild(dialog);
   root.appendChild(scrim);
 
+  // Minimize: the dialog shrinks to its title bar and the scrim stops
+  // swallowing pointer events, so the map is live behind an open-but-collapsed
+  // modal. The modal stays OPEN (gear aria-pressed untouched); Escape restores
+  // instead of closing while minimized, and reopening always shows it expanded.
+  let minimized = false;
+  function setMinimized(on: boolean, moveFocus = true): void {
+    if (on === minimized) return;
+    minimized = on;
+    dialog.classList.toggle("settings-modal--min", on);
+    scrim.classList.toggle("settings-scrim--min", on);
+    tabs.hidden = on;
+    body.hidden = on;
+    minBtn.setAttribute("aria-expanded", String(!on));
+    minBtn.setAttribute("aria-label", on ? "Expand settings" : "Minimize settings");
+    if (!moveFocus) return;
+    if (on) minBtn.focus();
+    else (tabBtns.get(currentTab) as HTMLButtonElement).focus();
+  }
+  minBtn.addEventListener("click", () => setMinimized(!minimized));
+
   // Open/close posture. While open, focus starts inside the dialog and Tab
   // is trapped between the first and last focusable; Escape closes; the
   // opener regains focus on close. The gear owns aria-pressed, fed by
@@ -1471,6 +1497,9 @@ export function createSettings(
     if (on === opened) return;
     opened = on;
     scrim.hidden = !on;
+    // A reopened modal is always shown expanded (close resets the transient
+    // collapse); restoring without a focus move keeps the gear's focus return.
+    if (minimized) setMinimized(false, false);
     if (on) {
       const ae = document.activeElement as HTMLElement | null;
       lastFocus = ae && typeof ae.focus === "function" ? ae : null;
@@ -1488,11 +1517,19 @@ export function createSettings(
   });
   dialog.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape") {
+      // While minimized, Escape restores the panel first; closing takes a
+      // second press (or the × / scrim / gear).
+      if (minimized) {
+        setMinimized(false);
+        return;
+      }
       setOpen(false);
       return;
     }
     if (e.key !== "Tab") return;
-    const items = focusables();
+    // Hidden tabs/body leave no Tab stops; closest is absent in the bare
+    // DOM shims, where the class-based hide still keeps real browsers right.
+    const items = focusables().filter((el) => !(typeof el.closest === "function" ? el.closest("[hidden]") : null));
     if (items.length === 0) return;
     const first = items[0] as HTMLElement;
     const last = items[items.length - 1] as HTMLElement;

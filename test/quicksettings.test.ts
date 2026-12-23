@@ -688,3 +688,20 @@ describe("quick settings map-detail (LOD) rows (wave 27)", () => {
     expect(lodDeepRow().hidden).toBe(true);
   });
 });
+
+// Wave 27: a visible collapse affordance inside the panel (the hover-away and
+// outside-click closes already existed; the button covers coarse pointers).
+describe("quick settings collapse button", () => {
+  it("hides the panel and keeps the surface closed", () => {
+    const { panel, btn, isOpen } = setup();
+    btn.fire("click");
+    expect(isOpen()).toBe(true);
+    const collapse = must(
+      find(panel, (el) => attr(el, "aria-label") === "Collapse quick settings"),
+      "collapse button",
+    );
+    collapse.fire("click");
+    expect(isOpen()).toBe(false);
+    expect(attr(btn, "aria-expanded")).toBe("false");
+  });
+});

@@ -1034,7 +1034,10 @@ the Rust-WASM kernel pilot lives in `rust/` +
   `secondary.enabled && connected`); `settings.ts` = the tabbed settings
   MODAL (replaced the right-docked drawer 2026-12-03): scrim + centered
   role=dialog (max 720px / 80vh), opened/closed by the control-row gear,
-  Escape, a scrim click, or ×; focus moves in on open and back to the gear
+  Escape, a scrim click, or ×; the head's − minimizes to the title bar
+  (wave 27: body/tabs hidden, scrim click-through so the map stays live
+  behind an open modal, Escape restores first, closing resets the
+  collapse); focus moves in on open and back to the gear
   on close, Tab is trapped, arrow keys traverse the tablist; tabs Map · Filters ·
   Feeds · Boost · Sections · Data (role=tab/tabpanel, selection persisted
   to `radar.settingsTab`, corrupt/absent → Map); the Filters pane IS
@@ -1086,7 +1089,8 @@ the Rust-WASM kernel pilot lives in `rust/` +
   QUICK SETTINGS dropdown (where the pre-modal drawer drew, z-index 19 under
   the modal scrim): gear button, hover-opens (click toggles on coarse
   pointers and keyboards), closes on pointer-leave with a 300 ms grace /
-  control re-click / outside click / Escape (focus returns); rows mirror the
+  control re-click / outside click / Escape / the panel's − collapse button
+  (wave 27, focus returns); rows mirror the
   Settings Map tab (basemap, satellite date + Update imagery, blend, icon
   size, the 3D rows incl. the models hatch, labels-only + world-lock, with
   mercator gating, smooth motion), labels imported from settings.ts
