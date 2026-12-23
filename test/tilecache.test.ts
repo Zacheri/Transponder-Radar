@@ -2125,14 +2125,19 @@ describe("warm() — eager high-res queue (wave 27-A)", () => {
 
 describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 27-B)", () => {
   // The route is READ-ONLY: it answers sidecar bytes a past stitch already
-  // stored, so every test stubs a fetch that must never be called.
-  const SIDECAR = JSON.stringify({ v: 1, tile: [2, 1, 1], cells: [], polys: [], cellOf: [] });
+  // stored, so every test stubs a fetch that must never be called. `tb` =
+  // the tile's byteLength at stitch time — the read-side pairing law (task
+  // 8 fix round) answers a sidecar only while its tile is exactly those
+  // bytes on disk.
+  const sidecarDoc = (tb: number): string =>
+    JSON.stringify({ v: 1, tile: [2, 1, 1], cells: [], polys: [], cellOf: [], tb });
 
   async function sidecarCache(dir: string, withSidecar = true) {
     const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
     await mkdir(join(dir, "patch-best", "static", "2", "1"), { recursive: true });
-    await writeFile(join(dir, "patch-best", "static", "2", "1", "1.jpg"), Buffer.from(png(3, BIG)));
-    if (withSidecar) await writeFile(join(dir, "patch-best", "static", "2", "1", "1.patch.json"), SIDECAR);
+    const tile = Buffer.from(png(3, BIG));
+    await writeFile(join(dir, "patch-best", "static", "2", "1", "1.jpg"), tile);
+    if (withSidecar) await writeFile(join(dir, "patch-best", "static", "2", "1", "1.patch.json"), sidecarDoc(tile.length));
     const cache = makeCache({ dir, fetchImpl });
     await cache.init();
     const app = await serve(cache);
@@ -2145,7 +2150,7 @@ describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 
     const r = await app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/1.json" });
     expect(r.statusCode).toBe(200);
     expect(r.headers["content-type"]).toContain("application/json");
-    expect(r.json()).toEqual(JSON.parse(SIDECAR));
+    expect(r.json()).toEqual(JSON.parse(sidecarDoc(BIG)));
     expect(urls).toHaveLength(0);
     await app.close();
   });
@@ -2167,6 +2172,16 @@ describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 
     expect(urls).toHaveLength(0);
     await app.close();
     await t.app.close();
+  });
+
+  it("404 once the paired tile leaves the disk — the sidecar alone must not answer", async () => {
+    const dir = await tmpDir();
+    const { app } = await sidecarCache(dir);
+    expect((await app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/1.json" })).statusCode).toBe(200);
+    await rm(join(dir, "patch-best", "static", "2", "1", "1.jpg"), { force: true });
+    const r = await app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/1.json" });
+    expect(r.statusCode).toBe(404);
+    await app.close();
   });
 
   it("400 class mirrors the tile routes: bad coords, bad suffix, z past the cap", async () => {

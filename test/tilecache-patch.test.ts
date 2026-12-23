@@ -306,3 +306,57 @@ describe("sidecar lifecycle (plain walk, eviction)", () => {
     expect(await existsFile(`${a}.patch.json`)).toBe(false);
   });
 });
+
+// Task 8 fix round — the read-side pairing law. A sidecar is only the truth
+// about the exact bytes it was stitched from, so its `tb` field (tile bytes
+// at stitch time, recorded by putSidecar) is paired with the tile's size on
+// EVERY read. Swallowed evict-unlinks and store/crash interleavings then
+// self-heal to honest 404s instead of answering `{"v":1}` for a coord whose
+// tile no longer exists.
+describe("sidecar read pairing law (`tb`)", () => {
+  const dirOf = (dir: string) => join(dir, "patch-latest", "static", "4", "15");
+  const TILE = (dir: string) => join(dirOf(dir), "7.jpg");
+  const SC = (dir: string) => join(dirOf(dir), "7.patch.json");
+
+  async function seededCache(dir: string, tile: Uint8Array | null, sidecar: string) {
+    await mkdir(dirOf(dir), { recursive: true });
+    if (tile !== null) await writeFile(TILE(dir), tile);
+    await writeFile(SC(dir), sidecar);
+    const stub = stubFetch(() => ({ ok: true, body: body(1) })); // the read never fetches
+    const cache = makeCache(dir, stub.fetchImpl);
+    await cache.init();
+    return { cache, urls: stub.urls };
+  }
+
+  it("200 when the tile on disk is exactly the `tb` bytes it was stitched from", async () => {
+    const dir = await tmpDir();
+    const { cache, urls } = await seededCache(dir, body(1), JSON.stringify({ v: 1, tile: [4, 15, 7], tb: 4096 }));
+    const r = await cache.sidecar("patch-latest", "4", "15", "7");
+    expect(r.status).toBe(200);
+    expect(urls).toHaveLength(0);
+  });
+
+  it("404 when the tile is absent — the sidecar alone never certifies provenance", async () => {
+    const dir = await tmpDir();
+    const { cache } = await seededCache(dir, null, JSON.stringify({ v: 1, tile: [4, 15, 7], tb: 4096 }));
+    expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({
+      status: 404,
+      error: "no provenance for this tile",
+    });
+  });
+
+  it("404 when the tile on disk no longer matches `tb`", async () => {
+    const dir = await tmpDir();
+    const { cache } = await seededCache(dir, body(1), JSON.stringify({ v: 1, tile: [4, 15, 7], tb: 4096 }));
+    await writeFile(TILE(dir), body(2, 2048)); // the tile rewritten, the sidecar untouched
+    expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
+  });
+
+  it("404 for a legacy sidecar without `tb` — or one that is not a safe integer", async () => {
+    const dir = await tmpDir();
+    const { cache } = await seededCache(dir, body(1), JSON.stringify({ v: 1, tile: [4, 15, 7] }));
+    expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
+    await writeFile(SC(dir), JSON.stringify({ v: 1, tile: [4, 15, 7], tb: "4096" }));
+    expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
+  });
+});

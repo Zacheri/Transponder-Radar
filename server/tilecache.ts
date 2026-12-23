@@ -340,7 +340,9 @@ export type RefreshResult = { status: 200; dropped: number } | { status: 400 | 4
 
 /** GET /tiles/patchmap/:source/:z/:x/:y.json outcome (never throws): the
  * stored stitch-provenance JSON for that patch tile, 404 when the coord was
- * never stitched (or its sidecar is unreadable), 400 on bad coords. */
+ * never stitched, its sidecar is unreadable, or its paired tile no longer
+ * measures the sidecar's `tb` size (the pairing law — see the read side),
+ * 400 on bad coords. */
 export type SidecarResult = { status: 200; body: string } | { status: 400 | 404; error: string };
 
 /**
@@ -778,11 +780,27 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
   // remirror is the consistency law: every path that (re-)stores a patch
   // tile also writes or clears the sibling, so a tile can never serve with
   // an earlier stitch's truth attached to it. Never throws.
-  async function putSidecar(id: string, body: string | undefined): Promise<void> {
+  //
+  // `tileBytes` = the mirrored tile's byteLength at stitch time: recorded
+  // into the sidecar JSON as `tb` — "tile bytes at stitch time — the read
+  // side pairs tile and sidecar by it" (the pairing law, enforced at the
+  // read in sidecar()). Additive: `v` stays 1. The clear paths carry no
+  // tile and need no tb.
+  async function putSidecar(id: string, body: string | undefined, tileBytes?: number): Promise<void> {
     const p = join(opts.dir, `${id}.${SIDECAR_SUFFIX}`);
     try {
-      if (body !== undefined) await writeFile(p, body);
-      else await rm(p, { force: true });
+      if (body === undefined) await rm(p, { force: true });
+      else {
+        let doc = body;
+        if (tileBytes !== undefined && Number.isSafeInteger(tileBytes)) {
+          try {
+            doc = JSON.stringify({ ...(JSON.parse(body) as object), tb: tileBytes });
+          } catch {
+            // unparseable sidecar: store verbatim — the read 404s garbage.
+          }
+        }
+        await writeFile(p, doc);
+      }
     } catch (e) {
       log(`tiles: sidecar ${id} failed — ${errText(e)}`);
     }
@@ -956,8 +974,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           if (await store(id, src.ext, body)) {
             index.set(id, { path: rel, size: body.length, atime: now() });
             // This tile's provenance is exactly this stitch's sidecar (and
-            // a uniform mirror carries none — clear any older truth).
-            await putSidecar(id, res.sidecar);
+            // a uniform mirror carries none — clear any older truth). tb
+            // = this mirrored body's size: the read side pairs by it.
+            await putSidecar(id, res.sidecar, body.length);
             await evict();
           }
           return { status: 200, body, contentType: IMAGE_TYPE[src.ext] };
@@ -1160,14 +1179,32 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     } catch {
       return { status: 404, error: "no provenance for this tile" };
     }
+    let doc: unknown;
     try {
-      JSON.parse(raw);
+      doc = JSON.parse(raw);
     } catch (e) {
       const key = `${sourceName}/${c.z}/${c.x}/${c.y}`;
       if (!sidecarGarbage.has(key)) {
         sidecarGarbage.add(key);
         log(`tiles: sidecar ${key} unreadable — ${errText(e)}`);
       }
+      return { status: 404, error: "no provenance for this tile" };
+    }
+    // The pairing law (task 8 fix round): a sidecar is only the truth about
+    // the exact bytes it was stitched from, so the tile — resolved at the
+    // same join the tile route uses — must exist AND measure the sidecar's
+    // `tb` (tile bytes at stitch time). Tile absent, stat throw, size
+    // mismatch, or a pre-fix sidecar without a safe-integer tb all answer
+    // 404: an honest "no provenance" beats lying about a tile that is not
+    // there. Enforcing it at READ time makes the swallowed evict-unlinks in
+    // evict() and store/crash interleavings self-heal through this one
+    // check. One stat per read, never throws.
+    const tb = (doc as { tb?: unknown } | null)?.tb;
+    if (typeof tb !== "number" || !Number.isSafeInteger(tb)) return { status: 404, error: "no provenance for this tile" };
+    const tilePath = join(opts.dir, sourceName, STATIC_SEGMENT, String(c.z), String(c.x), `${c.y}.${src.ext}`);
+    try {
+      if ((await stat(tilePath)).size !== tb) return { status: 404, error: "no provenance for this tile" };
+    } catch {
       return { status: 404, error: "no provenance for this tile" };
     }
     return { status: 200, body: raw };

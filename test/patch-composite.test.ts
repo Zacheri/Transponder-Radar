@@ -11,7 +11,7 @@
 // (mirror or "none", never a throw, never a hole), and the sidecar follows
 // the plan format (v:1, cells, polys, cellOf).
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -960,6 +960,9 @@ describe("router wiring: routeTile stitches when deps are wired", () => {
     expect(doc.v).toBe(1);
     expect(doc.tile).toEqual([4, 15, 7]);
     expect(doc.cellOf).toHaveLength(256); // 16×16 cell grid
+    // Persistence seam records the mirrored tile's size: the read side pairs
+    // tile and sidecar by `tb` (the pairing law).
+    expect(doc.tb).toBe((await stat(join(dir, "patch-latest", "static", "4", "15", "7.jpg"))).size);
     const sc = await cache.sidecar("patch-latest", "4", "15", "7");
     expect(sc.status).toBe(200);
     expect(JSON.parse((sc as { body: string }).body).tile).toEqual([4, 15, 7]);
