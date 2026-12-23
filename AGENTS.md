@@ -205,7 +205,11 @@ commit it; delete it to reset all cached data.
   refuses non-browser UAs), default UA everywhere else untouched — public
   domain, attribution "USGS The National Map"); `carto-labels` = Carto
   `dark_only_labels` @2x, the transparent label overlay of the wave-22 blend,
-  same key); `patch-latest` / `patch-best` = wave-24 patchwork ROUTER sources
+  same key; `esri-roads` = Esri `Reference/World_Transportation` MapServer,
+  the transparent roads reference of the wave-27 blend (row-before-col like
+  esri/usgs, png, z≤19, keyless — rides blend < 100 even without a carto
+  key, though the apply-seam §F4 clamp keeps the no-key experience pure
+  satellite); `patch-latest` / `patch-best` = wave-24 patchwork ROUTER sources
   (spec 2026-12-13) — no upstream of their own: per tile they run a candidate
   list through the full `tile()` pipeline (validation/placeholder-refusal/
   traffic/own-key caching included) and mirror the first real body under the
@@ -227,9 +231,11 @@ commit it; delete it to reset all cached data.
   openfreemap reloads — honest teardown), `radar.satelliteDate` (UTC-day, max
   today), `radar.satelliteBlend` (**wave 22 rework: the satellite raster
   always draws at FULL opacity — alpha-mixing it over a dark carto base
-  used to darken the imagery — and <100 stacks the transparent `carto-labels`
-  tiles over it at (100−blend) % raster-opacity (5.24.1 has no layer blend
-  modes; they land in v6.18); forced 100 without a working carto key**);
+  used to darken the imagery — and <100 stacks the transparent roads
+  reference (`esri-roads`, keyless, wave 27) under the transparent
+  `carto-labels` tiles over it, both at (100−blend) % raster-opacity
+  (5.24.1 has no layer blend modes; they land in v6.18); forced 100 without
+  a working carto key**);
   `radar.satelliteProduct`
   (∈ gibs|gibs-aqua|gibs-noaa20, wave 21 — absent/corrupt → `gibs`: any date
   stored pre-wave-21 is by definition a Terra date; the seed marker governs
