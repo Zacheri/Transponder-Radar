@@ -5,6 +5,7 @@ import {
   clampSatelliteBlend,
   isBasemapChoice,
   isSatelliteChoice,
+  isPatchChoice,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
@@ -329,7 +330,7 @@ export function createQuickSettings(root: HTMLElement, opts: QuickSettingsOpts):
   patchStale.hidden = true;
   let patchStaleDate: string | null = null;
   const syncPatchStale = (): void => {
-    const show = patchStaleDate !== null && (basemap === "patch-latest" || basemap === "patch-best");
+    const show = patchStaleDate !== null && isPatchChoice(basemap);
     patchStale.hidden = !show;
     patchStale.textContent = show && patchStaleDate !== null ? PATCH_STALE_NOTE(patchStaleDate) : "";
   };

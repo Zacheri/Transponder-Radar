@@ -58,6 +58,15 @@ export function isSatelliteChoice(v: BasemapChoice | null): v is SatelliteChoice
   return v !== null && (SATELLITE_CHOICES as readonly string[]).includes(v);
 }
 
+// The patchwork sub-family: views where the server resolves date/product/
+// feed per tile. Owned here (task 8 fix round) so the surfaces that gate on
+// it — syncPatchStale in settings/quicksettings — never re-spell the pair.
+export type PatchChoice = Extract<BasemapChoice, "patch-latest" | "patch-best">;
+
+export function isPatchChoice(v: BasemapChoice | null): v is PatchChoice {
+  return v === "patch-latest" || v === "patch-best";
+}
+
 export function isBasemapChoice(v: unknown): v is BasemapChoice {
   return typeof v === "string" && CHOICES.includes(v);
 }

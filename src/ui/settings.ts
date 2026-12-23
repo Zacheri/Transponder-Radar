@@ -6,6 +6,7 @@ import {
   clampSatelliteBlend,
   isBasemapChoice,
   isSatelliteChoice,
+  isPatchChoice,
   shiftIsoDate,
   todayIso,
   type BasemapChoice,
@@ -1036,7 +1037,7 @@ export function createSettings(
     // fresh again on the next stitch), and patch views only: a gibs/mosaic
     // frame carrying a stale patch date describes a view nobody is looking
     // at. Every read of the frame field is ??-guarded upstream.
-    const show = patchStaleDate !== null && (basemap === "patch-latest" || basemap === "patch-best");
+    const show = patchStaleDate !== null && isPatchChoice(basemap);
     patchStale.hidden = !show;
     patchStale.textContent = show && patchStaleDate !== null ? PATCH_STALE_NOTE(patchStaleDate) : "";
   };

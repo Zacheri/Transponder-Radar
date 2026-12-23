@@ -18,6 +18,7 @@ import {
   loadSatelliteDateWanted,
   saveSatelliteDateWanted,
   clearSatelliteDateWanted,
+  isPatchChoice,
 } from "../src/data/basemap-cfg.js";
 import type { StorageLike } from "../src/data/icon-colors.js";
 
@@ -261,5 +262,17 @@ describe("satellite product (radar.satelliteProduct)", () => {
     saveSatelliteProduct("banana" as never, s);
     expect(s.map.get("radar.satelliteProduct")).toBe("gibs-aqua");
     expect(() => saveSatelliteProduct("gibs-noaa20", throwingStorage())).not.toThrow();
+  });
+});
+
+// The patchwork family, owned by basemap-cfg (task 8 fix round): the surfaces
+// that gate on it (settings/quicksettings syncPatchStale) consult this
+// predicate instead of re-spelling the pair inline.
+describe("isPatchChoice", () => {
+  it("covers the two patch views and nothing else", () => {
+    for (const c of ["patch-latest", "patch-best"] as const) expect(isPatchChoice(c)).toBe(true);
+    for (const c of ["carto", "openfreemap", "gibs", "cloudless", "esri", "usgs", null] as const) {
+      expect(isPatchChoice(c)).toBe(false);
+    }
   });
 });
