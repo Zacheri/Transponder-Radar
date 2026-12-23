@@ -132,6 +132,17 @@ describe("full pipeline (stub feeds -> hub)", () => {
         staleMs: 120000,
         faa: fakeFaa.status(),
         icons: { state: "absent", count: 0, updatedAt: null, lastError: null },
+        tiles: {
+          state: "ready",
+          bytes: 0,
+          files: 0,
+          confirmedDates: 0,
+          placeholdersRefused: 0,
+          placeholdersPurged: 0,
+          routes: { attempts: 0, hits: 0, misses: 0, stitched: 0, mirrored: 0, codecFail: 0 },
+          warms: { fetched: 0, cached: 0, refused: 0, today: 0 },
+          patch: { staleDate: "2026-12-19" },
+        },
         hotzones: [],
       }),
     });
@@ -160,6 +171,9 @@ describe("full pipeline (stub feeds -> hub)", () => {
     await waitFor(() => messages.some((m) => m.type === "status"), 3000);
     const st = messages.find((m) => m.type === "status");
     expect(st.feeds.opensky.pollMs).toBeTypeOf("number");
+    // wave 27-B: tiles.patch.staleDate (the stale-label's source field)
+    // survives the hub -> client serialization intact.
+    expect(st.tiles?.patch?.staleDate).toBe("2026-12-19");
     expect(st.history).toEqual({ from: null, to: null, snapshots: 0, usedBytes: 0, pinnedBytes: 0, snapshotMs: 60000 });
 
     await waitFor(

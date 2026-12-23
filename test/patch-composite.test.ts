@@ -11,7 +11,7 @@
 // (mirror or "none", never a throw, never a hole), and the sidecar follows
 // the plan format (v:1, cells, polys, cellOf).
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -939,6 +939,52 @@ describe("router wiring: routeTile stitches when deps are wired", () => {
     expect(Buffer.compare((a as { body: Buffer }).body, (b as { body: Buffer }).body)).toBe(0);
     expect(Buffer.compare((a as { body: Buffer }).body, Buffer.from(RED))).toBe(0); // untouched
     expect(wired.cache.status().routes).toMatchObject({ mirrored: 1, stitched: 0, codecFail: 0 });
+  });
+
+  it("a stitch persists its provenance sidecar next to the tile (task 8)", async () => {
+    const { cache, dir } = await wiringCache((u) =>
+      u.includes("MODIS_Aqua") ? { ok: true, body: RED } : { ok: false, status: 404 },
+    );
+    wire(cache, {
+      "gibs-aqua:2026-12-20": [WEST_STRIP, EAST_STRIP],
+      "gibs-noaa20:2026-12-20": [],
+      "gibs:2026-12-20": [],
+      "gibs-aqua:2026-12-19": null,
+      "gibs-noaa20:2026-12-19": null,
+      "gibs:2026-12-19": null,
+    });
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg")).status).toBe(200);
+    // On-disk shape: `<y>.patch.json` sits beside `<y>.jpg` — YFILE_RE can
+    // never index it, and the patchmap route answers it verbatim.
+    const doc = JSON.parse(await readFile(join(dir, "patch-latest", "static", "4", "15", "7.patch.json"), "utf8"));
+    expect(doc.v).toBe(1);
+    expect(doc.tile).toEqual([4, 15, 7]);
+    expect(doc.cellOf).toHaveLength(256); // 16×16 cell grid
+    const sc = await cache.sidecar("patch-latest", "4", "15", "7");
+    expect(sc.status).toBe(200);
+    expect(JSON.parse((sc as { body: string }).body).tile).toEqual([4, 15, 7]);
+  });
+
+  it("a uniform mirror carries no sidecar and clears the coord's stale one", async () => {
+    const WHOLE = g("ALL", NOW - HOUR, box(150, 185, -80, 85));
+    const { cache, dir } = await wiringCache((u) =>
+      u.includes("MODIS_Aqua") ? { ok: true, body: RED } : { ok: false, status: 404 },
+    );
+    wire(cache, {
+      "gibs-aqua:2026-12-20": [WHOLE],
+      "gibs-noaa20:2026-12-20": null,
+      "gibs:2026-12-20": null,
+      "gibs-aqua:2026-12-19": null,
+      "gibs-noaa20:2026-12-19": null,
+      "gibs:2026-12-19": null,
+    });
+    // Overwrite-on-remirror: an earlier stitch's truth must not outlive the
+    // tile it described — the mirror path stores and clears in one breath.
+    await mkdir(join(dir, "patch-latest", "static", "4", "15"), { recursive: true });
+    await writeFile(join(dir, "patch-latest", "static", "4", "15", "7.patch.json"), "{\"v\":1,\"tile\":[4,15,7]}");
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg")).status).toBe(200);
+    expect((await cache.sidecar("patch-latest", "4", "15", "7")).status).toBe(404);
+    await expect(readFile(join(dir, "patch-latest", "static", "4", "15", "7.patch.json"), "utf8")).rejects.toThrow();
   });
 
   it("patch-best above z9 skips the stitcher (the mosaic world is plain route territory)", async () => {

@@ -278,6 +278,12 @@ const YFILE_RE = /^(\d+)\.([a-z0-9]+)$/; // "<y>.<ext>" route segment
 // never index or serve it, and no tile route can address it (segments must
 // pass COORD_RE/DATE_RE).
 const CONFIRMED_FILE = ".confirmed";
+// Stitch-provenance sidecar (wave 27-B): `<y>.patch.json` sits next to the
+// tile it documents. YFILE_RE can never match the double extension, so the
+// init scan and LRU census never index or count it — the same invisibility
+// law as the `.confirmed` sentinel — and evict() unlinks the sibling with
+// its tile.
+const SIDECAR_SUFFIX = "patch.json";
 const IMAGE_TYPE: Record<TileSource["ext"], string> = { png: "image/png", jpg: "image/jpeg" };
 const LEGACY_SOURCE = "carto";
 const STATIC_SEGMENT = "static";
@@ -332,6 +338,11 @@ export type ConfirmResult =
  * index-entry count for that (source, date). */
 export type RefreshResult = { status: 200; dropped: number } | { status: 400 | 404 | 500; error: string };
 
+/** GET /tiles/patchmap/:source/:z/:x/:y.json outcome (never throws): the
+ * stored stitch-provenance JSON for that patch tile, 404 when the coord was
+ * never stitched (or its sidecar is unreadable), 400 on bad coords. */
+export type SidecarResult = { status: 200; body: string } | { status: 400 | 404; error: string };
+
 /**
  * Probe outcomes (fix wave 2026-11-28): "placeholder" is definitive — the
  * upstream answered and the key does not yield real tiles (or there is no
@@ -351,6 +362,13 @@ export interface TileCache {
   probe(source?: string): Promise<ProbeOutcome>;
   /** Never throws. */
   status(): TileCacheStatus;
+  /**
+   * GET /tiles/patchmap/:source/:z/:x/:y.json (wave 27-B): the stored
+   * stitch-provenance sidecar for a cached patch tile. READ-ONLY — never
+   * triggers a stitch, only reads what a past tile() already stored.
+   * Never throws.
+   */
+  sidecar(source: string, zRaw: string, xRaw: string, yRaw: string): Promise<SidecarResult>;
   /**
    * Wave 27-B: enable granule-mask stitching for the patchwork routers
    * (server/patch-composite.ts). Construction-time absence is the escape
@@ -725,6 +743,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       index.delete(oldestId);
       // The file may already be gone — ignore the error.
       await unlink(join(opts.dir, victim.path)).catch(() => {});
+      // Sidecar siblings follow their tile (the patch- prefix is sidecar-
+      // only territory, so no other source pays a second unlink).
+      if (victim.path.startsWith("patch-")) {
+        await unlink(join(opts.dir, `${victim.path.replace(/\.[^.]+$/, "")}.${SIDECAR_SUFFIX}`)).catch(() => {});
+      }
     }
   }
 
@@ -748,6 +771,20 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       await unlink(tmp).catch(() => {});
       log(`tiles: store failed for ${id} — ${errText(e)}`);
       return false;
+    }
+  }
+
+  // Sidecar write for routeTile's mirror paths (wave 27-B). Overwrite-on-
+  // remirror is the consistency law: every path that (re-)stores a patch
+  // tile also writes or clears the sibling, so a tile can never serve with
+  // an earlier stitch's truth attached to it. Never throws.
+  async function putSidecar(id: string, body: string | undefined): Promise<void> {
+    const p = join(opts.dir, `${id}.${SIDECAR_SUFFIX}`);
+    try {
+      if (body !== undefined) await writeFile(p, body);
+      else await rm(p, { force: true });
+    } catch (e) {
+      log(`tiles: sidecar ${id} failed — ${errText(e)}`);
     }
   }
 
@@ -918,6 +955,9 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           const body = Buffer.from(res.body);
           if (await store(id, src.ext, body)) {
             index.set(id, { path: rel, size: body.length, atime: now() });
+            // This tile's provenance is exactly this stitch's sidecar (and
+            // a uniform mirror carries none — clear any older truth).
+            await putSidecar(id, res.sidecar);
             await evict();
           }
           return { status: 200, body, contentType: IMAGE_TYPE[src.ext] };
@@ -938,6 +978,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // ruling that confirmed dates brought).
         if (await store(id, src.ext, r.body)) {
           index.set(id, { path: rel, size: r.body.length, atime: now() });
+          await putSidecar(id, undefined); // no stitch here — no sidecar
           await evict();
         }
         return { status: 200, body: r.body, contentType: IMAGE_TYPE[src.ext], ...(r.viaCache ? { viaCache: true } : {}) };
@@ -1100,6 +1141,38 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     return { status: 200, dropped };
   }
 
+  // The sidecar half of the patchmap route (wave 27-B): validation mirrors
+  // the confirm route's discipline (source must be a stitch router — the
+  // only sources whose tiles ever carry provenance — coords pass COORD_RE
+  // and parseTile's z≤19, so the path has no traversal surface), and the
+  // read is pure disk: this route can never trigger a stitch or fetch. A
+  // garbage file reads as absent (404) with one log line per coord.
+  const sidecarGarbage = new Set<string>();
+  async function sidecar(sourceName: string, zRaw: string, xRaw: string, yRaw: string): Promise<SidecarResult> {
+    const c = parseTile(zRaw, xRaw, yRaw);
+    if (!c) return { status: 400, error: "invalid tile" };
+    const src = sources.get(sourceName);
+    if (!src?.stitch) return { status: 404, error: "not a patchwork source" };
+    const p = join(opts.dir, sourceName, STATIC_SEGMENT, String(c.z), String(c.x), `${c.y}.${SIDECAR_SUFFIX}`);
+    let raw: string;
+    try {
+      raw = await readFile(p, "utf8");
+    } catch {
+      return { status: 404, error: "no provenance for this tile" };
+    }
+    try {
+      JSON.parse(raw);
+    } catch (e) {
+      const key = `${sourceName}/${c.z}/${c.x}/${c.y}`;
+      if (!sidecarGarbage.has(key)) {
+        sidecarGarbage.add(key);
+        log(`tiles: sidecar ${key} unreadable — ${errText(e)}`);
+      }
+      return { status: 404, error: "no provenance for this tile" };
+    }
+    return { status: 200, body: raw };
+  }
+
   // Warm one coord through the real tile() pipeline (wave 27-A): every
   // guardrail — validation, placeholder refusal, young-TTL, store, LRU,
   // traffic count — applies unchanged; a past-cap/ladder coord 404-refuses
@@ -1220,7 +1293,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     };
   }
 
-  return { init, tile, probe, confirm, refresh, warm, status, setStitchDeps };
+  return { init, tile, probe, confirm, refresh, warm, status, setStitchDeps, sidecar };
 }
 
 /**
@@ -1282,6 +1355,21 @@ export function registerTileRoutes(app: FastifyInstance, tiles: TileCache): void
     const r = await tiles.refresh(p.source, p.date);
     if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
     return reply.code(200).send({ dropped: r.dropped });
+  });
+
+  // Stitch provenance for one cached patch tile (wave 27-B): read-only —
+  // it never stitches, never fetches, and 404s when the coord carries no
+  // sidecar. The ".json" suffix rides the last segment (find-my-way cannot
+  // match an extension on a named param), parsed like serveYfile's
+  // "<y>.<ext>"; the static "patchmap" prefix outranks the namespaced
+  // /:source/:date/:z/:x/:yfile template, same as /refresh above.
+  app.get("/tiles/patchmap/:source/:z/:x/:yjson", async (req, reply) => {
+    const p = req.params as { source: string; z: string; x: string; yjson: string };
+    const m = /^(\d+)\.json$/.exec(p.yjson);
+    if (!m) return reply.code(400).send({ error: "invalid tile" });
+    const r = await tiles.sidecar(p.source, p.z, p.x, m[1]);
+    if (r.status !== 200) return reply.code(r.status).send({ error: r.error });
+    return reply.type("application/json").send(r.body);
   });
 
   // Namespaced tile route. A true optional :date is find-my-way-unfriendly

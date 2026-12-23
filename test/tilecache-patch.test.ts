@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -261,5 +261,48 @@ describe("router source shape", () => {
     await cache.init();
     const r = await cache.tile("patch-best", undefined, "2", "1", "1", "jpg");
     expect(r.status).toBe(200); // routed fine, thrower untouched
+  });
+});
+
+// Wave 27-B task 8: the sidecar lifecycle around the tile — remirror clears
+// it when no stitch produced one (no stale truth can outlive its tile), the
+// census never counts it, and eviction takes the sibling with the tile.
+describe("sidecar lifecycle (plain walk, eviction)", () => {
+  it("the plain candidate walk stores no sidecar and clears a stale sibling", async () => {
+    const dir = await tmpDir();
+    const stub = stubFetch((u) => (u.includes("MODIS_Aqua") ? { ok: true, body: body(1) } : { ok: false, status: 404 }));
+    await mkdir(join(dir, "patch-latest", "static", "4", "15"), { recursive: true });
+    await writeFile(join(dir, "patch-latest", "static", "4", "15", "7.patch.json"), "{\"v\":1,\"tile\":[4,15,7]}");
+    const cache = makeCache(dir, stub.fetchImpl);
+    await cache.init();
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg")).status).toBe(200);
+    expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
+    expect(await existsFile(join(dir, "patch-latest", "static", "4", "15", "7.patch.json"))).toBe(false);
+  });
+
+  it("the census never counts a sidecar, and eviction unlinks the sibling", async () => {
+    const dir = await tmpDir();
+    const stub = stubFetch((u) => (u.includes("MODIS_Aqua") ? { ok: true, body: body(1) } : { ok: false, status: 404 }));
+    let tick = 0; // advancing injected clock: LRU order follows request order
+    const cache = createTileCache({
+      dir,
+      sources: defaultSources("k"),
+      fetchImpl: stub.fetchImpl,
+      now: () => ++tick,
+      maxBytes: 14_000,
+    });
+    await cache.init();
+    const a = join(dir, "patch-latest", "static", "4", "15", "7");
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "7", "jpg")).status).toBe(200);
+    await writeFile(`${a}.patch.json`, "{\"v\":1}");
+    expect(cache.status().files).toBe(2); // the gibs candidate + the patch mirror
+    expect(cache.status().bytes).toBe(8192); // the .patch.json is invisible to the census
+    // Two more mirrors push the footprint over the cap; LRU order is
+    // candidate<mirror per request, so A's pair goes first (gibs A, then
+    // patch A — the sibling follows the tile).
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "6", "jpg")).status).toBe(200);
+    expect((await cache.tile("patch-latest", undefined, "4", "15", "5", "jpg")).status).toBe(200);
+    expect(await existsFile(`${a}.jpg`)).toBe(false);
+    expect(await existsFile(`${a}.patch.json`)).toBe(false);
   });
 });

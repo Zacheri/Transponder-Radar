@@ -2122,3 +2122,74 @@ describe("warm() — eager high-res queue (wave 27-A)", () => {
     expect(urls).toHaveLength(0);
   });
 });
+
+describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 27-B)", () => {
+  // The route is READ-ONLY: it answers sidecar bytes a past stitch already
+  // stored, so every test stubs a fetch that must never be called.
+  const SIDECAR = JSON.stringify({ v: 1, tile: [2, 1, 1], cells: [], polys: [], cellOf: [] });
+
+  async function sidecarCache(dir: string, withSidecar = true) {
+    const { fetchImpl, urls } = upstream(() => ({ ok: true, body: png(9) }));
+    await mkdir(join(dir, "patch-best", "static", "2", "1"), { recursive: true });
+    await writeFile(join(dir, "patch-best", "static", "2", "1", "1.jpg"), Buffer.from(png(3, BIG)));
+    if (withSidecar) await writeFile(join(dir, "patch-best", "static", "2", "1", "1.patch.json"), SIDECAR);
+    const cache = makeCache({ dir, fetchImpl });
+    await cache.init();
+    const app = await serve(cache);
+    return { cache, app, urls };
+  }
+
+  it("answers the stored sidecar as JSON and fetches nothing", async () => {
+    const dir = await tmpDir();
+    const { app, urls } = await sidecarCache(dir);
+    const r = await app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/1.json" });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-type"]).toContain("application/json");
+    expect(r.json()).toEqual(JSON.parse(SIDECAR));
+    expect(urls).toHaveLength(0);
+    await app.close();
+  });
+
+  it("404 for an absent sidecar, a garbage one and a non-patch source; never fetches", async () => {
+    const dir = await tmpDir();
+    const { app, urls } = await sidecarCache(dir);
+    const miss = await app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/0.json" });
+    expect(miss.statusCode).toBe(404);
+    const gibs = await app.inject({ method: "GET", url: "/tiles/patchmap/gibs/2026-11-28/2/1/1.json" });
+    expect(gibs.statusCode).toBe(404); // route template never matches dates — injects as source=gibs shape below
+    const esri = await app.inject({ method: "GET", url: "/tiles/patchmap/esri/2/1/1.json" });
+    expect(esri.statusCode).toBe(404);
+    const trashDir = await tmpDir();
+    const t = await sidecarCache(trashDir, false);
+    await writeFile(join(trashDir, "patch-best", "static", "2", "1", "1.patch.json"), "{not json");
+    const garbage = await t.app.inject({ method: "GET", url: "/tiles/patchmap/patch-best/2/1/1.json" });
+    expect(garbage.statusCode).toBe(404);
+    expect(urls).toHaveLength(0);
+    await app.close();
+    await t.app.close();
+  });
+
+  it("400 class mirrors the tile routes: bad coords, bad suffix, z past the cap", async () => {
+    const dir = await tmpDir();
+    const { app } = await sidecarCache(dir);
+    for (const url of [
+      "/tiles/patchmap/patch-best/abc/1/1.json", // z not numeric
+      "/tiles/patchmap/patch-best/2/-1/1.json", // negative coord (COORD_RE)
+      "/tiles/patchmap/patch-best/20/0/0.json", // z above the global cap
+      "/tiles/patchmap/patch-best/2/99999/1.json", // x off the ladder
+      "/tiles/patchmap/patch-best/2/1/1.jpg", // wrong suffix
+    ]) {
+      const r = await app.inject({ method: "GET", url });
+      expect(r.statusCode).toBe(400);
+    }
+    await app.close();
+  });
+
+  it("the sidecar is invisible to the LRU census and never addressable as a tile", async () => {
+    const dir = await tmpDir();
+    const { cache } = await sidecarCache(dir);
+    expect(cache.status().files).toBe(1); // only the .jpg is indexed
+    const asTile = await cache.tile("patch-best", undefined, "2", "1", "1.patch.json".slice(2, 5), "json");
+    expect(asTile.status).toBeGreaterThanOrEqual(400); // no route spelling reaches it
+  });
+});
