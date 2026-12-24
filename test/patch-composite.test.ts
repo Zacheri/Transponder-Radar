@@ -596,6 +596,61 @@ describe("degrade is total: never a throw, never a hole", () => {
     expect(Buffer.from(win(res).body)).toEqual(Buffer.from(RED));
   });
 
+  it("a tile-refused composite re-plans without that day instead of mirroring (coord-local usable law, 2026-12-24)", async () => {
+    // The degraded-young-day shape the stitch exists for: the newest HR day
+    // paints a strip, a second window day is placeholder-refused AT THIS
+    // TILE, and an older confirmed day fills the rest. Old behavior: the
+    // named-composite abort mirrored the ladder winner whole-tile — the raw
+    // newest-day bytes, holes and all (the user saw gibs-view holes inside
+    // the patch views). New: the refused day is banned coordinate-locally
+    // and the tile still STITCHES — freshest per cell + confirmed fallback.
+    const farWest = g("NW", NOW - HOUR, box(150, 162, -30, 40)); // cols 0..2
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [farWest] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [EAST_STRIP] },
+      ],
+      stale: [{ sensor: "gibs-aqua", date: PREV2, granules: null }],
+      composites: {
+        "gibs-aqua:2026-12-20": RED,
+        "gibs-noaa20:2026-12-20": null, // placeholder-refused at this tile
+        "gibs-aqua:2026-12-18": BLUE, // confirmed day fills what survives
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("stitched");
+    expect(win(res).stale).toBe(true);
+    expect(win(res).staleDate).toBe(PREV2);
+    expect(isRed(pxAt(win(res).body, 16, 128))).toBe(true); // cols 0..2: freshest
+    expect(isBlue(pxAt(win(res).body, 192, 128))).toBe(true); // refused region → fallback
+    expect(f.stats.stitched).toBe(1);
+    expect(f.stats.mirrored).toBe(0);
+    // The refused pair was asked once — the ban never re-fetches a dead key.
+    expect(f.calls.filter((c) => c.source === "gibs-noaa20")).toHaveLength(1);
+  });
+
+  it("re-plan cannot ship a hole: if the re-plan leaves no fallback, the ladder mirror still answers", async () => {
+    // Same refused newest day, but NO confirmed fallback day: after the ban
+    // the uncovered cells have nothing behind them, so rasterize refuses and
+    // the degrade walk serves the first answering ladder body whole-tile —
+    // the exact wave-24 byte for this tile (the refused head is skipped
+    // dead-on-arrival, never re-fetched).
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [WEST_STRIP] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [EAST_STRIP] },
+      ],
+      composites: {
+        "gibs-aqua:2026-12-20": null, // refused
+        "gibs-noaa20:2026-12-20": BLUE,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(BLUE));
+    expect(f.calls.filter((c) => c.source === "gibs-aqua")).toHaveLength(1);
+  });
+
   it("undecodable composite bytes → codecFail + mirror the first answering candidate, no throw", async () => {
     const garbage = new Uint8Array([0xff, 0xd8, 1, 2, 3, 4, 5, 6]);
     const f = makeStitch({

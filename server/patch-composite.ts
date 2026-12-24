@@ -21,6 +21,9 @@
 // stitchTile never throws
 // and never half-composes: its outcomes are mirror / stitched / none, and
 // null answers "not applicable" (mosaic-only zoom) so the caller routes.
+// A named composite that cannot paint THIS tile (placeholder refusal, dead
+// fetch) re-plans without that day — bounded, coordinate-local use of the
+// usable law — and only then degrades to the whole-tile mirror.
 //
 // The dateline sharp edge: planTile covers a straddler by unwrapping its
 // polygon EAST (window [minLon, minLon + 360)) and unwrapping block centers
@@ -51,6 +54,9 @@ import {
 export const GIBS_MAX_Z = 9;
 /** Candidate fetches per tile, hard cap (the wave-24 router's cap). */
 export const STITCH_FETCH_CAP = 6;
+/** Bounded re-plan rounds when a named composite proves unpaintable at the
+ * tile (see stitchTile); every round bans ≥1 day, the ladder is ≤4 days. */
+export const PLAN_REPLAN_MAX = 3;
 export const DEFAULT_STITCH_QUALITY = 80;
 /** Provenance sidecar hard cap: cells drop first, polys last; v:1 survives. */
 export const SIDECAR_MAX_BYTES = 16_384;
@@ -593,115 +599,141 @@ export async function stitchTile(
     }
     byPlanOrder(staleDays);
 
-    const plan = planTile({ view, now, tile: { z, x, y }, todays, prevDay, stale: staleDays });
+    // A composite the plan NAMES but cannot paint AT THIS TILE (placeholder
+    // refusal, dead fetch) is the usable law applied at coordinate level —
+    // and it is exactly the condition the granule-mask stitch exists to
+    // mask. (Reproduced 2026-12-24: with a placeholder-refused young day at
+    // z1/1/0 the old abort mirrored a raw 2507 B half-published composite —
+    // the patch views showed the same holes as the raw gibs view.) Drop the
+    // failing day and re-plan, bounded; only if a re-plan still names a dead
+    // composite does the tile degrade to the wave-24 ladder walk.
+    const stitchOnce = async (
+      todays: SensorDay[],
+      prevDay: SensorDay[],
+      staleDays: SensorDay[],
+    ): Promise<StitchResult | { kind: "replan"; ban: string[] }> => {
+      const plan = planTile({ view, now, tile: { z, x, y }, todays, prevDay, stale: staleDays });
 
-    // Distinct paints, first-appearance order (== sidecar region order).
-    const regions: Paint[] = [];
-    const regionIdx = new Map<string, number>();
-    const addRegion = (p: Paint): void => {
-      const key = compKey(p.source, p.date) + "|" + (p.granuleId ?? "");
-      if (!regionIdx.has(key)) {
-        regionIdx.set(key, regions.length);
-        regions.push(p);
-      }
-    };
-    for (const c of plan.cells) if (c !== null) addRegion(c);
-    if (plan.fallback !== null) addRegion(plan.fallback);
-    // Uniform plan — one winner owns every cell (incl. the all-null +
-    // stale-fallback case, whose single region IS the fallback): the PLAN
-    // is the truth, so mirror the WINNER's composite body untouched. The
-    // spec's per-block newest-strip policy applies inside one scan's
-    // covering sensor — the winner — even when nothing actually stitches;
-    // the wave-24 ladder walk survives as the DEGRADE only (winner dead or
-    // no winner at all).
-    if (regions.length <= 1) {
-      const winner = regions[0];
-      if (winner !== undefined) {
-        const body = await fetchInto(winner.source, winner.date);
-        if (body !== null) {
-          if (!hitCounted) {
-            deps.stats.hits++;
-            hitCounted = true;
-          }
-          deps.stats.mirrored++;
-          return plan.stale
-            ? { kind: "mirror", body, stale: true, staleDate: plan.fallback?.date ?? null }
-            : { kind: "mirror", body };
+      // Distinct paints, first-appearance order (== sidecar region order).
+      const regions: Paint[] = [];
+      const regionIdx = new Map<string, number>();
+      const addRegion = (p: Paint): void => {
+        const key = compKey(p.source, p.date) + "|" + (p.granuleId ?? "");
+        if (!regionIdx.has(key)) {
+          regionIdx.set(key, regions.length);
+          regions.push(p);
         }
+      };
+      for (const c of plan.cells) if (c !== null) addRegion(c);
+      if (plan.fallback !== null) addRegion(plan.fallback);
+      // Uniform plan — one winner owns every cell (incl. the all-null +
+      // stale-fallback case, whose single region IS the fallback): the PLAN
+      // is the truth, so mirror the WINNER's composite body untouched. The
+      // spec's per-block newest-strip policy applies inside one scan's
+      // covering sensor — the winner — even when nothing actually stitches;
+      // the wave-24 ladder walk survives as the DEGRADE only (winner dead or
+      // no winner at all).
+      if (regions.length <= 1) {
+        const winner = regions[0];
+        if (winner !== undefined) {
+          const body = await fetchInto(winner.source, winner.date);
+          if (body !== null) {
+            if (!hitCounted) {
+              deps.stats.hits++;
+              hitCounted = true;
+            }
+            deps.stats.mirrored++;
+            return plan.stale
+              ? { kind: "mirror", body, stale: true, staleDate: plan.fallback?.date ?? null }
+              : { kind: "mirror", body };
+          }
+        }
+        return await mirrorFrom(); // degrade: the exact wave-24 walk
       }
-      return await mirrorFrom(); // degrade: the exact wave-24 walk
-    }
 
-    const codecs = deps.codecs();
-    if (codecs === null) {
-      deps.stats.codecFail++;
-      return await mirrorFrom(); // no JS codec reference: the degrade IS the fallback
-    }
-
-    // Fetch the composites the plan names (ladder order honors the cap).
-    const wanted = new Map<string, string>(); // "<src>:<date>" → fetch source/date
-    for (const p of regions) {
-      const key = compKey(p.source, p.date);
-      if (!wanted.has(key)) wanted.set(key, `${p.source}|${p.date}`);
-    }
-    const wantedAll = [...wanted.values()].map((s) => {
-      const [source, date] = s.split("|");
-      return { source, date };
-    });
-    for (const { source, date } of wantedAll) {
-      if (held.has(compKey(source, date))) continue;
-      await fetchInto(source, date);
-    }
-    if (wantedAll.some(({ source, date }) => !held.has(compKey(source, date)))) {
-      return await mirrorFrom(); // a named composite died → whole-tile truth
-    }
-
-    // Decode; any failure counts codecFail and mirrors (never half-compose).
-    const composites = new Map<string, RgbaImage>();
-    for (const { source, date } of wantedAll) {
-      const key = compKey(source, date);
-      if (composites.has(key)) continue;
-      const img = codecs.decode(held.get(key)!);
-      if (img === null) {
+      const codecs = deps.codecs();
+      if (codecs === null) {
         deps.stats.codecFail++;
-        return await mirrorFrom();
+        return await mirrorFrom(); // no JS codec reference: the degrade IS the fallback
       }
-      composites.set(key, img);
-    }
 
-    const granulePolys = new Map<string, number[]>();
-    for (const d of dayLists) {
-      if (d.granules === null) continue;
-      for (const gr of d.granules) if (!granulePolys.has(gr.id)) granulePolys.set(gr.id, gr.polygon);
-    }
+      // Fetch the composites the plan names (ladder order honors the cap).
+      const wanted = new Map<string, string>(); // "<src>:<date>" → fetch source/date
+      for (const p of regions) {
+        const key = compKey(p.source, p.date);
+        if (!wanted.has(key)) wanted.set(key, `${p.source}|${p.date}`);
+      }
+      const wantedAll = [...wanted.values()].map((s) => {
+        const [source, date] = s.split("|");
+        return { source, date };
+      });
+      for (const { source, date } of wantedAll) {
+        if (held.has(compKey(source, date))) continue;
+        await fetchInto(source, date);
+      }
+      const missing = wantedAll.filter(({ source, date }) => !held.has(compKey(source, date)));
+      if (missing.length > 0) {
+        return { kind: "replan", ban: missing.map((m) => compKey(m.source, m.date)) };
+      }
 
-    const body = rasterize({
-      plan,
-      composites,
-      granulePolys,
-      tile: { z, x, y },
-      encode: (img, q) => codecs.encodeRgba(img, q),
-      quality,
-    });
-    if (body === null) return await mirrorFrom();
-    if (!hitCounted) {
-      deps.stats.hits++;
-      hitCounted = true;
+      // Decode; any failure counts codecFail and mirrors (never half-compose).
+      const composites = new Map<string, RgbaImage>();
+      for (const { source, date } of wantedAll) {
+        const key = compKey(source, date);
+        if (composites.has(key)) continue;
+        const img = codecs.decode(held.get(key)!);
+        if (img === null) {
+          deps.stats.codecFail++;
+          return await mirrorFrom();
+        }
+        composites.set(key, img);
+      }
+
+      const granulePolys = new Map<string, number[]>();
+      for (const d of dayLists) {
+        if (d.granules === null) continue;
+        for (const gr of d.granules) if (!granulePolys.has(gr.id)) granulePolys.set(gr.id, gr.polygon);
+      }
+
+      const body = rasterize({
+        plan,
+        composites,
+        granulePolys,
+        tile: { z, x, y },
+        encode: (img, q) => codecs.encodeRgba(img, q),
+        quality,
+      });
+      if (body === null) return await mirrorFrom();
+      if (!hitCounted) {
+        deps.stats.hits++;
+        hitCounted = true;
+      }
+      deps.stats.stitched++;
+      const sidecar = buildSidecar({
+        view,
+        z,
+        x,
+        y,
+        plan,
+        regions,
+        granulePolys,
+        tile: { z, x, y },
+      });
+      return plan.stale
+        ? { kind: "stitched", body, stale: true, sidecar, staleDate: plan.fallback?.date ?? null }
+        : { kind: "stitched", body, sidecar };
+    };
+
+    const banned = new Set<string>();
+    for (let replan = 0; ; replan++) {
+      const withBans = (list: SensorDay[]): SensorDay[] =>
+        list.map((d) => (banned.has(compKey(d.source, d.date)) ? { ...d, usable: false } : d));
+      const outcome = await stitchOnce(withBans(todays), withBans(prevDay), withBans(staleDays));
+      if (outcome.kind !== "replan") return outcome;
+      for (const key of outcome.ban) banned.add(key);
+      if (replan >= PLAN_REPLAN_MAX) return await mirrorFrom();
+      deps.log(`patch: ${view} ${z}/${x}/${y}: ${outcome.ban.length} composite(s) unusable at tile — re-planned`);
     }
-    deps.stats.stitched++;
-    const sidecar = buildSidecar({
-      view,
-      z,
-      x,
-      y,
-      plan,
-      regions,
-      granulePolys,
-      tile: { z, x, y },
-    });
-    return plan.stale
-      ? { kind: "stitched", body, stale: true, sidecar, staleDate: plan.fallback?.date ?? null }
-      : { kind: "stitched", body, sidecar };
   } catch (e) {
     deps.log(`patch: ${view} stitch ${z}/${x}/${y} failed — ${e instanceof Error ? e.message : String(e)}`);
     try {
