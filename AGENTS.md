@@ -271,7 +271,13 @@ commit it; delete it to reset all cached data.
    fallback is a SEPARATE confirmed-only ≤7-day walk (`staleLadder` —
    settled confirmed days deserve reach beyond the mirror ladder); hard cap
    6 candidate fetches per tile (shared by the mirror walk and the stitch,
-   and a failed candidate is dead for the tile). **Provenance sidecar +
+   and a failed candidate is dead for the tile); a composite the plan NAMES
+   but cannot paint AT THE TILE (placeholder refusal / dead fetch) is the
+   usable law applied coordinate-locally — that day is BANNED and the plan
+   rebuilt (`PLAN_REPLAN_MAX` = 3 rounds, fetch cap shared) instead of the
+   old abort-to-whole-tile-mirror, which served raw half-published young
+   composites inside the patch views (2026-12-24); only an exhausted re-plan
+   degrades to the wave-24 ladder walk. **Provenance sidecar +
    pairing law**: a stitch stores `<y>.patch.json` beside the tile and
    `GET /tiles/patchmap/:source/:z/:x/<y>.json` (source = the view name;
    read-only, never fetches,
@@ -407,7 +413,13 @@ commit it; delete it to reset all cached data.
   `viewTileSpec(lat,lon)` — boot uses the fixed opening view 40/-98, heal/
   recheck use `map.getCenter()`) is dark/502 too; 502s on strict tiles are
   still "missing" and a dark viewport always vetoes (wave-21 half-published
-  guards intact). Softened cache keys carry the tile (`satProbe.<p>:<d>@z/x/
+  guards intact). The softening is CAPPED (`DARK_STRICT_MAX` = 1, 2026-12-24):
+  a young day with ≥2 of the five world samples placeholder-dark vetoes
+  whatever the viewport shows — the softened walk otherwise seeded a NOAA20
+  today-early-publish day whose viewport already had a slice while most of
+  the globe sat on placeholder holes (user report: world-zoom holes); a
+  REGIONAL gap darkens at most one world sample (measured 12-07/09 events),
+  so the cap keeps wave 22 intact. Softened cache keys carry the tile (`satProbe.<p>:<d>@z/x/
   y`) and NEVER ping /tiles/confirm (only strict full-day real certifies);
   `newestCachedRealDate` ignores suffixed keys. Heal gained **same-day
   product fallback**: an explicit uniform pick first walks the other
