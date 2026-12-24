@@ -1632,9 +1632,15 @@ map.on("move", () => {
 // `reading 'bind'` at draw_raster). An in-place RasterTileSource.setTiles
 // reloads the POISONED cache and throws that burst — measured even on one
 // clean swap with fade-duration 0 (harness 2026-12-07): never use it to heal.
-// The same-date "probe says real but tiles fail" branch never re-serves at
-// all — it warns and labels. gibs-only: cloudless is an undated mosaic.
+// The same-date "probe says real but tiles fail" branch rebuilds (a fresh
+// source, never a same-URL re-serve) and is rate-limited below; otherwise it
+// warns and labels. gibs-only: cloudless is an undated mosaic.
 let healing = false;
+// Recovery-rebuild throttle (2026-12-24): clears 502-era tile holes when a
+// fresh probe proves upstream recovered; the floor keeps a chronically
+// failing upstream from churning the source at the watchdog's re-arm rate.
+const RECOVERY_REBUILD_MIN_MS = 10 * 60_000;
+let recoveryRebuildAt = 0;
 
 async function selfHealSatellite(): Promise<void> {
   // gibs-only body: it probes/heals the dated client-rendered source. Patch
@@ -1716,13 +1722,34 @@ async function selfHealSatellite(): Promise<void> {
       // Same date, but the probe knows why it hurts — let the settings date
       // row say so (same plumbing as the boot heal's verdict).
       applySatelliteDateHint(heal.hint);
+    } else if (heal.state === "real" && Date.now() - recoveryRebuildAt > RECOVERY_REBUILD_MIN_MS) {
+      // Recovery rebuild (2026-12-24): the user saw "holes until zooming in"
+      // because a tile that 502'd during an upstream re-publish window stays
+      // a hole at that zoom until a pan/zoom requests it anew — a probe-REAL
+      // verdict means upstream has recovered, and maplibre just needs fresh
+      // tile objects. A REBUILD is the sanctioned structural path (fresh
+      // source + fresh tile cache — the same posture as a swap heal); this
+      // is NOT the banned same-URL setTiles re-serve. Rate-limited so a
+      // chronically failing upstream can never churn the source.
+      recoveryRebuildAt = Date.now();
+      applyBasemap(map, "gibs", {
+        date: satelliteDate,
+        product: satelliteProduct,
+        blend: effectiveSatelliteBlend(satelliteBlend, cartoAvailable),
+        cartoAvailable,
+        lodCap: mapLod,
+      });
+      applySatelliteDateHint({ kind: "none" });
+      console.info(
+        `[radar] satellite: ${satelliteProduct} ${satelliteDate} probes real again — basemap rebuilt to clear stale tile holes (tile-error watchdog)`,
+      );
     } else {
       // A FRESH probe says the served date is real yet its tiles keep
-      // failing (poisoned browser cache, or an upstream serving holes).
-      // Do NOT re-serve the same URL: setTiles mid-error churn is the
-      // raster-crash class above. Name the situation once per re-arm and
-      // reflect it on the settings date row; a date change or reload is a
-      // user action now.
+      // failing (poisoned browser cache, or an upstream serving holes), and
+      // recovery is throttled (or the verdict is inconclusive). Do NOT
+      // re-serve the same URL: setTiles mid-error churn is the raster-crash
+      // class above. Name the situation once per re-arm and reflect it on
+      // the settings date row; a date change or reload is a user action now.
       applySatelliteDateHint({ kind: "no-data" });
       console.warn(
         `[radar] satellite: a fresh probe says ${satelliteDate} has imagery but its tiles keep failing — same-date re-serve skipped (mid-error setTiles churn crashes the raster renderer); pick another satellite date in Settings or reload if this persists.`,
