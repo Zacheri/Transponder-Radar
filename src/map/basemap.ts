@@ -166,6 +166,12 @@ export const DARK_TILE_BLACK_FRAC = 0.9;
 // but carries JPEG noise — hundreds-to-thousands of distinct colors.
 export const DARK_TILE_DISTINCT = 256;
 
+/** Max placeholder-dark strict samples a day may carry and still be softened
+ * by a real viewport tile (2026-12-24). A regional publication gap darkens at
+ * most one of the five PROBE_TILES world samples; two or more is a degraded
+ * day whose viewport sample cannot vouch for the rest of the globe. */
+export const DARK_STRICT_MAX = 1;
+
 /** Darkness profile of a tile: black-pixel fraction + distinct-color count
  * (capped), or null = cannot decode. */
 export type TileDarkness = (buf: ArrayBuffer) => Promise<{ blackFrac: number; distinct: number } | null>;
@@ -402,15 +408,20 @@ export async function probeSatelliteDate(
   // a east-coast user). A dark strict-tile sample vetoes only when the
   // viewport tile is dark/missing too; 502s on strict tiles above are still
   // "missing" and a missing viewport tile is a veto (never "real").
-  let strictDark = false;
+  //
+  // The softening is capped (2026-12-24): the softened walk chose a young
+  // day whose viewport was real while most of the world's probe samples sat
+  // on placeholder-dark holes — the user at world zoom saw a field of
+  // missing patches. A regional gap darkens AT MOST DARK_STRICT_MAX of the
+  // five world samples (the 12-09 Pacific event darkened one); more is a
+  // degraded day, and no viewport tile can vouch for the rest of the globe.
+  let strictDark = 0;
   for (const t of got) {
-    if (await isDark(t.buf!)) {
-      strictDark = true;
-      break;
-    }
+    if (await isDark(t.buf!)) strictDark++;
   }
-  if (!strictDark) return "real";
+  if (strictDark === 0) return "real";
   if (!viewTile) return "uniform";
+  if (strictDark > DARK_STRICT_MAX) return "uniform";
   const view = await get(viewTile);
   if (!view) return "network";
   if (view.status !== 200 || !view.buf) return "uniform"; // cannot see that region

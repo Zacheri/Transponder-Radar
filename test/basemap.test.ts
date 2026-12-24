@@ -783,6 +783,32 @@ describe("multi-product GIBS resolution (wave 21, 2026-12-07)", () => {
     });
   });
 
+  it("hole-rate cap threads into the SEED walk: mostly-dark young day is walked past", async () => {
+    // 2026-12-24 shape: young day REAL over one slice, placeholder-dark at
+    // most world samples, viewport tile already carrying a slice. Softening
+    // must not seed it — the user at world zoom gets a field of holes.
+    const placeholder = bytes(0x01, 0x02);
+    const youngFetch = (async (input: unknown) => {
+      const u = String(input);
+      if (u.startsWith("/tiles/gibs-aqua/2026-12-03/")) {
+        if (u.includes("0/0/0") || u.includes("4/6/4") || u.includes("4/3/6")) return tileRes(200, placeholder);
+        return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+      }
+      if (u.startsWith("/tiles/gibs-aqua/2026-12-02/"))
+        return tileRes(200, bytes(...Array.from(u, (c) => c.charCodeAt(0))));
+      return tileRes(502);
+    }) as unknown as typeof fetch;
+    const dark = async (buf: ArrayBuffer) =>
+      buf.byteLength === 2 ? { blackFrac: 1, distinct: 1 } : { blackFrac: 0.2, distinct: 900 };
+    const probe = (p: SatProduct, d: string, f: typeof fetch, viewTile?: string) =>
+      probeSatelliteDate(p, d, f, dark, viewTile);
+    const storage = recordingStorage();
+    expect(await resolveSatelliteDate(youngFetch, storage, now, undefined, probe, "5/7/12")).toEqual({
+      product: "gibs-aqua",
+      date: "2026-12-02",
+    });
+  });
+
   it("resolveBasemap forwards the boot viewTile to every seed probe call", async () => {
     const storage = recordingStorage({ "radar.basemap": "gibs" });
     const seen: (string | undefined)[] = [];
@@ -1695,19 +1721,40 @@ describe("viewport-softened probe (wave 22)", () => {
       return tileRes(200, bytes(...Array.from(`${coord}`, (c) => c.charCodeAt(0))));
     }) as unknown) as typeof fetch;
 
-  const darknessFor = (viewCoord: string, viewDark = false) => async (buf: ArrayBuffer) => {
+  const darknessFor = (
+    viewCoord: string,
+    opts: { viewDark?: boolean; darkStrict?: string[] } = {},
+  ) => async (buf: ArrayBuffer) => {
     const coord = new TextDecoder().decode(buf);
-    if (coord === viewCoord) return viewDark ? { blackFrac: 0.99, distinct: 10 } : null;
-    return { blackFrac: 0.99, distinct: 10 }; // strict samples: always dark here
+    if (coord === viewCoord) return opts.viewDark ? { blackFrac: 0.99, distinct: 10 } : null;
+    // The real events darkened a REGION, and only some of the five world
+    // samples fall in it — the 2026-12-09 Pacific gap darkened one sample
+    // (and 2026-12-07's Aqua straggler was a single 4/3/6), never the whole
+    // probe set. Default: one dark strict straggler.
+    if ((opts.darkStrict ?? ["4/3/6"]).includes(coord)) return { blackFrac: 0.99, distinct: 10 };
+    return null;
   };
 
-  it("strict set dark but the viewport tile real → real (stragglers don't veto)", async () => {
+  it("a dark straggler with the viewport tile real → real (regional gap doesn't veto)", async () => {
     const darkness = darknessFor("5/7/12");
     expect(await probeSatelliteDate("gibs-noaa20", "2026-12-09", coordFetch(), darkness, "5/7/12")).toBe("real");
   });
 
+  it("dark strict samples beyond DARK_STRICT_MAX veto even a real viewport (hole-rate cap, 2026-12-24)", async () => {
+    // The softened walk once seeded a young day whose viewport was real while
+    // most world samples sat on placeholder holes — a world-zoom field of
+    // missing patches. Two-plus dark samples is a degraded day; walk on.
+    const darkness = darknessFor("5/7/12", { darkStrict: ["0/0/0", "4/6/4", "4/3/6"] });
+    expect(await probeSatelliteDate("gibs-aqua", "2026-12-24", coordFetch(), darkness, "5/7/12")).toBe("uniform");
+  });
+
+  it("the hole-rate cap never hardens the STRICT rule below its own bar (one dark = uniform)", async () => {
+    const darkness = darknessFor("5/7/12");
+    expect(await probeSatelliteDate("gibs-aqua", "2026-12-24", coordFetch(), darkness)).toBe("uniform");
+  });
+
   it("the viewport tile dark too → uniform (dark WHERE THE USER IS still vetoes)", async () => {
-    const darkness = darknessFor("5/7/12", true);
+    const darkness = darknessFor("5/7/12", { viewDark: true });
     expect(await probeSatelliteDate("gibs-aqua", "2026-12-09", coordFetch(), darkness, "5/7/12")).toBe("uniform");
   });
 
