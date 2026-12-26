@@ -1044,9 +1044,23 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           // stale set (stale stitch OR stale uniform mirror — both used the
           // fallback), cleared by any fresh answer. Simple last-value.
           patchStaleDate = res.stale ? res.staleDate ?? null : null;
-          // Copy: the stitched body is a view into wasm memory. Verified at
-          // store time like the wave-24 mirror — patch tiles serve forever.
+          // Copy: the stitched body is a view into wasm memory.
           const body = Buffer.from(res.body);
+          // A STALE paint is provisional (2026-12-25): the fallback tile
+          // exists only because the fresher days were unpaintable AT THIS
+          // TILE NOW — and storing it forever (the wave-24 verified-at-store
+          // law, written before the stitch era) froze pre-fix day-locked
+          // stitches: tiles whose coords later had real 12-24 imagery kept
+          // serving 12-23 ("newest verified is stale to 12/23" — the
+          // Christmas report). Serve no-store and clear any old sidecar; the
+          // next request re-plans and the day self-heals. Fresh (non-stale)
+          // paints keep the serve-forever law byte-identically.
+          if (res.stale) {
+            await putSidecar(id, undefined);
+            return { status: 200, body, contentType: IMAGE_TYPE[src.ext], noStore: true };
+          }
+          // Verified at store time like the wave-24 mirror — patch tiles
+          // serve forever.
           if (await store(id, src.ext, body)) {
             index.set(id, { path: rel, size: body.length, atime: now() });
             // This tile's provenance is exactly this stitch's sidecar (and

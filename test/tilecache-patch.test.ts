@@ -523,4 +523,37 @@ describe("young-day usable law — a refused slice never day-locks the patch vie
     // slot on dead young rungs (pinned at stitch level, patch-composite).
     expect(cache.status().routes.attempts).toBeLessThanOrEqual(7);
   });
+
+  it("a stale paint is provisional: served no-store, and the same tile self-heals to the fresh day", async () => {
+    // The frozen-12/23 class: the first request lands while 12-24 is refused
+    // at the coord → the confirmed 12-23 fallback paints (honest, but it
+    // must NOT freeze). Pre-fix the verified-at-store law cached the stale
+    // body forever and the tile kept serving 12-23 after 12-24 arrived.
+    let youngReal = false;
+    const dir = await tmpDir();
+    const { cache } = await ladderCache(
+      dir,
+      (u) =>
+        u.includes("2026-12-24")
+          ? youngReal
+            ? { ok: true, body: AQUA24 }
+            : { ok: true, body: PLACEHOLDER_SMALL }
+          : u.includes("MODIS_Aqua") && u.includes("2026-12-23")
+            ? { ok: true, body: STALE23 }
+            : { ok: false, status: 404 },
+      { index: { "gibs-aqua/2026-12-24": [GRAN] } },
+    );
+    const first = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(first.status).toBe(200);
+    expect(asOk(first).noStore).toBe(true); // provisional — nothing froze
+    expect(Buffer.from(asOk(first).body).equals(Buffer.from(STALE23))).toBe(true);
+    expect(cache.status().patch.staleDate).toBe("2026-12-23");
+
+    youngReal = true; // the slices land
+    const second = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(second.status).toBe(200);
+    expect(Buffer.from(asOk(second).body).equals(Buffer.from(AQUA24))).toBe(true);
+    expect(asOk(second).noStore).toBeUndefined(); // a FRESH paint stores forever
+    expect(cache.status().patch.staleDate).toBeNull();
+  });
 });

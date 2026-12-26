@@ -230,7 +230,11 @@ commit it; delete it to reset all cached data.
    `tile()` pipeline (validation/placeholder-refusal/traffic/own-key caching
    included) and store the first real body under the patch key,
    verified-at-store → patch tiles serve from disk forever like matured
-   days. **Policy engine (`server/patch-stitch.ts`)**: pure `planTile`
+   days — EXCEPT stale paints (2026-12-25): a stitch whose cells came from
+   the stale fallback serves `no-store`, stores nothing and clears its
+   sidecar — the fallback only exists while the fresher days are unpaintable
+   AT the tile, and freezing it forever is what kept the user's tiles
+   answering "stale to 12/23" after 12-24 went real. **Policy engine (`server/patch-stitch.ts`)**: pure `planTile`
    decides which sensor-day composite paints each 16×16 planning block.
    Window = rolling 24 h (`now − 24 h ≤ startMs ≤ now`; the ceiling is the
    clock-skew ruling — a future acquisition never wins; a usable sensor-day
