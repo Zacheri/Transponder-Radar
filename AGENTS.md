@@ -157,11 +157,26 @@ commit it; delete it to reset all cached data.
   (`PLACEHOLDER_MAX_BYTES`) is served pass-through with `no-store` and is
   never stored/indexed/`writtenAt`'d, confirmed state included: the
   placeholder→real transition self-heals on the next request whenever the
-  slices land. `status().placeholdersRefused` counts refusals; one
+  slices land. **The pixel law (2026-12-25)**: NASA re-publishes young-day
+  black WITH fresh JPEG noise — live-measured 2065–2462 B (gibs-aqua
+  12-23/12-24 stragglers over Central America), ABOVE the size cap — so a
+  dated body that the stitch's WASM codec decodes placeholder-dark is
+  provisional REGARDLESS of size (same no-store/refuse/count): the rule
+  mirrors the client probe (>= 90 % black px (luma < 8) AND <= 256 distinct
+  colors; real night sides survive at 259+ colors, verified against 16k+
+  census bodies — dark-but-real z0 composites measured b=0.87-0.97 with 259
+  colors), bodies > 256 kB skip the probe, and no codecs bound or any decode
+  failure = the size-only law (never worse than 2026-12-08). Refused bytes
+  are also unusable for stitch plans/mirrors via the coordinate-local R2
+  ban/re-plan. `status().placeholdersRefused` counts refusals; one
   `slices arrive later` log line per (source,date). The init scan also
   **purges** ≤ 2048 B tile files out of dated dirs (pre-rule black residue —
   confirmed dirs included; the z/x walk can never reach the `.confirmed`
-  sentinel one level up; `status().placeholdersPurged`). The intra-day
+  sentinel one level up; `status().placeholdersPurged`); since 2026-12-25 it
+  additionally purges pixel-dark bodies above the cap, but only while the
+  date is still young enough to re-publish (aged dark tiles are night sides
+  or ocean, not frozen slices — never re-fetch a mature day to find out).
+  The intra-day
   staleness answer: `GET /tiles/refresh/<source>/<date>` (validation mirrors
   confirm; TODAY is refreshable — that is the point) drops that day's index
   entries + dated dir + writtenAt ages + confirmation (memory + sentinel)
@@ -263,21 +278,33 @@ commit it; delete it to reset all cached data.
    wave-24 mirror bytes — never a 500, never a hole. patch-latest's mirror
    walk is the wave-24 ladder shape (today/yesterday unconditional, d2–d3
    only when probe-confirmed, confirmed pairs head their day, this
-   process's placeholder refusals sink theirs — and refused pairs ride
-   `usable:false`: **the usable law**, a placeholder-refused pair can never
-   paint a cell, while the walk order stays byte-identical); patch-best
+   process's placeholder refusals sink theirs); **the usable law is PER-TILE
+   since 2026-12-25** — a refused pair no longer day-locks (usable stays
+   true); enforcement is coordinate-local: `fetchCandidate` nulls
+   placeholder bytes AT the tile and the ban/re-plan drops the day there,
+   while the walk order stays byte-identical. (Day-locking was the Christmas
+   "stale to 12/23 despite overlapping modis and noaa" — hundreds of early
+   warm-burst slice refusals banned the whole 12-24 pair for every tile
+   while the day's real tiles existed); patch-best
    probes mosaics first (esri → usgs → cloudless ≤ z14 — an answered mosaic
    mirrors whole, no sidecar), then joins the same GIBS side; the stale
    fallback is a SEPARATE confirmed-only ≤7-day walk (`staleLadder` —
    settled confirmed days deserve reach beyond the mirror ladder); hard cap
    6 candidate fetches per tile (shared by the mirror walk and the stitch,
-   and a failed candidate is dead for the tile); a composite the plan NAMES
+   and a failed candidate is dead for the tile) — but exactly ONE fetch
+   beyond the cap is RESERVED for the plan's confirmed stale fallback (a
+   sticky re-pick over the banned-filtered stale set, not just the last
+   plan's pick): the blind walk used to spend every slot on dead young rungs
+   and starve the proven day, answering 502 holes beside painted neighbors
+   (the black-column class); a composite the plan NAMES
    but cannot paint AT THE TILE (placeholder refusal / dead fetch) is the
    usable law applied coordinate-locally — that day is BANNED and the plan
    rebuilt (`PLAN_REPLAN_MAX` = 3 rounds, fetch cap shared) instead of the
    old abort-to-whole-tile-mirror, which served raw half-published young
-   composites inside the patch views (2026-12-24); only an exhausted re-plan
-   degrades to the wave-24 ladder walk. **Provenance sidecar +
+   composites inside the patch views (2026-12-24) — including the UNIFORM
+   winner's dead fetch (straight-to-walk contradicted R2's own law and
+   starved the fallback, 2026-12-25); only an exhausted re-plan degrades to
+   the wave-24 ladder walk. **Provenance sidecar +
    pairing law**: a stitch stores `<y>.patch.json` beside the tile and
    `GET /tiles/patchmap/:source/:z/:x/<y>.json` (source = the view name;
    read-only, never fetches,
