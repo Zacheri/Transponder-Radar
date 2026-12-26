@@ -114,6 +114,8 @@ export function isSatProductChoice(v: string): v is SatProductChoice {
 // /settings/keys routes manage (names must match server/keys.ts). The link
 // is the page where the key is signed up for and acquired.
 export const API_KEY_ROWS: { name: string; label: string; url: string }[] = [
+  { name: "OPENSKY_CLIENT_ID", label: "OpenSky client ID (aircraft feed)", url: "https://opensky-network.org/my-opensky/account" },
+  { name: "OPENSKY_CLIENT_SECRET", label: "OpenSky client secret (aircraft feed)", url: "https://opensky-network.org/my-opensky/account" },
   { name: "AISSTREAM_API_KEY", label: "aisstream.io (primary ships feed)", url: "https://aisstream.io" },
   { name: "AISCAST_API_KEY", label: "ais.openwaters.io (ships fill feed)", url: "https://ais.openwaters.io" },
   { name: "CARTO_API_KEY", label: "Carto basemaps (label overlay)", url: "https://carto.com/basemaps/apikey" },
@@ -570,7 +572,7 @@ export function createSettings(
   }
   const keysHint = document.createElement("div");
   keysHint.className = "settings-line";
-  keysHint.textContent = "OpenSky credentials live in .env / credentials.json and are not editable here.";
+  keysHint.textContent = "OpenSky needs both the client ID and the secret from the same API client.";
   keysGroup.appendChild(keysHint);
   // Presence once at boot (static until a save): it only labels placeholders.
   void opts.loadKeys().then(

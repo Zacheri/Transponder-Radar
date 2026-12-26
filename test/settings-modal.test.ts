@@ -1689,7 +1689,7 @@ describe("settings API keys", () => {
 
   it("renders one masked row per managed key with a signup link", () => {
     const { root } = setup();
-    expect(API_KEY_ROWS.length).toBe(4);
+    expect(API_KEY_ROWS.length).toBe(6);
     for (const row of API_KEY_ROWS) {
       const input = keyInput(root, row.name);
       expect(input.type).toBe("password");

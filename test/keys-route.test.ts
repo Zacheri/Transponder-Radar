@@ -162,6 +162,28 @@ describe("PUT /settings/keys", () => {
     expect((presence.json() as Record<string, boolean>).ADSBLOL_API_KEY).toBe(false);
   });
 
+  it("saves the OpenSky client pair (both lines, no value echo)", async () => {
+    const server = await makeApp();
+    for (const [name, value] of [
+      ["OPENSKY_CLIENT_ID", "radar-client"],
+      ["OPENSKY_CLIENT_SECRET", "os-secret-7a1b"],
+    ] as const) {
+      const res = await server.app.inject({
+        method: "PUT",
+        url: "/settings/keys",
+        payload: { name, value },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.body).not.toContain("os-secret-7a1b");
+    }
+    expect(await readEnv()).toBe("OPENSKY_CLIENT_ID=radar-client\nOPENSKY_CLIENT_SECRET=os-secret-7a1b\n");
+    const presence = await server.app.inject({ url: "/settings/keys" });
+    const body = presence.json() as Record<string, boolean>;
+    expect(body.OPENSKY_CLIENT_ID).toBe(true);
+    expect(body.OPENSKY_CLIENT_SECRET).toBe(true);
+    expect(presence.body).not.toContain("os-secret-7a1b");
+  });
+
   it("collapses duplicate name lines to the single written one", async () => {
     await writeFile(envPath(), "AISCAST_API_KEY=a\nX=1\nAISCAST_API_KEY=b\n", "utf8");
     const server = await makeApp();
@@ -176,7 +198,7 @@ describe("PUT /settings/keys", () => {
   it("rejects unknown names, non-string values, and newline-forged values; nothing is written", async () => {
     const server = await makeApp();
     const bad = [
-      { name: "OPENSKY_CLIENT_SECRET", value: "x" }, // configured via .env directly, not here
+      { name: "OPENSKY_BASIC_AUTH", value: "x" }, // retired auth spelling, not a managed name
       { name: "PATH", value: "x" },
       { name: "AISSTREAM_API_KEY", value: 123 },
       { name: "AISSTREAM_API_KEY" },

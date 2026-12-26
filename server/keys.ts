@@ -6,6 +6,8 @@ import type { FastifyInstance } from "fastify";
 // only thing that ever leaves this module — a value never rides a response
 // or a log line, not even as a length.
 export const MANAGED_KEY_NAMES = [
+  "OPENSKY_CLIENT_ID",
+  "OPENSKY_CLIENT_SECRET",
   "AISSTREAM_API_KEY",
   "AISCAST_API_KEY",
   "CARTO_API_KEY",

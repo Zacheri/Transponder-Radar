@@ -44,16 +44,19 @@ in the repo root and gitignored. Values: `AISSTREAM_API_KEY`,
 (`VITE_CARTO_API_KEY` is the retired browser-side spelling — still accepted as a
 fallback since wave 13, when the key moved fully server-side),
 `ADSBLOL_API_KEY` (optional; the adsb.lol fill runs only with this free key).
-Since 2026-12-09 four of them (`AISSTREAM_API_KEY`, `AISCAST_API_KEY`,
-`CARTO_API_KEY`, `ADSBLOL_API_KEY`) are editable from the Settings Data tab:
+Since 2026-12-09 six of them (`AISSTREAM_API_KEY`, `AISCAST_API_KEY`,
+`CARTO_API_KEY`, `ADSBLOL_API_KEY`, and — since 2026-12-26 —
+`OPENSKY_CLIENT_ID` + `OPENSKY_CLIENT_SECRET`) are editable from the Settings
+Data tab:
 `GET /settings/keys` answers presence booleans ONLY — never values, never
 lengths (`server/keys.ts`) — and `PUT /settings/keys` rewrites `.env` in
 place (unique-tmp + rename, mode 0600, every other line byte-preserved, `""`
 clears, unknown names/non-string values/newline-forged values 400, logs the
 name only) answering `{saved:true, restartRequired:true}` — dotenv's loaded
 config is never rewritten, so the row's note honestly reads "restart
-npm run dev to take effect". The OpenSky pair stays with .env/
-credentials.json (the Data tab only hints at that).
+npm run dev to take effect". `credentials.json` is never read by code (only
+documented): the OpenSky pair's real source is `OPENSKY_CLIENT_ID`/
+`OPENSKY_CLIENT_SECRET` in `.env`, which the Data tab now writes too.
 `.env.example` holds empty secrets plus non-secret defaults (`PORT`,
 `OPENSKY_POLL_MS`, `BATCH_MS`, `STALE_MS`, `REMOVE_MS`, `HISTORY_SNAPSHOT_MS`,
 `HISTORY_MAX_BYTES`, `FAA_REFRESH_MS`, `TILE_CACHE_MAX_BYTES` — tile cache cap,
@@ -112,7 +115,9 @@ commit it; delete it to reset all cached data.
 ### Carto basemaps (`src/map/basemap.ts`)
 
 - Raster tiles on `basemaps.cartocdn.com` require a free API key
-  (https://carto.com/basemaps/apikey) passed as **`?key=`** — `?apiKey=` is
+  (https://carto.com/basemaps/apikey — an e-mail address, no account; key in
+  your inbox in a minute; free non-commercial tier is 5M tile requests per
+  calendar month across all your keys) passed as **`?key=`** — `?apiKey=` is
   silently ignored. Since wave 13 the browser never talks to Carto: the server
   proxies tiles through `GET /tiles/{z}/{x}/{y}.png` with an atime-LRU disk
   cache (`data/tiles/`, `TILE_CACHE_MAX_BYTES` cap) —
@@ -709,6 +714,12 @@ rides the store sweep interval (reap 3×stale, fallback republish).
 
 ### aisstream.io (`server/ais.ts`)
 
+- **Closing 2026-12-31 (site-verified 2026-12-26)**: aisstream.io no longer
+  accepts new accounts or issues keys, and every existing key stops working
+  on 31 Dec 2026 — the primary AIS feed needs a successor migration wave
+  (aiscast/Open Waters is aisstream-compatible and already wired as the fill
+  client). Historic acquisition was a free key at aisstream.io/account
+  (GitHub sign-in, shown once).
 - Auth is an **in-band JSON subscription** sent after WS `open` (NOT headers):
   `{APIKey, BoundingBoxes: [[[-90,-180],[90,180]]], FilterMessageTypes:
   ["PositionReport","ShipStaticData"]}`. The first subscription must arrive
