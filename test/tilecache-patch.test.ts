@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +8,8 @@ import {
   defaultSources,
   type TileCache,
 } from "../server/tilecache.js";
+import { bindPatchCodecs, type PatchCodecs } from "../server/patch-codecs.js";
+import type { Granule, GranuleIndex } from "../server/gibs-granules.js";
 
 // Wave 24 patchwork routers (spec 2026-12-13): patch-latest walks the
 // verified GIBS days, patch-best routes feeds by resolution per tile.
@@ -358,5 +361,166 @@ describe("sidecar read pairing law (`tb`)", () => {
     expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
     await writeFile(SC(dir), JSON.stringify({ v: 1, tile: [4, 15, 7], tb: "4096" }));
     expect(await cache.sidecar("patch-latest", "4", "15", "7")).toMatchObject({ status: 404 });
+  });
+});
+
+// ── Young-day usable law: per tile, never per day (2026-12-25) ──────────────
+// The Christmas report — "newest verified is stale to 12/23 despite overlapping
+// modis and noaa present for 12/24": ONE placeholder-sized early slice refused
+// during a warm burst put (gibs-aqua, 12-24) in refLog, gibsLadder marked the
+// whole pair usable:false, and planTile day-banned 12-24 — every Central
+// America tile where the 12-24 composites were REAL fell to the stale
+// fallback (12-23) while the CMR index listed 30 aqua + 28 noaa20 granules
+// inside the rolling window. A refusal proves ONE coordinate, not a day. The
+// law now acts per fetch: the ladder keeps refused pairs plan-usable,
+// fetchCandidate nulls the placeholder bytes AT the tile, and stitchOnce bans
+// + re-plans (the R2 coordinate-local path). The mirror-walk ORDER stays
+// refused-last (refLog still ranks).
+
+describe("young-day usable law — a refused slice never day-locks the patch views", () => {
+  const XMAS = Date.UTC(2026, 11, 25, 19); // window floor 2026-12-24T19:00Z
+  const AQUA24 = body(11, 5000); // real 12-24 composite (undecodable stub bytes)
+  const STALE23 = body(22, 4000); // the confirmed 12-23 stale fallback body
+  const PLACEHOLDER_SMALL = new Uint8Array(1665).fill(0x40);
+  // Pixel-dark body > PLACEHOLDER_MAX_BYTES: the noise-recompressed black the
+  // size law used to pass (calibrated in test/tilecache.test.ts — q75).
+  const bind = (): PatchCodecs => bindPatchCodecs(readFileSync(new URL("../server/patch_codecs.wasm", import.meta.url)))!;
+  const asOk = <T extends { status: number }>(r: T): Extract<T, { status: 200 }> => {
+    if (r.status !== 200) throw new Error(`expected a 200, got ${r.status}`);
+    return r as Extract<T, { status: 200 }>;
+  };
+  const darkJpg = (): Uint8Array => {
+    const rgba = new Uint8Array(256 * 256 * 4);
+    let s = 4242;
+    const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let p = 0; p < 256 * 256; p++) {
+      rgba[p * 4] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 1] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 2] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 3] = 255;
+    }
+    return bind().encodeRgba({ w: 256, h: 256, rgba }, 75)!;
+  };
+
+  // A swath box covering every planning block of the z3/2/3 tile (its blocks
+  // span lon −90…−45, lat +41…0) at 12-24T20:00Z — inside the rolling
+  // window, uniform plan → mirror, no codec runs. (A global box would trip
+  // unwrapLonSpan's straddler rule and degenerate to nothing.)
+  const GRAN: Granule = {
+    id: "A24-swath",
+    startMs: Date.UTC(2026, 11, 24, 20),
+    stopMs: Date.UTC(2026, 11, 24, 21),
+    polygon: [-92, -10, -42, -10, -42, 45, -92, 45, -92, -10],
+  };
+  const fakeIndex = (map: Record<string, Granule[]>): GranuleIndex => ({
+    day: async (sensor, date) => map[`${sensor}/${date}`] ?? [],
+    invalidate: () => {},
+    stats: () => ({ days: 0, lastError: null }),
+  });
+
+  async function ladderCache(
+    dir: string,
+    answer: (url: string) => { ok: boolean; status?: number; body?: Uint8Array },
+    opts: { index?: Record<string, Granule[]>; codecs?: boolean } = {},
+  ) {
+    const stub = stubFetch(answer);
+    const cache = createTileCache({
+      dir,
+      sources: defaultSources("k"),
+      fetchImpl: stub.fetchImpl,
+      now: () => XMAS,
+      ...(opts.codecs ? { codecs: () => bind() } : {}),
+    });
+    await mkdir(join(dir, "gibs-aqua", "2026-12-23"), { recursive: true });
+    await writeFile(join(dir, "gibs-aqua", "2026-12-23", ".confirmed"), Buffer.alloc(0));
+    await cache.init();
+    cache.setStitchDeps({ granules: fakeIndex(opts.index ?? {}), codecs: () => null });
+    return { cache, stub };
+  }
+
+  it("a placeholder refusal at ONE coord of a young day does not stop a patch tile where that day is real", async () => {
+    const dir = await tmpDir();
+    const { cache } = await ladderCache(
+      dir,
+      (u) =>
+        u.includes("2026-12-24") && u.includes("/1/0/0.")
+          ? { ok: true, body: PLACEHOLDER_SMALL } // the warm-burst poison slice
+          : u.includes("MODIS_Aqua") && u.includes("2026-12-24")
+            ? { ok: true, body: AQUA24 }
+            : u.includes("MODIS_Aqua") && u.includes("2026-12-23")
+              ? { ok: true, body: STALE23 }
+              : { ok: false, status: 404 },
+      { index: { "gibs-aqua/2026-12-24": [GRAN] } },
+    );
+    // The slice that poisons refLog for the whole pair (refuse-not-store).
+    const poison = await cache.tile("gibs-aqua", "2026-12-24", "1", "0", "0", "jpg");
+    expect(asOk(poison).noStore).toBe(true);
+    // The user's tile, where 12-24 IS real: it must paint 12-24, not stale 12-23.
+    const r = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(r.status).toBe(200);
+    expect(Buffer.from(asOk(r).body).equals(Buffer.from(AQUA24))).toBe(true);
+    expect(cache.status().patch.staleDate).toBeNull(); // a FRESH answer, not the fallback
+  });
+
+  it("the same day refused AT the requested coord still paints the stale fallback (coordinate-local law intact)", async () => {
+    const dir = await tmpDir();
+    const { cache } = await ladderCache(
+      dir,
+      (u) =>
+        u.includes("2026-12-24")
+          ? { ok: true, body: PLACEHOLDER_SMALL } // 12-24 unpaintable AT the tile
+          : u.includes("MODIS_Aqua") && u.includes("2026-12-23")
+            ? { ok: true, body: STALE23 }
+            : { ok: false, status: 404 },
+      { index: { "gibs-aqua/2026-12-24": [GRAN] } },
+    );
+    const r = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(r.status).toBe(200);
+    expect(Buffer.from(asOk(r).body).equals(Buffer.from(STALE23))).toBe(true);
+    expect(cache.status().patch.staleDate).toBe("2026-12-23"); // honest stale
+  });
+
+  it("a PIXEL-dark ( > 2048 B) young-day candidate is refused into the same ban/re-plan path", async () => {
+    const dir = await tmpDir();
+    const { cache } = await ladderCache(
+      dir,
+      (u) =>
+        u.includes("2026-12-24")
+          ? { ok: true, body: darkJpg() } // noise-recompressed black: size passes, pixels condemn
+          : u.includes("MODIS_Aqua") && u.includes("2026-12-23")
+            ? { ok: true, body: STALE23 }
+            : { ok: false, status: 404 },
+      { index: { "gibs-aqua/2026-12-24": [GRAN] }, codecs: true },
+    );
+    const r = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(r.status).toBe(200);
+    expect(Buffer.from(asOk(r).body).equals(Buffer.from(STALE23))).toBe(true);
+    expect(cache.status().patch.staleDate).toBe("2026-12-23");
+    expect(cache.status().placeholdersRefused).toBeGreaterThan(0); // counted, stored nowhere
+  });
+
+  it("every young candidate dead at the coord STILL reaches the confirmed stale day (route-level black-column)", async () => {
+    // The z8 black-column class end-to-end: all three products for both
+    // window days 404 at this tile (6 fetches = the wave-24 cap), the
+    // confirmed 12-23 sits behind them. Pre-fix the cap starved it and the
+    // route answered 502 — a black column while neighbors painted.
+    const dir = await tmpDir();
+    const { cache } = await ladderCache(
+      dir,
+      (u) =>
+        u.includes("2026-12-25") || u.includes("2026-12-24")
+          ? { ok: false, status: 404 }
+          : u.includes("MODIS_Aqua") && u.includes("2026-12-23")
+            ? { ok: true, body: STALE23 }
+            : { ok: false, status: 404 },
+    );
+    const r = await cache.tile("patch-latest", undefined, "3", "2", "3", "jpg");
+    expect(r.status).toBe(200);
+    expect(Buffer.from(asOk(r).body).equals(Buffer.from(STALE23))).toBe(true);
+    expect(cache.status().patch.staleDate).toBe("2026-12-23");
+    // One fetch when the plan names the fallback straight away; the reserve
+    // keeps it reachable at ≤ cap+1 even when the blind walk spends every
+    // slot on dead young rungs (pinned at stitch level, patch-composite).
+    expect(cache.status().routes.attempts).toBeLessThanOrEqual(7);
   });
 });

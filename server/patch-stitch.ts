@@ -227,7 +227,7 @@ function candidates(days: SensorDay[], now: number, windowed: boolean): Candidat
 // Best day-level pick from the stale set: (tier desc, latest day, array
 // order). Granule detail is irrelevant — a stale pick paints the whole
 // (proven) composite for its day.
-function stalePick(days: SensorDay[]): Paint | null {
+export function stalePick(days: SensorDay[]): Paint | null {
   let best: Paint | null = null;
   let bestDay = -Infinity;
   let bestHr = false;

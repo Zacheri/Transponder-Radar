@@ -262,6 +262,26 @@ function immatureDate(dateIso: string, nowMs: number): boolean {
 // So a dated-source response at or under this size is provisional: served,
 // never stored (see the intra-day rule in tile()).
 const PLACEHOLDER_MAX_BYTES = 2048;
+// Pixel darkness (2026-12-25): NASA re-publishes young-day black WITH fresh
+// JPEG noise — live-measured at 2065–2462 B (gibs-aqua 12-23/12-24 stragglers
+// over Central America), ABOVE PLACEHOLDER_MAX_BYTES — so the size law passed
+// it: noise-black bytes got stored (frozen forever under confirmed dates),
+// mirrored under patch keys, and the stitch painted them as the black swath
+// bands inside real granule polygons. A dated body that DECODES
+// placeholder-dark is refused exactly like a small placeholder, regardless of
+// size. The rule MIRRORS the client probe (src/map/basemap.ts
+// DARK_TILE_BLACK_FRAC = 0.9 / DARK_TILE_DISTINCT = 256 — keep in lockstep):
+// ≥ 90 % black pixels (luma < 8) AND ≤ 256 distinct colors. The AND is the
+// night-side survival clause — true-color night reads black but carries JPEG
+// noise, hundreds+ of colors (2026-12-25 disk census: 16k+ real tiles, every
+// dark-but-real one measured 259+ colors). Decode failure or no codecs →
+// real: the size law alone decides, never worse than 2026-12-08. The law only
+// ever makes MORE things provisional, so immatureDate stays a cheap pre-filter.
+const DARK_BLACK_FRAC = 0.9; // mirrored from DARK_TILE_BLACK_FRAC
+const DARK_DISTINCT = 256; // mirrored from DARK_TILE_DISTINCT
+// GIBS composites measured ≤ ~25 kB; nothing near this is a placeholder, so a
+// decode is never burned on an ordinary body.
+const DARK_PROBE_MAX_BYTES = 262_144;
 const COORD_RE = /^\d+$/; // no signs, decimals or traversal
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // Warm queue (wave 27-A): coords per UTC day before pausing to tomorrow
@@ -424,6 +444,11 @@ export interface TileCacheOpts {
   /** Warm coords per UTC day before pausing to tomorrow (default
    * WARM_DAY_CAP; tests shrink it). Memory-only, adsb-fill budget idiom. */
   warmDayCap?: number;
+  /** The stitch codecs (server/patch-codecs.ts), bound lazily ONCE —
+   * server/index.ts shares one binding between here (the pixel-darkness law
+   * of 2026-12-25) and setStitchDeps. Absent = the 2026-12-08 size-only law,
+   * byte-identical. */
+  codecs?: () => PatchCodecs | null;
 }
 
 // Strict integer check; digits-only strings cannot be negative, fractional or
@@ -612,12 +637,55 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
     }
   }
 
+  // Pixel verdict for a dated body: decodes (via the stitch codecs) and
+  // answers whether the image is placeholder-dark — ≥ 90 % black pixels AND
+  // ≤ 256 distinct colors, the client probe's rule mirrored (see the
+  // DARK_* constants). ANY failure path (no codecs bound, bind null, decode
+  // null/throw, oversized body) answers false: the size law alone decides,
+  // which is exactly pre-2026-12-25 behavior — never worse.
+  async function darkFromBytes(bytes: Uint8Array): Promise<boolean> {
+    const bind = opts.codecs;
+    if (!bind || bytes.length > DARK_PROBE_MAX_BYTES) return false;
+    try {
+      const codecs = bind();
+      if (!codecs) return false;
+      const img = codecs.decode(bytes);
+      if (!img) return false;
+      const d = img.rgba;
+      const px = d.length >> 2;
+      if (px === 0) return false;
+      let black = 0;
+      const colors = new Set<number>();
+      for (let i = 0; i < d.length; i += 4) {
+        if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 8) black++;
+        // Cap one PAST the limit — "≥ 257 colors" must stay distinguishable
+        // from "truly few" (the client probe's idiom, verbatim).
+        if (colors.size <= DARK_DISTINCT + 1) colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+      }
+      return black / px >= DARK_BLACK_FRAC && colors.size <= DARK_DISTINCT;
+    } catch {
+      return false;
+    }
+  }
+
+  // A dated body that must never be frozen into the cache: placeholder-sized
+  // (the 2026-12-08 law, zero cost) or pixel-dark despite its size (the
+  // noise-recompressed black of 2026-12-25 — only decidable with codecs).
+  async function bodyIsProvisional(body: Uint8Array): Promise<boolean> {
+    return body.length <= PLACEHOLDER_MAX_BYTES || darkFromBytes(body);
+  }
+
   // Placeholder residue from before the never-cache rule (2026-12-08):
   // inside dated dirs, a small tile is NASA's black placeholder (1665 B
   // measured) — deleted so it can be re-fetched, never served black forever.
   // The walk is z/x-only, so CONFIRMED_FILE (one level up) is untouchable,
   // and confirmed dirs are purged like any other (the pass-through rule
   // means a purged tile is only ever re-fetched, never re-cached black).
+  // Since 2026-12-25 the pass covers noise-recompressed blacks ABOVE the size
+  // cap too (darkFromBytes) — but only while the date is still young enough
+  // to re-publish (an aged date's dark tile is night-side or ocean, not a
+  // frozen slice, and re-fetching a whole aged day to find out would flood
+  // NASA).
   async function purgePlaceholders(segs: string[], ext: TileSource["ext"]): Promise<void> {
     let zdirs;
     try {
@@ -650,9 +718,14 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
           const p = join(opts.dir, ...segs, zd.name, xd.name, yf);
           try {
             const st = await stat(p);
-            if (st.size <= PLACEHOLDER_MAX_BYTES) {
-              await unlink(p);
-              purged++;
+            // Size always qualifies (the 2026-12-08 law); pixels only while
+            // the date is young (see the header above).
+            if (st.size <= PLACEHOLDER_MAX_BYTES || immatureDate(segs[segs.length - 1] as string, now())) {
+              const bytes = await readFile(p);
+              if (bytes.length <= PLACEHOLDER_MAX_BYTES || (await darkFromBytes(bytes))) {
+                await unlink(p);
+                purged++;
+              }
             }
           } catch {
             /* raced eviction — nothing left to purge */
@@ -909,8 +982,11 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
       // valid 200 images; stored under a dated source they sit black until
       // the day ages out, confirmed state included. Serve them pass-through
       // with no-store and store nothing: the placeholder→real transition
-      // self-heals on the next request, whenever the slices land.
-      if (src.cacheDates && body.length <= PLACEHOLDER_MAX_BYTES) {
+      // self-heals on the next request, whenever the slices land. Since
+      // 2026-12-25 a body that DECODES placeholder-dark is provisional too,
+      // regardless of size — NASA re-publishes young black with enough JPEG
+      // noise to clear the size cap (darkFromBytes).
+      if (src.cacheDates && (await bodyIsProvisional(body))) {
         refused++;
         const pair = `${sourceName}/${date}`;
         if (!refLog.has(pair)) {
@@ -1021,9 +1097,14 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
         // beyond the router's 6-cap: the window days (today, yesterday) are
         // unconditional, and older days join ONLY when probe-confirmed —
         // the mirror walk keeps the exact wave-24 d0..d3 shape. Refused
-        // pairs ride the walk (the walk's order is untouched) but arrive
-        // usable:false so the plan can never paint a placeholder day
-        // (planTile's usable law; the ladder carries the proof).
+        // pairs ride the walk (the walk's order is untouched) but the usable
+        // law is PER-TILE since 2026-12-25: refLog (a placeholder refusal
+        // ANYWHERE in the day) used to mark the pair usable:false and day-ban
+        // it from plans — one early slice refused during a warm burst pushed
+        // every Central America patch tile to the stale fallback while the
+        // day's real tiles existed (the Christmas report). Enforcement lives
+        // where the proof lives: fetchCandidate nulls placeholder bytes AT the
+        // tile, and stitchOnce bans + re-plans (the R2 coordinate-local path).
         const out: { sensor: GranuleSensor; date: string; usable: boolean }[] = [];
         for (let d = 0; d < 4; d++) {
           const date = new Date(now() - d * 86_400_000).toISOString().slice(0, 10);
@@ -1031,7 +1112,7 @@ export function createTileCache(opts: TileCacheOpts): TileCache {
             confirmed.has(`${p}/${date}`) ? 0 : refLog.has(`${p}/${date}`) ? 2 : 1;
           for (const p of [...GIBS_PRODUCTS].sort((a, b) => rank(a) - rank(b))) {
             if (d <= 1 || confirmed.has(`${p}/${date}`)) {
-              out.push({ sensor: p as GranuleSensor, date, usable: rank(p) < 2 });
+              out.push({ sensor: p as GranuleSensor, date, usable: true });
             }
           }
         }

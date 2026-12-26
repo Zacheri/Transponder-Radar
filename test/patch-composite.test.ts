@@ -682,6 +682,44 @@ describe("degrade is total: never a throw, never a hole", () => {
     expect(f.stats.misses).toBe(2);
   });
 
+  it("dead young days cannot starve the confirmed fallback behind the fetch cap (the black-column class, 2026-12-25)", async () => {
+    // The Christmas black-column shape: every young rung is dead AT THIS
+    // COORD (re-plan rounds name them one by one, the degrade walk re-walks
+    // the rest), so the wave-24 STITCH_FETCH_CAP is spent before the walk
+    // reaches the confirmed stale day — the tile answered 502 while its
+    // neighbors painted. Exactly one fetch beyond the cap is reserved for
+    // the proven day: an honest stale tile beats a hole. (No stale entry →
+    // 'none' above proves the reserve never conjures a day that does not
+    // exist.)
+    const prev = "2026-12-19";
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: null },
+        { sensor: "gibs-noaa20", date: DAY, granules: null },
+        { sensor: "gibs", date: DAY, granules: null },
+        { sensor: "gibs-aqua", date: prev, granules: null },
+        { sensor: "gibs-noaa20", date: prev, granules: null },
+        { sensor: "gibs", date: prev, granules: null },
+      ],
+      stale: [{ sensor: "gibs-aqua", date: PREV2, granules: null }],
+      composites: {
+        "gibs-aqua:2026-12-20": null,
+        "gibs-noaa20:2026-12-20": null,
+        "gibs:2026-12-20": null,
+        "gibs-aqua:2026-12-19": null,
+        "gibs-noaa20:2026-12-19": null,
+        "gibs:2026-12-19": null,
+        "gibs-aqua:2026-12-18": BLUE, // confirmed, only reachable past the cap
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(win(res).stale).toBe(true);
+    expect(win(res).staleDate).toBe(PREV2);
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(BLUE));
+    expect(f.stats.attempts).toBe(7); // 6 cap + the one reserved fetch
+  });
+
   it("a granules index that THROWS degrades to composite-level (null), not a failure", async () => {
     const deps: StitchDeps = {
       gibsLadder: () => [{ sensor: "gibs-aqua", date: DAY, usable: true }],

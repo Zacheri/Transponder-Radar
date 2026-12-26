@@ -44,6 +44,7 @@ import {
   DAY_MS,
   HR_SENSORS,
   planTile,
+  stalePick,
   tileLonLat,
   type Paint,
   type SensorDay,
@@ -478,15 +479,35 @@ export async function stitchTile(
   // re-walks the same keys after a failed stitch — re-fetching a 502 would
   // double every degrade's WAN cost).
   const dead = new Set<string>();
+  // One fetch beyond STITCH_FETCH_CAP is RESERVED for the plan's stale
+  // fallback (set once the plan exists). The cap is the wave-24 cost law for
+  // the BLIND walk, but the fallback is not a blind rung: it is probe-
+  // CONFIRMED and the one candidate that answers when the young days are all
+  // dead at this coord. With the cap shared, the d0/d1 rungs can spend every
+  // slot before the walk ever reaches it — every such tile then answered 502
+  // where its neighbor painted (the 2026-12-25 black-column class: confirmed
+  // 12-23 never asked behind six dead young fetches). 27-B's own stale law
+  // already grants settled days reach beyond the young-day walk; the cap
+  // must not silently revoke it.
+  let fallbackReserveUsed = false;
+  let fallback: Paint | null = null;
+  // Hoisted for the walk tail: the stale set and this tile's ban list, so a
+  // fallback that died mid-tile can be re-picked (stalePick over the day
+  // list minus the bans) instead of lost with the plan that named it.
+  let staleDays: SensorDay[] = [];
+  const banned = new Set<string>();
   let hitCounted = false;
   const quality = deps.quality ?? DEFAULT_STITCH_QUALITY;
 
-  const fetchInto = async (source: string, date: string | undefined): Promise<Uint8Array | null> => {
+  const fetchInto = async (source: string, date: string | undefined, reserve = false): Promise<Uint8Array | null> => {
     const key = date === undefined ? source : compKey(source, date);
     const prior = held.get(key);
     if (prior !== undefined) return prior;
     if (dead.has(key)) return null;
-    if (fetched >= STITCH_FETCH_CAP) return null;
+    if (fetched >= STITCH_FETCH_CAP) {
+      if (!reserve || fallbackReserveUsed) return null;
+      fallbackReserveUsed = true; // exactly one overshoot, for the proven day
+    }
     deps.stats.attempts++;
     fetched++;
     let body: Uint8Array | null = null;
@@ -515,6 +536,27 @@ export async function stitchTile(
         }
         deps.stats.mirrored++;
         return { kind: "mirror", body };
+      }
+    }
+    // The reserve rung (see fallbackReserveUsed): the plan's confirmed stale
+    // day, reached even when the blind walk's cap is spent. An honest stale
+    // tile beats a 502 hole; without this the cap silently revoked 27-B's
+    // stale reach for exactly the tiles that need it most. A remembered
+    // fallback that died mid-tile re-picks from the (banned-filtered) stale
+    // set — the day list, not the last plan, is the truth.
+    const tail =
+      fallback !== null && !banned.has(compKey(fallback.source, fallback.date))
+        ? fallback
+        : stalePick(staleDays.map((d) => (banned.has(compKey(d.source, d.date)) ? { ...d, usable: false } : d)));
+    if (tail !== null) {
+      const body = await fetchInto(tail.source, tail.date, true);
+      if (body !== null) {
+        if (!hitCounted) {
+          deps.stats.hits++;
+          hitCounted = true;
+        }
+        deps.stats.mirrored++;
+        return { kind: "mirror", body, stale: true, staleDate: tail.date };
       }
     }
     return { kind: "none" };
@@ -583,13 +625,13 @@ export async function stitchTile(
     // window day first. Stale picks are day-level (stalePick ignores
     // granules), so granules: null here is the day-level semantics, not
     // the "index down" case.
-    const staleDays: SensorDay[] = [];
+    const staleDays2: SensorDay[] = [];
     const staleSeen = new Set<string>();
     for (const e of deps.staleLadder()) {
       if (e.date === today || e.date === prev) continue;
       if (staleSeen.has(`${e.sensor}:${e.date}`)) continue;
       staleSeen.add(`${e.sensor}:${e.date}`);
-      staleDays.push({
+      staleDays2.push({
         source: e.sensor,
         date: e.date,
         tier: HR_SENSORS.includes(e.sensor) ? "hr" : "lr",
@@ -597,7 +639,8 @@ export async function stitchTile(
         granules: null,
       });
     }
-    byPlanOrder(staleDays);
+    byPlanOrder(staleDays2);
+    staleDays = staleDays2;
 
     // A composite the plan NAMES but cannot paint AT THIS TILE (placeholder
     // refusal, dead fetch) is the usable law applied at coordinate level —
@@ -613,6 +656,12 @@ export async function stitchTile(
       staleDays: SensorDay[],
     ): Promise<StitchResult | { kind: "replan"; ban: string[] }> => {
       const plan = planTile({ view, now, tile: { z, x, y }, todays, prevDay, stale: staleDays });
+      // Sticky: a plan whose cells are fully covered has no fallback, but a
+      // LATER re-plan round may name one — and the walk tail must still know
+      // the proven day when every young rung is dead (the black-column law).
+      if (plan.fallback !== null) fallback = plan.fallback;
+      const isFb = (p: Paint): boolean =>
+        plan.fallback !== null && p.source === plan.fallback.source && p.date === plan.fallback.date;
 
       // Distinct paints, first-appearance order (== sidecar region order).
       const regions: Paint[] = [];
@@ -636,7 +685,7 @@ export async function stitchTile(
       if (regions.length <= 1) {
         const winner = regions[0];
         if (winner !== undefined) {
-          const body = await fetchInto(winner.source, winner.date);
+          const body = await fetchInto(winner.source, winner.date, isFb(winner));
           if (body !== null) {
             if (!hitCounted) {
               deps.stats.hits++;
@@ -647,6 +696,16 @@ export async function stitchTile(
               ? { kind: "mirror", body, stale: true, staleDate: plan.fallback?.date ?? null }
               : { kind: "mirror", body };
           }
+          // A named winner that cannot paint AT THIS TILE is the same
+          // coordinate-local usable-law violation as a dead multi-region
+          // candidate: ban it and re-plan (R2). Straight-to-walk contradicted
+          // R2's own law and starved the stale fallback — the blind walk's
+          // cap rarely reaches the confirmed day behind six dead young
+          // fetches (the 2026-12-25 black-column class). With no fallback the
+          // re-plan leaves an empty plan and lands on mirrorFrom below: the
+          // exact wave-24 degrade, unchanged (dead keys are never re-fetched,
+          // so the walk answers with the same bytes).
+          return { kind: "replan", ban: [compKey(winner.source, winner.date)] };
         }
         return await mirrorFrom(); // degrade: the exact wave-24 walk
       }
@@ -669,7 +728,8 @@ export async function stitchTile(
       });
       for (const { source, date } of wantedAll) {
         if (held.has(compKey(source, date))) continue;
-        await fetchInto(source, date);
+        const fb = plan.fallback !== null && compKey(source, date) === compKey(plan.fallback.source, plan.fallback.date);
+        await fetchInto(source, date, fb);
       }
       const missing = wantedAll.filter(({ source, date }) => !held.has(compKey(source, date)));
       if (missing.length > 0) {
@@ -724,7 +784,6 @@ export async function stitchTile(
         : { kind: "stitched", body, sidecar };
     };
 
-    const banned = new Set<string>();
     for (let replan = 0; ; replan++) {
       const withBans = (list: SensorDay[]): SensorDay[] =>
         list.map((d) => (banned.has(compKey(d.source, d.date)) ? { ...d, usable: false } : d));

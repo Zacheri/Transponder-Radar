@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
+import { bindPatchCodecs, type PatchCodecs } from "../server/patch-codecs.js";
 import {
   cartoSource,
   cartoLabelsSource,
@@ -2208,5 +2210,138 @@ describe("GET /tiles/patchmap/:source/:z/:x/:y.json — stitch provenance (wave 
     expect(cache.status().files).toBe(1); // only the .jpg is indexed
     const asTile = await cache.tile("patch-best", undefined, "2", "1", "1.patch.json".slice(2, 5), "json");
     expect(asTile.status).toBeGreaterThanOrEqual(400); // no route spelling reaches it
+  });
+});
+
+// ── Pixel darkness law (2026-12-25) ──────────────────────────────────────────
+// NASA re-publishes young-day black WITH fresh JPEG noise: live-measured at
+// 2065–2462 B (gibs-aqua 12-23/12-24 stragglers over Central America), ABOVE
+// PLACEHOLDER_MAX_BYTES — so the 2026-12-08 size law passes it: those bytes
+// get stored (frozen under confirmed dates), mirrored under patch keys, and
+// painted by the stitch as the black swath bands of the Christmas report. A
+// dated body that DECODES placeholder-dark is refused exactly like a small
+// placeholder, regardless of size. The darkness rule mirrors the client probe
+// verbatim (src/map/basemap.ts DARK_TILE_BLACK_FRAC / DARK_TILE_DISTINCT):
+// ≥90 % black pixels (luma < 8) AND ≤256 distinct colors. The AND is the
+// night-side survival clause — true-color night reads black but carries JPEG
+// noise (hundreds+ of colors; the 2026-12-25 disk census measured 16k+ real
+// tiles: every dark-but-real one carried 259+ colors). Decode failure or no
+// codecs bound → size-only law, byte-identical to pre-fix behavior (never
+// worse than 2026-12-08).
+describe("pixel darkness law — placeholder-DARK dated bodies are refused regardless of size", () => {
+  const CODEC_WASM = new URL("../server/patch_codecs.wasm", import.meta.url);
+  const bind = (): PatchCodecs => bindPatchCodecs(readFileSync(CODEC_WASM))!;
+  const asOk = <T extends { status: number }>(r: T): Extract<T, { status: 200 }> => {
+    if (r.status !== 200) throw new Error(`expected a 200, got ${r.status}`);
+    return r as Extract<T, { status: 200 }>;
+  };
+  // Deterministic dither-black JPEGs from ONE generator at two compression
+  // points (calibrated live): q75 → ~2.9 kB, ~100 % black, ~39 colors =
+  // NASA's noise-recompressed black placeholder; q95 → ~17 kB, ~100 % black,
+  // 259 colors = a REAL night side. The meta test below re-asserts both
+  // classifications so a codec change can never silently drift a fixture.
+  const grainJpg = (q: number): Uint8Array => {
+    const rgba = new Uint8Array(256 * 256 * 4);
+    let s = 4242;
+    const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let p = 0; p < 256 * 256; p++) {
+      rgba[p * 4] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 1] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 2] = Math.floor(rnd() * 9);
+      rgba[p * 4 + 3] = 255;
+    }
+    return bind().encodeRgba({ w: 256, h: 256, rgba }, q)!;
+  };
+  const darkOf = (jpg: Uint8Array): { blackFrac: number; distinct: number } => {
+    const img = bind().decode(jpg)!;
+    let black = 0;
+    const colors = new Set<number>();
+    const d = img.rgba;
+    for (let i = 0; i < d.length; i += 4) {
+      if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 8) black++;
+      if (colors.size <= 258) colors.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    }
+    return { blackFrac: black / (d.length / 4), distinct: colors.size };
+  };
+
+  const TODAY = "2026-12-08";
+  const DAY_START = Date.UTC(2026, 11, 8, 12);
+
+  function pixelCache(dir: string, body: Uint8Array, withCodecs = true) {
+    const { fetchImpl, urls } = upstream(() => ({
+      ok: true,
+      contentType: "image/jpeg",
+      body,
+    }));
+    const opts: TileCacheOpts = {
+      sources: defaultSources("test-key"),
+      dir,
+      fetchImpl,
+      now: () => DAY_START,
+    };
+    if (withCodecs) opts.codecs = () => bind();
+    return { cache: createTileCache(opts), urls };
+  }
+
+  it("the fixtures straddle the law exactly (DARK > 2048 B placeholder-dark; NIGHT > 2048 B, ≥ 90 % black, > 256 colors)", () => {
+    const dark = grainJpg(75);
+    const night = grainJpg(95);
+    expect(dark.length).toBeGreaterThan(2048);
+    expect(night.length).toBeGreaterThan(2048);
+    const dm = darkOf(dark);
+    expect(dm.blackFrac).toBeGreaterThanOrEqual(0.9);
+    expect(dm.distinct).toBeLessThanOrEqual(256);
+    const nm = darkOf(night);
+    expect(nm.blackFrac).toBeGreaterThanOrEqual(0.9); // ≥ 90 % black yet REAL
+    expect(nm.distinct).toBeGreaterThan(256);
+  });
+
+  it("a > 2048 B placeholder-dark dated body is refused like a small placeholder — served, stored nowhere, counted", async () => {
+    const dir = await tmpDir();
+    const { cache, urls } = pixelCache(dir, grainJpg(75));
+    await cache.init();
+    const a = await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(a.status).toBe(200);
+    expect(asOk(a).noStore).toBe(true); // pass-through only
+    expect(await existsFile(join(dir, "gibs-aqua", TODAY, "1", "0", "0.jpg"))).toBe(false);
+    expect(cache.status()).toMatchObject({ files: 0, placeholdersRefused: 1 });
+    const b = await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(asOk(b).noStore).toBe(true);
+    expect(urls).toHaveLength(2); // never stored → re-asked, self-heals when slices land
+    expect(cache.status().placeholdersRefused).toBe(2);
+  });
+
+  it("a real night side survives: ≥ 90 % black but > 256 distinct colors stores normally", async () => {
+    const dir = await tmpDir();
+    const { cache, urls } = pixelCache(dir, grainJpg(95));
+    await cache.init();
+    const a = await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(a.status).toBe(200);
+    expect(asOk(a).noStore).toBeUndefined();
+    expect(await existsFile(join(dir, "gibs-aqua", TODAY, "1", "0", "0.jpg"))).toBe(true);
+    expect(cache.status()).toMatchObject({ files: 1, placeholdersRefused: 0 });
+    await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(urls).toHaveLength(1); // served from disk
+  });
+
+  it("undecodable bytes above the size cap store as usual — decode failure is real, never worse", async () => {
+    const dir = await tmpDir();
+    const { cache } = pixelCache(dir, png(9, 5000)); // pseudo-random, not a JPEG
+    await cache.init();
+    const r = await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(r.status).toBe(200);
+    expect(asOk(r).noStore).toBeUndefined();
+    expect(cache.status()).toMatchObject({ files: 1, placeholdersRefused: 0 });
+  });
+
+  it("with no codecs bound the law degrades to size-only — a DARK body above the cap stores (2026-12-08 behavior)", async () => {
+    const dir = await tmpDir();
+    const { cache } = pixelCache(dir, grainJpg(75), false);
+    await cache.init();
+    const r = await cache.tile("gibs-aqua", TODAY, "1", "0", "0", "jpg");
+    expect(r.status).toBe(200);
+    expect(asOk(r).noStore).toBeUndefined();
+    expect(await existsFile(join(dir, "gibs-aqua", TODAY, "1", "0", "0.jpg"))).toBe(true);
+    expect(cache.status()).toMatchObject({ files: 1, placeholdersRefused: 0 });
   });
 });

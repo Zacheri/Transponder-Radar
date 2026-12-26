@@ -289,6 +289,13 @@ export async function buildApp(deps: ServerDeps = {}) {
   // Flight-context services live beside settings.json so tests that pass a
   // tmp settingsFile never touch the live data/ dir.
   const dataBase = dirname(settingsFile);
+  // The stitch codecs bind LAZILY ONCE — the first stitch or the first
+  // pixel-darkness probe pays the artifact read (no network), every later
+  // call reads the cached binding, and a null (no artifact / rejected module)
+  // is cached too: stitch then mirrors whole tiles (the pre-wave-27 route)
+  // and tile() falls back to the size-only placeholder law.
+  let codecs: PatchCodecs | null | undefined;
+  const codecsOnce = (): PatchCodecs | null => (codecs === undefined ? (codecs = loadPatchCodecs()) : codecs);
   // Offline basemap tiles (wave 13 §B, wave 14 §A/§B): the browser fetches
   // /tiles/*, upstream (keyed Carto + keyless GIBS/cloudless) is fetched once
   // and cached under dataBase/tiles. Keys stay server-side.
@@ -301,6 +308,7 @@ export async function buildApp(deps: ServerDeps = {}) {
           maxBytes: config.TILE_CACHE_MAX_BYTES,
           log,
           traffic,
+          codecs: codecsOnce,
         })
       : deps.tileCache;
   void tiles?.init().catch((e) => log(`tiles: init failed — ${e instanceof Error ? e.message : String(e)}`));
@@ -318,17 +326,10 @@ export async function buildApp(deps: ServerDeps = {}) {
         })
       : deps.granules;
   const airports = createAirports({ dir: join(dataBase, "airports"), fetchImpl, log, traffic });
-  // Wave 27-B: granule-mask stitching for the patchwork routers. The wasm
-  // codecs bind LAZILY ONCE — the first stitch pays the artifact read (no
-  // network), every later call reads the cached binding, and a null (no
-  // artifact / rejected module) is cached too: stitch then mirrors whole
-  // tiles, which is exactly the pre-wave-27 route.
+  // Wave 27-B: granule-mask stitching for the patchwork routers. Codecs come
+  // from the single lazy binding above (shared with the pixel-darkness law).
   if (tiles && granules) {
-    let codecs: PatchCodecs | null | undefined;
-    tiles.setStitchDeps({
-      granules,
-      codecs: () => (codecs === undefined ? (codecs = loadPatchCodecs()) : codecs),
-    });
+    tiles.setStitchDeps({ granules, codecs: codecsOnce });
   }
   void airports.init().catch((e) => log(`airports: init failed — code-only airport refs (${e instanceof Error ? e.message : String(e)})`));
   const routes = createRoutes({
