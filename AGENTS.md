@@ -308,7 +308,33 @@ commit it; delete it to reset all cached data.
    composites inside the patch views (2026-12-24) — including the UNIFORM
    winner's dead fetch (straight-to-walk contradicted R2's own law and
    starved the fallback, 2026-12-25); only an exhausted re-plan degrades to
-   the wave-24 ladder walk. **Provenance sidecar +
+   the wave-24 ladder walk. **Per-cell publication truth (2026-12-26, the
+   wedges)**: granule metadata certifies COVERAGE, not published BYTES —
+   live-measured 07:00Z: the 12-26 window granules' composite pixels inside
+   their own polygons read flat black (TODAY fills through the day; morning
+   granules acquired in darkness; even 12-25 was still mid-fill), and the
+   whole-tile pixel law cannot see it (a half-published tile is < 90 % black
+   BY DEFINITION — z2–z4 stitched bodies served at b=0.19–0.74 and the
+   wedges shipped). So `rasterize` measures WHAT IT IS ABOUT TO PAINT per
+   strip region (mark of block-copies ∪ polygon fill; the same 0.9/256 dark
+   rule as tilecache's DARK_* and the client's DARK_TILE_* —
+   `CELL_DARK_BLACK_FRAC`/`CELL_DARK_DISTINCT`, lockstep; below
+   `CELL_MIN_PX` = 24 painted px a region is too small to convict) and
+   answers a `CellVerdict` per region; `stitchTile` adjusts a conviction:
+   the vetoed region does NOT paint, its planning cells fall through to the
+   base (the plan's fallback, else the proven stale day fetched on the
+   reserve) and the tile ships STALE — provisional no-store, so it
+   self-heals when NASA publishes the bytes; the sidecar's cells[] lists
+   only what PAINTED and the vetoed blocks hole-map to the base region
+   (provenance stays honest). No base anywhere = the day is BANNED and the
+   plan re-runs on the existing R2 rounds (no new round budget); a
+   UNIFORM-plan mirror still ships NASA's raw bytes untouched (byte-identity
+   is the mirror's contract; the raw view's own placeholder law owns that
+   shape). Night-side strips survive by the 259-color clause at cell scale
+   — a dark-but-real region (b≈0.75) must and does paint. The law is
+   PAINTED-pixel truth, not publication truth: bytes published inside the
+   polygon but lagging the granule boundary at sub-polygon scale still
+   paint (carry-over). **Provenance sidecar +
    pairing law**: a stitch stores `<y>.patch.json` beside the tile and
    `GET /tiles/patchmap/:source/:z/:x/<y>.json` (source = the view name;
    read-only, never fetches,
