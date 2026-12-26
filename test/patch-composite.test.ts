@@ -19,6 +19,7 @@ import { bindPatchCodecs, type PatchCodecs } from "../server/patch-codecs";
 import {
   buildSidecar,
   rasterize,
+  type CellVerdict,
   stitchTile,
   stripToTileLocal,
   type StitchDeps,
@@ -312,6 +313,35 @@ const solid = (r: number, gg: number, b: number): Uint8Array => {
 const RED = solid(220, 30, 30);
 const BLUE = solid(30, 30, 220);
 const GREEN = solid(30, 200, 60);
+
+// Right half pure black, left half noisy red — the half-published composite
+// shape (real bytes one side of the swath boundary, flat black the other).
+const toneRgba = (px: (x: number, y: number) => [number, number, number]): Uint8Array => {
+  const rgba = new Uint8Array(256 * 256 * 4);
+  for (let y = 0; y < 256; y++)
+    for (let x = 0; x < 256; x++) {
+      const [r, g, b] = px(x, y);
+      const v = r + g + b === 0 ? 0 : ((x * 31 + y * 17) % 5) * 4;
+      const i = (y * 256 + x) * 4;
+      rgba[i] = Math.min(255, r + v);
+      rgba[i + 1] = Math.min(255, g + v);
+      rgba[i + 2] = Math.min(255, b + v);
+      rgba[i + 3] = 255;
+    }
+  const jpg = codecs().encodeRgba({ w: 256, h: 256, rgba }, 92)!;
+  const out = new Uint8Array(Math.max(jpg.length, 4096));
+  out.set(jpg);
+  for (let i = jpg.length; i < out.length; i++) out[i] = (i * 37 + 11) & 0xff;
+  return out;
+};
+const HALF_BLACK = toneRgba((x) => (x < 128 ? [200, 40, 40] : [0, 0, 0]));
+// Right half: 1 of every 4 rows teal, the rest pure black (black fraction
+// ≈ 0.75 < 0.9) — dark-but-REAL (a twilight side, not placeholder-dark) →
+// the per-cell law must still paint it.
+const NIGHT_EAST = toneRgba((x, y) => {
+  if (x < 128) return [180, 45, 45];
+  return y % 4 === 0 ? [40, 200, 140] : [0, 0, 0];
+});
 
 const pxAt = (img: Uint8Array, px: number, py: number): [number, number, number] => {
   const d = codecs().decode(img)!;
@@ -1227,5 +1257,169 @@ describe("rasterize", () => {
       quality: 80,
     });
     expect(out).toBeNull();
+  });
+});
+
+// ──────────────── per-cell publication truth (the 2026-12-26 wedges) ────────────────
+// Granule metadata certifies COVERAGE, not published BYTES: a young
+// composite's pixels inside a certified granule polygon can still be flat
+// black (TODAY's composite fills through the day; morning granules acquired
+// in darkness; yesterday's composite is still mid-fill at 07:00Z). The
+// whole-tile pixel law (tilecache DARK_*) cannot see it — a half-published
+// tile is under the 0.9/256 knife edge by definition. The stitch measures
+// what it is ABOUT to paint, per cell, with the same rule; a placeholder-dark
+// painted region does not paint — its cells fall through to the base, and
+// the tile is stale until NASA publishes the bytes.
+
+describe("per-cell publication truth (the 2026-12-26 wedges)", () => {
+  it("a strip painting flat black falls through to the stale base; the rest of the tile keeps its fresher cells", async () => {
+    // AQUA owns the whole tile through two granules whose composite is only
+    // HALF published (east half flat black). The plan names the east cells
+    // for the black strip; the law must veto that region and underlay the
+    // confirmed stale day instead of shipping the wedge.
+    const f = makeStitch({
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [WEST_STRIP, EAST_STRIP] }],
+      stale: [{ sensor: "gibs-noaa20", date: PREV2, granules: null }],
+      composites: {
+        "gibs-aqua:2026-12-20": HALF_BLACK,
+        "gibs-noaa20:2026-12-18": BLUE,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("stitched");
+    expect(win(res).stale).toBe(true);
+    expect(win(res).staleDate).toBe(PREV2);
+    const back = codecs().decode(win(res).body)!;
+    // Base-fill guarantee + honesty per pixel-block: every cell center is
+    // either the published west half (red) or the stale base (blue) — never
+    // a black hole, never a vetoed strip pixel.
+    for (let r = 0; r < 16; r++) {
+      for (let c = 0; c < 16; c++) {
+        const i = ((r * 16 + 8) * 256 + (c * 16 + 8)) * 4;
+        const p: [number, number, number] = [back.rgba[i], back.rgba[i + 1], back.rgba[i + 2]];
+        const luma = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+        expect(luma < 8, `cell ${r},${c} ships placeholder-black`).toBe(false);
+        if (c < 8) expect(isRed(p), `west cell ${r},${c}`).toBe(true);
+        else expect(isBlue(p), `east cell ${r},${c}`).toBe(true);
+      }
+    }
+    // Sidecar honesty: cells[] lists only what painted; the vetoed strip is
+    // not a region, and its planning blocks map to the fallback region.
+    const sc = JSON.parse(win(res).sidecar!);
+    expect(sc.stale).toBe(true);
+    expect(sc.cells.some((x: { granuleId?: string }) => x.granuleId === "E")).toBe(false);
+    const fbIdx = sc.cells.findIndex((x: { date: string; granuleId?: string }) => x.date === PREV2 && x.granuleId === undefined);
+    expect(fbIdx).toBeGreaterThanOrEqual(0);
+    for (let r = 0; r < 16; r++) {
+      for (let c = 8; c < 16; c++) expect(sc.cellOf[r * 16 + c], `east cellOf ${r},${c}`).toBe(fbIdx);
+    }
+  });
+
+  it("a dark-but-real night-side strip still paints (259-color clause at cell scale)", async () => {
+    // NIGHT_EAST's east half is ~0.75 black — under the 0.9 knife edge, so
+    // the region is REAL (a twilight side) and must paint normally: no
+    // stale flip, no base fetch, the night pixels survive in the body.
+    const f = makeStitch({
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [WEST_STRIP, EAST_STRIP] }],
+      stale: [{ sensor: "gibs-noaa20", date: PREV2, granules: null }],
+      composites: {
+        "gibs-aqua:2026-12-20": NIGHT_EAST,
+        "gibs-noaa20:2026-12-18": BLUE,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("stitched");
+    expect(win(res).stale).toBeUndefined();
+    expect(f.calls.some((c) => c.date === PREV2)).toBe(false); // no base fetch
+    const lit = pxAt(win(res).body, 200, 128); // y=128: the teal lit row
+    expect(lit[1]).toBeGreaterThan(150); // only NIGHT_EAST carries a green channel
+    expect(lit[0]).toBeLessThan(100);
+    const d = pxAt(win(res).body, 200, 129);
+    expect(0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]).toBeLessThan(8); // dark row painted THROUGH
+    expect(isBlue(d)).toBe(false);
+  });
+
+  it("veto with no base re-plans past the unpublishable day (no stale flag, no black)", async () => {
+    // No stale day exists at all: the vetoed day is banned for the tile and
+    // the re-plan lands every cell on the older-but-published cover — a
+    // fresh (non-stale) mirror, never a black wedge, never a stale lie.
+    const coverAll = g("ALL", NOW - 20 * HOUR, box(150, 179.9, -30, 40));
+    const f = makeStitch({
+      ladder: [
+        { sensor: "gibs-aqua", date: DAY, granules: [EAST_STRIP] },
+        { sensor: "gibs-noaa20", date: DAY, granules: [coverAll] },
+      ],
+      composites: {
+        "gibs-aqua:2026-12-20": HALF_BLACK,
+        "gibs-noaa20:2026-12-20": GREEN,
+      },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror"); // uniform after the ban
+    expect(win(res).stale).toBeUndefined();
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(GREEN));
+    expect(isGreen(pxAt(win(res).body, 200, 128))).toBe(true); // east is real cover now
+    expect(f.calls.filter((c) => c.source === "gibs-aqua")).toHaveLength(1); // no re-fetch after veto
+  });
+
+  it("a UNIFORM plan still mirrors byte-identically even with black slices (the law is the stitch's, not the mirror's)", async () => {
+    // One granule, one region → the uniform mirror contract ships NASA's
+    // raw body untouched, half-black slices and all (that is the wave-24
+    // byte-identity promise; the raw view's own placeholder law + client
+    // watchdog own that shape).
+    const coverAll = g("ALL", NOW - 2 * HOUR, box(150, 179.9, -30, 40));
+    const f = makeStitch({
+      ladder: [{ sensor: "gibs-aqua", date: DAY, granules: [coverAll] }],
+      composites: { "gibs-aqua:2026-12-20": HALF_BLACK },
+    });
+    const res = await f.stitch("patch-latest", TILE.z, TILE.x, TILE.y);
+    expect(win(res).kind).toBe("mirror");
+    expect(Buffer.from(win(res).body)).toEqual(Buffer.from(HALF_BLACK));
+  });
+
+  it("rasterize answers a publication verdict per painted region (dark law at cell scale)", () => {
+    const plan = planTile({
+      view: "patch-latest",
+      now: NOW,
+      tile: TILE,
+      todays: [day("gibs-aqua", DAY, "hr", [WEST_STRIP, EAST_STRIP])],
+      prevDay: [],
+    });
+    const polys = new Map([
+      ["W", WEST_STRIP.polygon],
+      ["E", EAST_STRIP.polygon],
+    ]);
+    const verdicts: CellVerdict[] = [];
+    const out = rasterize({
+      plan,
+      composites: new Map([["gibs-aqua:2026-12-20", codecs().decode(HALF_BLACK)!]]),
+      granulePolys: polys,
+      tile: TILE,
+      encode: (img, q) => codecs().encodeRgba(img, q),
+      quality: 80,
+      verdicts,
+    });
+    expect(out).not.toBeNull();
+    const e = verdicts.find((v) => v.key.endsWith("|E"))!;
+    const w = verdicts.find((v) => v.key.endsWith("|W"))!;
+    expect(e.px).toBeGreaterThan(20_000); // the whole east half got painted
+    expect(e.blackFrac).toBeGreaterThanOrEqual(0.9);
+    expect(e.dark).toBe(true);
+    expect(e.day).toBe("gibs-aqua:2026-12-20");
+    expect(w.dark).toBe(false); // the published red half reads real
+    // Night fixture: same geometry, dark-but-real → dark stays false.
+    const v2: CellVerdict[] = [];
+    rasterize({
+      plan,
+      composites: new Map([["gibs-aqua:2026-12-20", codecs().decode(NIGHT_EAST)!]]),
+      granulePolys: polys,
+      tile: TILE,
+      encode: (img, q) => codecs().encodeRgba(img, q),
+      quality: 80,
+      verdicts: v2,
+    });
+    const e2 = v2.find((v) => v.key.endsWith("|E"))!;
+    expect(e2.blackFrac).toBeGreaterThan(0.5); // genuinely dark-looking…
+    expect(e2.dark).toBe(false); // …but under the knife edge → REAL
   });
 });

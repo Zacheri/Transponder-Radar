@@ -64,6 +64,31 @@ export const SIDECAR_MAX_BYTES = 16_384;
 /** Tile pixel edge (GIBS composites are 256 px). */
 const TILE_PX = 256;
 
+/**
+ * Per-cell publication truth (2026-12-26): granule metadata certifies
+ * COVERAGE, not published BYTES — a young composite's pixels inside a
+ * certified granule polygon can still be flat black (TODAY's composite fills
+ * through the UTC day; morning granules acquired in darkness; yesterday's
+ * composite measured still mid-fill at 07:00Z). The whole-tile pixel law
+ * (server/tilecache.ts DARK_*) cannot see this at sub-tile scale: a
+ * half-published tile is under the knife edge by definition. The stitch
+ * therefore re-measures WHAT IT IS ABOUT TO PAINT, per strip region, with
+ * the SAME rule — ≥ 90 % black px (luma < 8) AND ≤ 256 distinct colors.
+ * Keep in lockstep with tilecache's DARK_BLACK_FRAC/DARK_DISTINCT and the
+ * client's DARK_TILE_* (src/map/basemap.ts): one law, three scales.
+ * A placeholder-dark painted region does not paint; its cells fall through
+ * to the base and the tile ships stale (provisional, no-store).
+ */
+export const CELL_DARK_BLACK_FRAC = 0.9; // mirrored from DARK_BLACK_FRAC
+export const CELL_DARK_DISTINCT = 256; // mirrored from DARK_DISTINCT
+/** Below this many painted px a region is too small to convict (a real dark
+ * ocean sliver must not flip a whole tile stale). */
+export const CELL_MIN_PX = 24;
+
+/** Region identity shared by rasterize and stitchTile: composite key +
+ * granule id ("" = composite-level paint). */
+const pKey = (p: Paint): string => compKey(p.source, p.date) + "|" + (p.granuleId ?? "");
+
 export interface TileLonLat {
   west: number;
   east: number;
@@ -224,8 +249,9 @@ export function stripToTileLocal(poly: number[], tile: SlippyTile): number[] | n
   return out;
 }
 
-/** Convex fill by scanline (clip output is convex); src sampled at px coords. */
-function fillConvex(img: RgbaImage, poly: number[], src: RgbaImage): void {
+/** Convex fill by scanline (clip output is convex); src sampled at px coords.
+ * mark (when given) records which px this fill painted (per-region verdict). */
+function fillConvex(img: RgbaImage, poly: number[], src: RgbaImage, mark?: Uint8Array | null): void {
   const n = poly.length / 2;
   if (n < 3) return;
   let yTop = Infinity;
@@ -261,12 +287,21 @@ function fillConvex(img: RgbaImage, poly: number[], src: RgbaImage): void {
       img.rgba[d + 1] = src.rgba[s + 1];
       img.rgba[d + 2] = src.rgba[s + 2];
       img.rgba[d + 3] = 255;
+      if (mark) mark[y * img.w + x] = 1;
     }
   }
 }
 
 /** Whole-block copy of [x0,y0]..[x1,y1] (clamped; composites share dims). */
-function copyBlock(img: RgbaImage, src: RgbaImage, x0: number, y0: number, x1: number, y1: number): void {
+function copyBlock(
+  img: RgbaImage,
+  src: RgbaImage,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  mark?: Uint8Array | null,
+): void {
   for (let y = Math.max(0, y0); y <= Math.min(img.h - 1, y1); y++) {
     for (let x = Math.max(0, x0); x <= Math.min(img.w - 1, x1); x++) {
       const d = (y * img.w + x) * 4;
@@ -275,8 +310,21 @@ function copyBlock(img: RgbaImage, src: RgbaImage, x0: number, y0: number, x1: n
       img.rgba[d + 1] = src.rgba[s + 1];
       img.rgba[d + 2] = src.rgba[s + 2];
       img.rgba[d + 3] = 255;
+      if (mark) mark[y * img.w + x] = 1;
     }
   }
+}
+
+/** Per-region publication verdict from a rasterize pass (see the
+ * CELL_DARK_* law): px/blackFrac/colors over the pixels that region painted,
+ * key = pKey, day = "source:date" (the re-plan ban unit), dark = convicted. */
+export interface CellVerdict {
+  key: string;
+  day: string;
+  px: number;
+  blackFrac: number;
+  colors: number;
+  dark: boolean;
 }
 
 export interface RasterizeArgs {
@@ -288,6 +336,11 @@ export interface RasterizeArgs {
   tile: SlippyTile;
   encode(img: RgbaImage, q: number): Uint8Array | null;
   quality: number;
+  /** Optional out-param: one publication verdict per painted region (see the
+   * CELL_DARK_* law). The paint itself is unchanged by the verdict — the
+   * CALLER decides what a conviction means (stitchTile falls the cells
+   * through to the base). */
+  verdicts?: CellVerdict[];
 }
 
 /**
@@ -304,7 +357,7 @@ export function rasterize(a: RasterizeArgs): Uint8Array | null {
   if (plan.cells.some((c) => c === null) && plan.fallback === null) return null;
   // Region identity is (source, date, granuleId) — a composite may carry
   // MANY winning strips; composites themselves are keyed source:date.
-  const regionKey = (p: Paint): string => compKey(p.source, p.date) + "|" + (p.granuleId ?? "");
+  const regionKey = pKey;
   const compOf = (p: Paint): string => compKey(p.source, p.date);
   for (const c of plan.cells) {
     if (c !== null && !a.composites.has(compOf(c))) return null;
@@ -328,6 +381,7 @@ export function rasterize(a: RasterizeArgs): Uint8Array | null {
   const cellPx = TILE_PX / plan.SUBGRID;
   for (const [, p] of paints) {
     const src = a.composites.get(compOf(p))!;
+    const mark = a.verdicts ? new Uint8Array(TILE_PX * TILE_PX) : null;
     // Pass 1: whole blocks this paint won (the fallback's blocks count as
     // its own; cells null fall through only when there is no fallback).
     for (let r = 0; r < plan.SUBGRID; r++) {
@@ -342,17 +396,45 @@ export function rasterize(a: RasterizeArgs): Uint8Array | null {
           Math.floor(r * cellPx),
           Math.ceil((c + 1) * cellPx) - 1,
           Math.ceil((r + 1) * cellPx) - 1,
+          mark,
         );
       }
     }
     // Pass 2: pixel-level refine inside the strip (composite-level paints
     // already cover the whole tile — their pixels ARE the day's best).
-    if (p.granuleId === undefined) continue;
-    const raw = a.granulePolys.get(p.granuleId);
-    if (raw === undefined) return null; // a claim we cannot paint → mirror
-    const local = stripToTileLocal(raw, tile);
-    if (local === null) return null;
-    fillConvex(img, clipPolygon(local, 0, 0, TILE_PX, TILE_PX), src);
+    if (p.granuleId !== undefined) {
+      const raw = a.granulePolys.get(p.granuleId);
+      if (raw === undefined) return null; // a claim we cannot paint → mirror
+      const local = stripToTileLocal(raw, tile);
+      if (local === null) return null;
+      fillConvex(img, clipPolygon(local, 0, 0, TILE_PX, TILE_PX), src, mark);
+    }
+    // Per-cell publication truth: measure the pixels THIS region painted
+    // (blocks ∪ polygon) against the DARK law — the same rule tilecache and
+    // the client probe apply to whole tiles, run at cell scale.
+    if (mark) {
+      let black = 0;
+      let px = 0;
+      const colors = new Set<number>();
+      for (let i = 0; i < mark.length; i++) {
+        if (!mark[i]) continue;
+        px++;
+        const o = i * 4;
+        if (0.299 * img.rgba[o] + 0.587 * img.rgba[o + 1] + 0.114 * img.rgba[o + 2] < 8) black++;
+        // Cap one PAST the limit — the tilecache darkFromBytes idiom.
+        if (colors.size <= CELL_DARK_DISTINCT + 1)
+          colors.add((img.rgba[o] << 16) | (img.rgba[o + 1] << 8) | img.rgba[o + 2]);
+      }
+      const blackFrac = px > 0 ? black / px : 0;
+      a.verdicts!.push({
+        key: regionKey(p),
+        day: compOf(p),
+        px,
+        blackFrac,
+        colors: colors.size,
+        dark: px >= CELL_MIN_PX && blackFrac >= CELL_DARK_BLACK_FRAC && colors.size <= CELL_DARK_DISTINCT,
+      });
+    }
   }
 
   if (paints.length === 0) return null;
@@ -755,15 +837,83 @@ export async function stitchTile(
         for (const gr of d.granules) if (!granulePolys.has(gr.id)) granulePolys.set(gr.id, gr.polygon);
       }
 
-      const body = rasterize({
+      const verdicts: CellVerdict[] = [];
+      let body = rasterize({
         plan,
         composites,
         granulePolys,
         tile: { z, x, y },
         encode: (img, q) => codecs.encodeRgba(img, q),
         quality,
+        verdicts,
       });
       if (body === null) return await mirrorFrom();
+
+      // Per-cell publication truth (2026-12-26): a region whose painted
+      // pixels read placeholder-dark is metadata coverage over UNPUBLISHED
+      // bytes — it must not ship as a black wedge. Its cells fall through to
+      // the base (the plan's fallback, else the proven stale day fetched on
+      // the reserve); with no base anywhere the day is banned and the plan
+      // re-runs (bounded — same R2 round machinery, no extra round budget).
+      // The day itself is NOT day-locked: its other strips still paint.
+      let effPlan = plan;
+      let effRegions = regions;
+      const convictions = verdicts.filter((v) => v.dark);
+      if (convictions.length > 0) {
+        const vetoKeys = new Set(convictions.map((v) => v.key));
+        const base = plan.fallback ?? stalePick(staleDays);
+        if (base === null) {
+          return { kind: "replan", ban: [...new Set(convictions.map((v) => v.day))] };
+        }
+        const baseKey = compKey(base.source, base.date);
+        if (!held.has(baseKey)) await fetchInto(base.source, base.date, true);
+        if (!composites.has(baseKey)) {
+          const bb = held.get(baseKey);
+          if (bb === undefined) return await mirrorFrom(); // base unreachable → degrade
+          const bi = codecs.decode(bb);
+          if (bi === null) {
+            deps.stats.codecFail++;
+            return await mirrorFrom();
+          }
+          composites.set(baseKey, bi);
+        }
+        effPlan = {
+          SUBGRID: plan.SUBGRID,
+          cells: plan.cells.map((c) => (c === null || !vetoKeys.has(pKey(c)) ? c : null)),
+          fallback: base,
+          stale: true,
+        };
+        // The base's own verdict is measured but not convicted: the stale
+        // day was chosen by the confirmation law, and shipping it painted-
+        // under is the fallback law's standing answer for exactly these px.
+        body = rasterize({
+          plan: effPlan,
+          composites,
+          granulePolys,
+          tile: { z, x, y },
+          encode: (img, q) => codecs.encodeRgba(img, q),
+          quality,
+          verdicts: [],
+        });
+        if (body === null) return await mirrorFrom();
+        // Sidecar honesty: cells[] lists ONLY what painted — the vetoed
+        // region is gone and its planning blocks map to the fallback region.
+        effRegions = [];
+        const effSeen = new Set<string>();
+        const addEff = (p: Paint): void => {
+          const key = pKey(p);
+          if (!effSeen.has(key)) {
+            effSeen.add(key);
+            effRegions.push(p);
+          }
+        };
+        for (const c of effPlan.cells) if (c !== null) addEff(c);
+        if (effPlan.fallback !== null) addEff(effPlan.fallback);
+        deps.log(
+          `patch: ${view} ${z}/${x}/${y}: ${convictions.length} region(s) unpublishable (dark inside polygons) — fell through to ${base.date}`,
+        );
+      }
+
       if (!hitCounted) {
         deps.stats.hits++;
         hitCounted = true;
@@ -774,13 +924,13 @@ export async function stitchTile(
         z,
         x,
         y,
-        plan,
-        regions,
+        plan: effPlan,
+        regions: effRegions,
         granulePolys,
         tile: { z, x, y },
       });
-      return plan.stale
-        ? { kind: "stitched", body, stale: true, sidecar, staleDate: plan.fallback?.date ?? null }
+      return effPlan.stale
+        ? { kind: "stitched", body, stale: true, sidecar, staleDate: effPlan.fallback?.date ?? null }
         : { kind: "stitched", body, sidecar };
     };
 
